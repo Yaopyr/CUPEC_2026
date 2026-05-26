@@ -19,6 +19,9 @@ public:
     void onDisconnect(BLEServer *pServer)
     {
         Serial.println("连接断开！");
+        // 重新开始广播，确保设备可被再次发现和连接
+        BLEDevice::startAdvertising();
+        Serial.println("已重新开始广播");
     }
 };
 
