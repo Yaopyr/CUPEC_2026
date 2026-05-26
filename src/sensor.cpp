@@ -1,0 +1,53 @@
+#include "sensor.h"
+
+Sensor sensor;
+
+void Sensor::begin()
+{
+    _initialized = false;
+
+    // ADS1115使用独立的I2C总线（Wire1）：GPIO9=SDA, GPIO10=SCL
+    // 与OLED的I2C总线（Wire）分开，避免冲突
+    _adcWire = new TwoWire(1);
+    _adcWire->begin(I2C_ADC_SDA, I2C_ADC_SCL, 400000);
+
+    _ads = new Adafruit_ADS1115();
+    if (!_ads->begin(ADC_USED_ADDR, _adcWire))
+    {
+        return;
+    }
+
+    _ads->setGain(ADC_GAIN);
+
+    // 读一次数据确认连接正常
+    _ads->readADC_Differential_0_1();
+    _initialized = true;
+}
+
+float Sensor::readRawDifferentialVoltage()
+{
+    if (!_initialized) return 0.0f;
+
+    // 差分读取AIN0-AIN1，对应TMR265x的VOUT3-VREF3
+    int16_t raw = _ads->readADC_Differential_0_1();
+
+    // 转换成电压值，8x增益满量程±0.512V
+    float voltage = raw * (ADC_FSR_VOLTAGE / ADC_MAX_RAW);
+    return voltage;
+}
+
+float Sensor::readMagneticField()
+{
+    // 零磁场时VOUT≈VREF，差分电压接近零
+    float diffVoltage = readRawDifferentialVoltage();
+
+    // 差分电压(mV) / 灵敏度(mV/Gs) = 磁场(Gs)
+    float fieldGs = (diffVoltage * 1000.0f) / TMR_SENSITIVITY;
+
+    return fieldGs;
+}
+
+bool Sensor::isConnected()
+{
+    return _initialized;
+}

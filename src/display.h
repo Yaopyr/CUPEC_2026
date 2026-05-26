@@ -1,0 +1,24 @@
+#ifndef DISPLAY_H
+#define DISPLAY_H
+
+#include "config.h"
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH  128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET    -1
+
+class Display
+{
+public:
+    void begin();
+    void update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled);
+
+private:
+    Adafruit_SSD1306 *_oled;
+    void _formatRuntime(unsigned long totalSec, char* buffer, size_t bufSize);
+};
+
+extern Display display;
+
+#endif
