@@ -37,7 +37,6 @@ MyCharacteristicCallbacks *pCharacteristicCallbacks = nullptr;
 
 void BLE_init(const char *deviceName)
 {
-    Serial.begin(115200);
     BLEDevice::init(deviceName);
     pServer = BLEDevice::createServer();
     pServer->setCallbacks(new MyServerCallbacks());
@@ -94,7 +93,7 @@ void BLE_sendNum(int number, unsigned long interval) {
     }
 }
 
-String BLE_receiveAndReturnData()
+String BLE_getCommand()
 {
     String receivedData = "";
     if (pCharacteristicCallbacks && pCharacteristicCallbacks->receivedData.length() > 0)

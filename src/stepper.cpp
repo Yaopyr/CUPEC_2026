@@ -10,7 +10,7 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _currentPos(0)
     , _targetPos(0)
     , _direction(1)
-    , _freqHz(0)
+    , _freqHz(MOTOR_DEFAULT_FREQ_HZ)
     , _lastUpdateUs(0)
 {
 }

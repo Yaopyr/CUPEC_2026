@@ -11,7 +11,7 @@ void BLE_init(const char* deviceName);
 void BLE_sendLine(const char* data);
 void BLE_sendStr(const char* data, unsigned long interval);
 void BLE_sendNum(int number, unsigned long interval);
-String BLE_receiveAndReturnData();
+String BLE_getCommand();
 bool BLE_isSubscribed();
 
 #endif

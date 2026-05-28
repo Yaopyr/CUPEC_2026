@@ -112,7 +112,7 @@ void loop()
     }
 
     // ==================== BLE命令接收 ====================
-    String bleCmd = BLE_receiveAndReturnData();
+    String bleCmd = BLE_getCommand();
     processIncomingCommand(bleCmd);
 
     // ==================== 传感器数据采集 ====================

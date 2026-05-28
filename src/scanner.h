@@ -36,7 +36,7 @@ public:
     float getCurrentZ() const;
     void setFieldValue(float field);
 
-    bool hasScanData();
+    bool hasScanData() const;
     String popScanData();
 
 private:
@@ -56,8 +56,6 @@ private:
     int _xDirection;
     bool _pointScan;
     bool _lineScanActive;
-
-    float _targetZ;
 
     unsigned long _dwellStartMs;
     static const unsigned long DWELL_MS = 200;

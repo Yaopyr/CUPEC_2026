@@ -10,10 +10,19 @@ Scanner::Scanner()
     , _platformZ(SCAN_PLATFORM_Z_MM)
     , _resolution(SCAN_DEFAULT_RESOLUTION_MM)
     , _speed(MOTOR_DEFAULT_FREQ_HZ)
+    , _totalXSteps(0)
+    , _totalYSteps(0)
+    , _xStepSize(1)
+    , _yStepSize(1)
+    , _targetXStep(0)
+    , _targetYStep(0)
+    , _currentYLine(0)
+    , _totalYLines(0)
     , _xDirection(1)
     , _pointScan(false)
     , _lineScanActive(false)
-    , _targetZ(0)
+    , _dwellStartMs(0)
+    , _lastLineSampleMs(0)
     , _lastFieldValue(0)
     , _dataReady(false)
 {
@@ -131,7 +140,6 @@ void Scanner::update()
     case PHASE_STEP_Y:
         if (!_y->isMoving())
         {
-            _phase = PHASE_MOVE_X;
             if (_lineScanActive)
             {
                 _phase = PHASE_LINE_X;
@@ -141,6 +149,7 @@ void Scanner::update()
             }
             else
             {
+                _phase = PHASE_MOVE_X;
                 _targetXStep = (_xDirection > 0) ? 0 : _totalXSteps;
                 _x->moveTo(_targetXStep);
             }
@@ -267,7 +276,7 @@ void Scanner::setFieldValue(float field)
     _lastFieldValue = field;
 }
 
-bool Scanner::hasScanData()
+bool Scanner::hasScanData() const
 {
     return _dataReady;
 }
@@ -311,7 +320,6 @@ void Scanner::_startPointScan(const String& cmd)
     _lineScanActive = false;
 
     long zSteps = _mmToSteps(pz);
-    _targetZ = pz;
 
     _x->setPosition(0);
     _y->setPosition(0);
@@ -367,7 +375,6 @@ void Scanner::_startLineScan(const String& cmd)
     _lineScanActive = true;
 
     long zSteps = _mmToSteps(pz);
-    _targetZ = pz;
 
     _x->setPosition(0);
     _y->setPosition(0);
