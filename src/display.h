@@ -13,6 +13,7 @@ class Display
 public:
     void begin();
     void update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled);
+    void updateScan(float progress, float x, float y, float field);
 
 private:
     Adafruit_SSD1306 *_oled;

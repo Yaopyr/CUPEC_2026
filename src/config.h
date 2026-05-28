@@ -39,8 +39,50 @@
 #define FILTER_WINDOW_SIZE   8
 #define FILTER_SAMPLE_INTERVAL_MS  10
 
+// ==================== 步进电机引脚定义 ====================
+// X轴电机
+#define MOTOR_X_EN    GPIO_NUM_8
+#define MOTOR_X_STEP  GPIO_NUM_11
+#define MOTOR_X_DIR   GPIO_NUM_12
+
+// Y轴电机
+#define MOTOR_Y_EN    GPIO_NUM_15
+#define MOTOR_Y_STEP  GPIO_NUM_16
+#define MOTOR_Y_DIR   GPIO_NUM_17
+
+// Z轴电机
+#define MOTOR_Z_EN    GPIO_NUM_18
+#define MOTOR_Z_STEP  GPIO_NUM_21
+#define MOTOR_Z_DIR   GPIO_NUM_38
+
+// ==================== 步进电机参数 ====================
+#define MOTOR_STEP_ANGLE       1.8f
+#define MOTOR_STEPS_PER_REV    200
+#define MOTOR_STEPS_PER_MM     25
+
+// ==================== LEDC PWM 配置 ====================
+#define MOTOR_LEDC_TIMER       LEDC_TIMER_0
+#define MOTOR_LEDC_MODE        LEDC_LOW_SPEED_MODE
+#define MOTOR_LEDC_RESOLUTION  14
+#define MOTOR_LEDC_DUTY_50     (1 << (MOTOR_LEDC_RESOLUTION - 1))
+#define MOTOR_LEDC_CH_X        0
+#define MOTOR_LEDC_CH_Y        1
+#define MOTOR_LEDC_CH_Z        2
+
+#define MOTOR_MIN_FREQ_HZ      10
+#define MOTOR_MAX_FREQ_HZ      20000
+#define MOTOR_DEFAULT_FREQ_HZ  1000
+
+// ==================== 扫描平台参数 ====================
+#define SCAN_PLATFORM_X_MM     100.0f
+#define SCAN_PLATFORM_Y_MM     100.0f
+#define SCAN_PLATFORM_Z_MM     50.0f
+#define SCAN_DEFAULT_RESOLUTION_MM 1.0f
+#define SCAN_MAX_RESOLUTION_MM     10.0f
+
 // ==================== 显示刷新间隔 ====================
-#define DISPLAY_REFRESH_MS     200
-#define DATA_SEND_INTERVAL_MS  100
+#define DISPLAY_REFRESH_MS       200
+#define DATA_SEND_INTERVAL_MS    100
+#define SCAN_COMMAND_INTERVAL_MS 50
 
 #endif

@@ -5,6 +5,14 @@
 #include "display.h"
 #include "button.h"
 #include "BLE.h"
+#include "stepper.h"
+#include "scanner.h"
+
+// ==================== 全局对象 ====================
+static Stepper motorX(MOTOR_X_EN, MOTOR_X_STEP, MOTOR_X_DIR, MOTOR_LEDC_CH_X);
+static Stepper motorY(MOTOR_Y_EN, MOTOR_Y_STEP, MOTOR_Y_DIR, MOTOR_LEDC_CH_Y);
+static Stepper motorZ(MOTOR_Z_EN, MOTOR_Z_STEP, MOTOR_Z_DIR, MOTOR_LEDC_CH_Z);
+static Scanner scanner;
 
 // ==================== 全局状态变量 ====================
 static bool           noiseEnabled = true;
@@ -14,31 +22,36 @@ static unsigned long  systemStartTime = 0;
 // ==================== 定时控制变量 ====================
 static unsigned long  lastSampleTime = 0;
 static unsigned long  lastDisplayTime = 0;
+static unsigned long  lastTransmitTime = 0;
 
-// ==================== 辅助函数：通过蓝牙和串口双通道发送数据 ====================
+// ==================== 串口命令缓冲区 ====================
+static String serialCmdBuf;
+
 static void transmitData(float fieldValue, bool filterStatus, unsigned long runtime)
 {
     char dataStr[64];
     snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d T=%lus",
              fieldValue, filterStatus ? 1 : 0, runtime);
 
-    // 蓝牙发送
     BLE_sendStr(dataStr, 0);
-
-    // 串口发送
     Serial.println(dataStr);
+}
+
+static void processIncomingCommand(const String& cmd)
+{
+    if (cmd.length() > 0)
+    {
+        scanner.processCommand(cmd);
+    }
 }
 
 void setup()
 {
-    // 初始化串口（UART数据通道）
     Serial.begin(115200);
     delay(500);
 
-    // 初始化蓝牙（BLE数据通道）
     BLE_init("CUPEC-TMR-Meter");
 
-    // 初始化ADS1115+TMR265x传感器
     sensor.begin();
     if (!sensor.isConnected())
     {
@@ -48,24 +61,31 @@ void setup()
         }
     }
 
-    // 初始化滤波器
     filter.begin();
     filter.setEnabled(true);
     noiseEnabled = true;
 
-    // 初始化OLED显示屏
     display.begin();
 
-    // 初始化降噪切换按钮（SW1，GPIO4，内部上拉，按下为LOW）
     noiseButton.begin();
 
-    // 记录系统启动时间
+    // 初始化步进电机
+    motorX.begin();
+    motorY.begin();
+    motorZ.begin();
+
+    // 初始化扫描控制器
+    scanner.begin(&motorX, &motorY, &motorZ);
+    scanner.setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+
     systemStartTime = millis();
+
+    Serial.println(F("CUPEC 2026 TMR Magnetometer Ready"));
+    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config"));
 }
 
 void loop()
 {
-    // ==================== 1. 按钮状态检测与降噪开关切换 ====================
     noiseButton.update();
     if (noiseButton.consumeToggle())
     {
@@ -73,24 +93,75 @@ void loop()
         filter.setEnabled(noiseEnabled);
     }
 
-    // ==================== 2. 传感器数据采集与滤波 ====================
+    // ==================== 串口命令接收 ====================
+    while (Serial.available() > 0)
+    {
+        char c = Serial.read();
+        if (c == '\n' || c == '\r')
+        {
+            if (serialCmdBuf.length() > 0)
+            {
+                processIncomingCommand(serialCmdBuf);
+                serialCmdBuf = "";
+            }
+        }
+        else
+        {
+            serialCmdBuf += c;
+        }
+    }
+
+    // ==================== BLE命令接收 ====================
+    String bleCmd = BLE_receiveAndReturnData();
+    processIncomingCommand(bleCmd);
+
+    // ==================== 传感器数据采集 ====================
     unsigned long now = millis();
     if (now - lastSampleTime >= FILTER_SAMPLE_INTERVAL_MS)
     {
         lastSampleTime = now;
-
         float rawField = sensor.readMagneticField();
         currentField = filter.update(rawField);
     }
 
-    // ==================== 3. 数据双通道传输（蓝牙 + 串口） ====================
-    unsigned long runtimeSec = (now - systemStartTime) / 1000;
-    transmitData(currentField, noiseEnabled, runtimeSec);
-
-    // ==================== 4. OLED显示更新 ====================
-    if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
+    // ==================== 扫描模式 ====================
+    if (scanner.isScanning())
     {
-        lastDisplayTime = now;
-        display.update(runtimeSec, currentField, noiseEnabled);
+        scanner.setFieldValue(currentField);
+        scanner.update();
+
+        // 扫描数据通过BLE发送
+        while (scanner.hasScanData())
+        {
+            String scanLine = scanner.popScanData();
+            BLE_sendLine(scanLine.c_str());
+        }
+
+        // 扫描状态OLED显示
+        if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
+        {
+            lastDisplayTime = now;
+            float prog = scanner.getProgress();
+            float cx = scanner.getCurrentX();
+            float cy = scanner.getCurrentY();
+            display.updateScan(prog, cx, cy, currentField);
+        }
+    }
+    else
+    {
+        // ==================== 普通模式 ====================
+        unsigned long runtimeSec = (now - systemStartTime) / 1000;
+
+        if (now - lastTransmitTime >= DATA_SEND_INTERVAL_MS)
+        {
+            lastTransmitTime = now;
+            transmitData(currentField, noiseEnabled, runtimeSec);
+        }
+
+        if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
+        {
+            lastDisplayTime = now;
+            display.update(runtimeSec, currentField, noiseEnabled);
+        }
     }
 }

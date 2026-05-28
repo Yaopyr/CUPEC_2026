@@ -84,3 +84,43 @@ void Display::_formatRuntime(unsigned long totalSec, char* buffer, size_t bufSiz
     unsigned long seconds = totalSec % 60;
     snprintf(buffer, bufSize, "%02lu:%02lu:%02lu", hours, minutes, seconds);
 }
+
+void Display::updateScan(float progress, float x, float y, float field)
+{
+    if (!_oled) return;
+
+    _oled->clearDisplay();
+    _oled->setTextSize(1);
+    _oled->setTextColor(SSD1306_WHITE);
+
+    _oled->setCursor(0, 0);
+    _oled->print(F("SCANNING "));
+    int pct = (int)(progress * 100);
+    _oled->print(pct);
+    _oled->print(F("%"));
+
+    _oled->drawFastHLine(0, 10, SCREEN_WIDTH, SSD1306_WHITE);
+
+    _oled->setCursor(0, 16);
+    _oled->print(F("X="));
+    _oled->print(x, 1);
+    _oled->print(F(" Y="));
+    _oled->print(y, 1);
+
+    _oled->setTextSize(2);
+    _oled->setCursor(0, 32);
+    if (field >= 0) _oled->print(F(" "));
+    _oled->print(field, 2);
+    _oled->setTextSize(1);
+    _oled->setCursor(82, 38);
+    _oled->print(F(" Gs"));
+
+    int barWidth = (int)(progress * SCREEN_WIDTH);
+    _oled->drawRect(0, 54, SCREEN_WIDTH, 10, SSD1306_WHITE);
+    if (barWidth > 0)
+    {
+        _oled->fillRect(0, 54, barWidth, 10, SSD1306_WHITE);
+    }
+
+    _oled->display();
+}

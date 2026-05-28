@@ -1,0 +1,88 @@
+#ifndef SCANNER_H
+#define SCANNER_H
+
+#include "config.h"
+#include "stepper.h"
+
+enum ScanPhase
+{
+    PHASE_IDLE,
+    PHASE_MOVE_Z,
+    PHASE_MOVE_X,
+    PHASE_DWELL,
+    PHASE_STEP_Y,
+    PHASE_LINE_X,
+    PHASE_COMPLETE
+};
+
+class Scanner
+{
+public:
+    Scanner();
+
+    void begin(Stepper* xMotor, Stepper* yMotor, Stepper* zMotor);
+    void update();
+
+    void processCommand(const String& cmd);
+    bool isScanning() const;
+    float getProgress() const;
+
+    void setPlatformSize(float x, float y, float z);
+    void setResolution(float mm);
+    void setSpeed(float freqHz);
+
+    float getCurrentX() const;
+    float getCurrentY() const;
+    float getCurrentZ() const;
+    void setFieldValue(float field);
+
+    bool hasScanData();
+    String popScanData();
+
+private:
+    Stepper *_x, *_y, *_z;
+    ScanPhase _phase;
+
+    float _platformX, _platformY, _platformZ;
+    float _resolution;
+    float _speed;
+
+    long _totalXSteps, _totalYSteps;
+    long _xStepSize, _yStepSize;
+    long _targetXStep;
+    long _targetYStep;
+    long _currentYLine;
+    long _totalYLines;
+    int _xDirection;
+    bool _pointScan;
+    bool _lineScanActive;
+
+    float _targetZ;
+
+    unsigned long _dwellStartMs;
+    static const unsigned long DWELL_MS = 200;
+
+    unsigned long _lastLineSampleMs;
+    static const unsigned long LINE_SAMPLE_MS = 100;
+
+    float _lastFieldValue;
+    bool _dataReady;
+    String _dataLine;
+
+    void _startPointScan(const String& cmd);
+    void _startLineScan(const String& cmd);
+    void _cmdHome();
+    void _cmdMove(const String& cmd);
+    void _cmdStop();
+    void _cmdConfig(const String& cmd);
+    void _completeScan();
+    void _emitData();
+
+    static float _parseFloat(const String& json, const char* key, float defVal);
+    static String _parseStr(const String& json, const char* key);
+
+    long _mmToSteps(float mm) const;
+    float _stepsToMm(long steps) const;
+};
+
+#endif
