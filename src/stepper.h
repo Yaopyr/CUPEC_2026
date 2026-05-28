@@ -29,11 +29,14 @@ private:
     uint8_t _enPin, _stepPin, _dirPin, _ledcChannel;
     bool _enabled;
     bool _moving;
+    bool _ramping;
     long _currentPos;
     long _targetPos;
-    long _direction;         // +1 或 -1
+    long _direction;
     float _freqHz;
+    float _actualFreqHz;
     unsigned long _lastUpdateUs;
+    unsigned long _rampStartUs;
 
     void _startPWM();
     void _stopPWM();

@@ -61,6 +61,8 @@
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
 #define MOTOR_DEFAULT_FREQ_HZ  1000
+#define MOTOR_ACCEL_START_HZ   200
+#define MOTOR_ACCEL_RAMP_MS    100
 
 // ==================== 扫描平台参数 ====================
 #define SCAN_PLATFORM_X_MM     100.0f
