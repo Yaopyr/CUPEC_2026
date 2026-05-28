@@ -67,26 +67,8 @@ void Scanner::update()
     case PHASE_MOVE_X:
         if (!_x->isMoving())
         {
-            if (_pointScan)
-            {
-                _dwellStartMs = millis();
-                _phase = PHASE_DWELL;
-            }
-            else
-            {
-                _phase = PHASE_STEP_Y;
-                _currentYLine++;
-                if (_currentYLine >= _totalYLines)
-                {
-                    _completeScan();
-                }
-                else
-                {
-                    _targetYStep += _yStepSize;
-                    _y->moveTo(_targetYStep);
-                    _xDirection = -_xDirection;
-                }
-            }
+            _dwellStartMs = millis();
+            _phase = PHASE_DWELL;
         }
         break;
 
@@ -334,7 +316,6 @@ void Scanner::_startPointScan(const String& cmd)
     else
     {
         _phase = PHASE_MOVE_X;
-        _x->enable();
         _x->moveTo(0);
     }
 
@@ -389,7 +370,6 @@ void Scanner::_startLineScan(const String& cmd)
     else
     {
         _phase = PHASE_LINE_X;
-        _x->enable();
         _x->moveTo(_totalXSteps);
         _lastLineSampleMs = millis();
     }
@@ -509,6 +489,8 @@ void Scanner::_completeScan()
     _pointScan = false;
     _lineScanActive = false;
 
+    _dataLine = "SCAN,DONE";
+    _dataReady = true;
     Serial.println("SCAN,DONE");
 }
 

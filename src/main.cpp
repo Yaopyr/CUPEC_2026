@@ -129,18 +129,18 @@ void loop()
     motorY.update();
     motorZ.update();
 
+    // ==================== 扫描数据发送（含SCAN,DONE） ====================
+    while (scanner.hasScanData())
+    {
+        String scanLine = scanner.popScanData();
+        BLE_sendLine(scanLine.c_str());
+    }
+
     // ==================== 扫描模式 ====================
     if (scanner.isScanning())
     {
         scanner.setFieldValue(currentField);
         scanner.update();
-
-        // 扫描数据通过BLE发送
-        while (scanner.hasScanData())
-        {
-            String scanLine = scanner.popScanData();
-            BLE_sendLine(scanLine.c_str());
-        }
 
         // 扫描状态OLED显示
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
