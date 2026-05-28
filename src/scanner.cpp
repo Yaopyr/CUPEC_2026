@@ -416,6 +416,15 @@ void Scanner::_cmdMove(const String& cmd)
     float mz = _parseFloat(cmd, "z", -1);
     float spd = _parseFloat(cmd, "speed", _speed);
 
+    Serial.print(F("[SCANNER] move x="));
+    Serial.print(mx);
+    Serial.print(F(" y="));
+    Serial.print(my);
+    Serial.print(F(" z="));
+    Serial.print(mz);
+    Serial.print(F(" speed="));
+    Serial.println(spd);
+
     if (spd > 0) setSpeed(spd);
 
     _x->enable();

@@ -101,6 +101,16 @@ void Stepper::moveTo(long targetSteps)
     _rampStartUs = micros();
     _actualFreqHz = MOTOR_ACCEL_START_HZ;
     ledcChangeFrequency(_ledcChannel, MOTOR_ACCEL_START_HZ, MOTOR_LEDC_RESOLUTION);
+
+    Serial.print(F("[STEPPER] moveTo pin="));
+    Serial.print(_stepPin);
+    Serial.print(F(" target="));
+    Serial.print(targetSteps);
+    Serial.print(F(" freq="));
+    Serial.print(_freqHz);
+    Serial.print(F(" ramp_start="));
+    Serial.println(MOTOR_ACCEL_START_HZ);
+
     _startPWM();
 }
 
@@ -125,7 +135,7 @@ void Stepper::update()
         unsigned long rampElapsed = nowUs - _rampStartUs;
         unsigned long rampUs = (unsigned long)MOTOR_ACCEL_RAMP_MS * 1000;
 
-        if (rampElapsed >= rampUs)
+        if (rampElapsed >= rampUs || _freqHz <= MOTOR_ACCEL_START_HZ)
         {
             _ramping = false;
             _actualFreqHz = _freqHz;
@@ -175,6 +185,12 @@ void Stepper::_startPWM()
 {
     _lastUpdateUs = micros();
     ledcWrite(_ledcChannel, MOTOR_LEDC_DUTY_50);
+    Serial.print(F("[STEPPER] PWM STARTED pin="));
+    Serial.print(_stepPin);
+    Serial.print(F(" ch="));
+    Serial.print(_ledcChannel);
+    Serial.print(F(" duty="));
+    Serial.println(MOTOR_LEDC_DUTY_50);
 }
 
 void Stepper::_stopPWM()

@@ -124,6 +124,11 @@ void loop()
         currentField = filter.update(rawField);
     }
 
+    // ==================== 电机状态更新（非阻塞） ====================
+    motorX.update();
+    motorY.update();
+    motorZ.update();
+
     // ==================== 扫描模式 ====================
     if (scanner.isScanning())
     {
