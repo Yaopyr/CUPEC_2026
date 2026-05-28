@@ -7,7 +7,7 @@ void Display::begin()
 {
     _oled = new Adafruit_SSD1306(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
-    // OLED使用独立的I2C总线：GPIO14=SDA, GPIO13=SCL
+    // OLED使用独立I2C总线：GPIO14=SDA, GPIO13=SCL
     Wire.begin(I2C_OLED_SDA, I2C_OLED_SCL, 400000);
 
     if (!_oled->begin(SSD1306_SWITCHCAPVCC, 0x3C))
@@ -35,17 +35,14 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
     _oled->setTextSize(1);
     _oled->setTextColor(SSD1306_WHITE);
 
-    // 第一行：系统开机运行时间
     char timeStr[20];
     _formatRuntime(runtimeSec, timeStr, sizeof(timeStr));
     _oled->setCursor(0, 0);
     _oled->print(F("Runtime: "));
     _oled->println(timeStr);
 
-    // 分隔线
     _oled->drawFastHLine(0, 10, SCREEN_WIDTH, SSD1306_WHITE);
 
-    // 传感器测量值（大字显示）
     _oled->setTextSize(2);
     _oled->setCursor(0, 18);
     if (fieldValue >= 0) _oled->print(F(" "));
@@ -54,7 +51,6 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
     _oled->setCursor(82, 24);
     _oled->print(F(" Gs"));
 
-    // 降噪状态指示
     _oled->setTextSize(1);
     _oled->setCursor(0, 42);
     _oled->print(F("Filter: "));
@@ -67,7 +63,6 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
         _oled->print(F("OFF"));
     }
 
-    // 底部状态栏
     _oled->drawFastHLine(0, 54, SCREEN_WIDTH, SSD1306_WHITE);
     _oled->setCursor(0, 56);
     _oled->print(F("BLE+UART  S:"));
