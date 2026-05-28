@@ -398,15 +398,6 @@ void Scanner::_cmdMove(const String& cmd)
     float mz = _parseFloat(cmd, "z", -999);
     float spd = _parseFloat(cmd, "speed", _speed);
 
-    Serial.print(F("[SCANNER] move dx="));
-    Serial.print(mx);
-    Serial.print(F(" dy="));
-    Serial.print(my);
-    Serial.print(F(" dz="));
-    Serial.print(mz);
-    Serial.print(F(" speed="));
-    Serial.println(spd);
-
     if (spd > 0) setSpeed(spd);
 
     _x->enable();
@@ -422,10 +413,6 @@ void Scanner::_cmdMove(const String& cmd)
         long targetX = _x->getPosition() + _mmToSteps(mx);
         if (targetX < 0) targetX = 0;
         if (targetX > platformStepsX) targetX = platformStepsX;
-        Serial.print(F("[SCANNER] X: pos="));
-        Serial.print(_x->getPosition());
-        Serial.print(F(" target="));
-        Serial.println(targetX);
         _x->moveTo(targetX);
     }
     if (my > -999)
