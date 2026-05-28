@@ -65,9 +65,9 @@
 #define MOTOR_LEDC_CH_Z        2
 
 // ==================== 扫描平台 ====================
-#define SCAN_PLATFORM_X_MM     100.0f
+#define SCAN_PLATFORM_X_MM     53.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
-#define SCAN_PLATFORM_Z_MM     50.0f
+#define SCAN_PLATFORM_Z_MM     80.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 

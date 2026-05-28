@@ -1,0 +1,6 @@
+PyQt6>=6.7.0
+pyqtgraph>=0.13.0
+pyserial>=3.5
+bleak>=0.22.0
+numpy>=2.0.0
+PyInstaller>=6.0.0

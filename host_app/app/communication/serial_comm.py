@@ -1,0 +1,139 @@
+import threading
+import time
+from typing import Optional
+
+import serial
+import serial.tools.list_ports
+
+from PyQt6.QtCore import QObject
+
+from app.communication.base import BaseComm, CommunicationError
+from app.utils.logger import logger
+
+
+class SerialComm(BaseComm):
+    BAUD_RATE = 115200
+    READ_TIMEOUT = 0.05
+    RECONNECT_DELAY_S = 2.0
+    MAX_RECONNECT_ATTEMPTS = 5
+
+    def __init__(self, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._serial: Optional[serial.Serial] = None
+        self._thread: Optional[threading.Thread] = None
+        self._running: bool = False
+        self._port: str = ""
+        self._reconnect_count: int = 0
+        self._read_lock = threading.Lock()
+
+    def connect(self, **kwargs) -> None:
+        port = kwargs.get("port", "")
+        baud = kwargs.get("baud", self.BAUD_RATE)
+        if not port:
+            raise CommunicationError("No serial port specified")
+        self._port = port
+        self._reconnect_count = 0
+        self._start_connection(port, baud)
+
+    def _start_connection(self, port: str, baud: int) -> None:
+        try:
+            self._serial = serial.Serial(
+                port=port,
+                baudrate=baud,
+                bytesize=serial.EIGHTBITS,
+                parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE,
+                timeout=self.READ_TIMEOUT,
+            )
+            self._running = True
+            self._set_connected(True)
+            self._reconnect_count = 0
+            logger.info(f"Serial connected: {port} @ {baud}")
+
+            self._thread = threading.Thread(target=self._read_loop, daemon=True)
+            self._thread.start()
+        except serial.SerialException as e:
+            logger.error(f"Serial open failed: {e}")
+            self.error_occurred.emit(f"串口打开失败: {e}")
+            self._try_reconnect(port, baud)
+        except Exception as e:
+            logger.error(f"Serial unexpected error: {e}")
+            self.error_occurred.emit(f"串口异常: {e}")
+
+    def _try_reconnect(self, port: str, baud: int) -> None:
+        if self._reconnect_count >= self.MAX_RECONNECT_ATTEMPTS:
+            logger.error("Max reconnect attempts reached")
+            return
+        self._reconnect_count += 1
+        logger.info(f"Reconnect attempt {self._reconnect_count}/{self.MAX_RECONNECT_ATTEMPTS}")
+        time.sleep(self.RECONNECT_DELAY_S)
+        self._start_connection(port, baud)
+
+    def _read_loop(self) -> None:
+        buf = ""
+        while self._running and self._serial and self._serial.is_open:
+            try:
+                with self._read_lock:
+                    if self._serial.in_waiting:
+                        data = self._serial.read(self._serial.in_waiting).decode(
+                            "utf-8", errors="replace"
+                        )
+                        buf += data
+                        while "\n" in buf or "\r" in buf:
+                            line, buf = self._split_line(buf)
+                            if line:
+                                self.data_received.emit(line)
+            except serial.SerialException as e:
+                logger.error(f"Serial read error: {e}")
+                self._handle_disconnect()
+                break
+            except Exception as e:
+                logger.error(f"Serial read unexpected: {e}")
+            time.sleep(0.01)
+
+    @staticmethod
+    def _split_line(buf: str) -> tuple[str, str]:
+        for i, ch in enumerate(buf):
+            if ch in ("\n", "\r"):
+                line = buf[:i].strip()
+                rest = buf[i + 1 :]
+                return line, rest
+        return "", buf
+
+    def _handle_disconnect(self) -> None:
+        was_connected = self._connected
+        self._running = False
+        self._set_connected(False)
+        if was_connected:
+            logger.warning("Serial disconnected")
+            self.error_occurred.emit("串口连接已断开")
+
+    def disconnect(self) -> None:
+        self._running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        if self._serial and self._serial.is_open:
+            try:
+                self._serial.close()
+            except Exception:
+                pass
+        self._serial = None
+        self._set_connected(False)
+        logger.info("Serial disconnected by user")
+
+    def send(self, data: str) -> None:
+        if not self._serial or not self._serial.is_open:
+            raise CommunicationError("Serial not connected")
+        try:
+            with self._read_lock:
+                self._serial.write((data + "\n").encode("utf-8"))
+                self._serial.flush()
+            logger.debug(f"Serial sent: {data}")
+        except serial.SerialException as e:
+            logger.error(f"Serial send failed: {e}")
+            raise CommunicationError(f"发送失败: {e}")
+
+    @staticmethod
+    def list_devices() -> list[str]:
+        ports = serial.tools.list_ports.comports()
+        return [p.device for p in sorted(ports)]

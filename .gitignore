@@ -3,3 +3,13 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+
+# PyInstaller
+host_app/dist/
+host_app/build/
+host_app/*.spec
