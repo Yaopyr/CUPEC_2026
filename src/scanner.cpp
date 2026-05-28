@@ -400,10 +400,6 @@ void Scanner::_cmdMove(const String& cmd)
 
     if (spd > 0) setSpeed(spd);
 
-    _x->enable();
-    _y->enable();
-    _z->enable();
-
     long platformStepsX = _mmToSteps(_platformX);
     long platformStepsY = _mmToSteps(_platformY);
     long platformStepsZ = _mmToSteps(_platformZ);
@@ -413,6 +409,7 @@ void Scanner::_cmdMove(const String& cmd)
         long targetX = _x->getPosition() + _mmToSteps(mx);
         if (targetX < 0) targetX = 0;
         if (targetX > platformStepsX) targetX = platformStepsX;
+        _x->enable();
         _x->moveTo(targetX);
     }
     if (my > -999)
@@ -420,6 +417,7 @@ void Scanner::_cmdMove(const String& cmd)
         long targetY = _y->getPosition() + _mmToSteps(my);
         if (targetY < 0) targetY = 0;
         if (targetY > platformStepsY) targetY = platformStepsY;
+        _y->enable();
         _y->moveTo(targetY);
     }
     if (mz > -999)
@@ -427,6 +425,7 @@ void Scanner::_cmdMove(const String& cmd)
         long targetZ = _z->getPosition() + _mmToSteps(mz);
         if (targetZ < 0) targetZ = 0;
         if (targetZ > platformStepsZ) targetZ = platformStepsZ;
+        _z->enable();
         _z->moveTo(targetZ);
     }
 }
