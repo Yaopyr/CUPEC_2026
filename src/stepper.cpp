@@ -24,7 +24,7 @@ void Stepper::begin()
     pinMode(_dirPin, OUTPUT);
     pinMode(_stepPin, OUTPUT);
 
-    digitalWrite(_enPin, HIGH);
+    digitalWrite(_enPin, LOW);
     digitalWrite(_dirPin, LOW);
     digitalWrite(_stepPin, LOW);
 
@@ -38,7 +38,7 @@ void Stepper::begin()
 
 void Stepper::enable()
 {
-    digitalWrite(_enPin, LOW);
+    digitalWrite(_enPin, HIGH);
     _enabled = true;
 }
 
@@ -46,7 +46,7 @@ void Stepper::disable()
 {
     _stopPWM();
     _moving = false;
-    digitalWrite(_enPin, HIGH);
+    digitalWrite(_enPin, LOW);
     _enabled = false;
 }
 

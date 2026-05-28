@@ -35,6 +35,7 @@
 #define OLED_ADDR     0x3C
 
 // ==================== 步进电机引脚 ====================
+// EN=HIGH使能, LOW休眠; STEP上升沿触发; DIR=HIGH正转
 // X轴
 #define MOTOR_X_EN    GPIO_NUM_8
 #define MOTOR_X_STEP  GPIO_NUM_11
