@@ -409,18 +409,20 @@ void Scanner::_cmdHome()
 
 void Scanner::_cmdMove(const String& cmd)
 {
-    _cmdStop();
+    _x->stop();
+    _y->stop();
+    _z->stop();
 
-    float mx = _parseFloat(cmd, "x", -1);
-    float my = _parseFloat(cmd, "y", -1);
-    float mz = _parseFloat(cmd, "z", -1);
+    float mx = _parseFloat(cmd, "x", -999);
+    float my = _parseFloat(cmd, "y", -999);
+    float mz = _parseFloat(cmd, "z", -999);
     float spd = _parseFloat(cmd, "speed", _speed);
 
-    Serial.print(F("[SCANNER] move x="));
+    Serial.print(F("[SCANNER] move dx="));
     Serial.print(mx);
-    Serial.print(F(" y="));
+    Serial.print(F(" dy="));
     Serial.print(my);
-    Serial.print(F(" z="));
+    Serial.print(F(" dz="));
     Serial.print(mz);
     Serial.print(F(" speed="));
     Serial.println(spd);
@@ -431,12 +433,35 @@ void Scanner::_cmdMove(const String& cmd)
     _y->enable();
     _z->enable();
 
-    if (mx >= 0 && mx <= _platformX)
-        _x->moveTo(_mmToSteps(mx));
-    if (my >= 0 && my <= _platformY)
-        _y->moveTo(_mmToSteps(my));
-    if (mz >= 0 && mz <= _platformZ)
-        _z->moveTo(_mmToSteps(mz));
+    long platformStepsX = _mmToSteps(_platformX);
+    long platformStepsY = _mmToSteps(_platformY);
+    long platformStepsZ = _mmToSteps(_platformZ);
+
+    if (mx > -999)
+    {
+        long targetX = _x->getPosition() + _mmToSteps(mx);
+        if (targetX < 0) targetX = 0;
+        if (targetX > platformStepsX) targetX = platformStepsX;
+        Serial.print(F("[SCANNER] X: pos="));
+        Serial.print(_x->getPosition());
+        Serial.print(F(" target="));
+        Serial.println(targetX);
+        _x->moveTo(targetX);
+    }
+    if (my > -999)
+    {
+        long targetY = _y->getPosition() + _mmToSteps(my);
+        if (targetY < 0) targetY = 0;
+        if (targetY > platformStepsY) targetY = platformStepsY;
+        _y->moveTo(targetY);
+    }
+    if (mz > -999)
+    {
+        long targetZ = _z->getPosition() + _mmToSteps(mz);
+        if (targetZ < 0) targetZ = 0;
+        if (targetZ > platformStepsZ) targetZ = platformStepsZ;
+        _z->moveTo(targetZ);
+    }
 }
 
 void Scanner::_cmdStop()
