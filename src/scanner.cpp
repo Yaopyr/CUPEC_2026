@@ -380,11 +380,21 @@ void Scanner::_startLineScan(const String& cmd)
 
 void Scanner::_cmdHome()
 {
-    _cmdStop();
-    _x->setPosition(0);
-    _y->setPosition(0);
-    _z->setPosition(0);
+    _pointScan = false;
+    _lineScanActive = false;
+    _dataReady = false;
     _phase = PHASE_IDLE;
+
+    _x->stop();
+    _y->stop();
+    _z->stop();
+
+    _x->enable();
+    _y->enable();
+    _z->enable();
+    _x->moveTo(0);
+    _y->moveTo(0);
+    _z->moveTo(0);
 }
 
 void Scanner::_cmdMove(const String& cmd)
