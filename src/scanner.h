@@ -67,6 +67,8 @@ private:
     bool _dataReady;
     String _dataLine;
 
+    long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
+
     void _startPointScan(const String& cmd);
     void _startLineScan(const String& cmd);
     void _cmdHome();

@@ -25,6 +25,9 @@ Scanner::Scanner()
     , _lastLineSampleMs(0)
     , _lastFieldValue(0)
     , _dataReady(false)
+    , _homeOffsetX(0)
+    , _homeOffsetY(0)
+    , _homeOffsetZ(0)
 {
 }
 
@@ -303,6 +306,10 @@ void Scanner::_startPointScan(const String& cmd)
 
     long zSteps = _mmToSteps(pz);
 
+    _homeOffsetX = _x->getPosition();
+    _homeOffsetY = _y->getPosition();
+    _homeOffsetZ = _z->getPosition();
+
     _x->setPosition(0);
     _y->setPosition(0);
     _z->setSpeed(spd);
@@ -357,6 +364,10 @@ void Scanner::_startLineScan(const String& cmd)
 
     long zSteps = _mmToSteps(pz);
 
+    _homeOffsetX = _x->getPosition();
+    _homeOffsetY = _y->getPosition();
+    _homeOffsetZ = _z->getPosition();
+
     _x->setPosition(0);
     _y->setPosition(0);
     _z->setSpeed(spd);
@@ -389,12 +400,23 @@ void Scanner::_cmdHome()
     _y->stop();
     _z->stop();
 
+    // 扫描时坐标系被 setPosition(0) 重置过，用保存的偏移量恢复到上电坐标系
+    long trueX = _x->getPosition() + _homeOffsetX;
+    long trueY = _y->getPosition() + _homeOffsetY;
+
+    _x->setPosition(trueX);
+    _y->setPosition(trueY);
+
     _x->enable();
     _y->enable();
     _z->enable();
     _x->moveTo(0);
     _y->moveTo(0);
     _z->moveTo(0);
+
+    _homeOffsetX = 0;
+    _homeOffsetY = 0;
+    _homeOffsetZ = 0;
 }
 
 void Scanner::_cmdMove(const String& cmd)
