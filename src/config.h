@@ -50,7 +50,7 @@
 #define MOTOR_Z_DIR   GPIO_NUM_38
 
 // ==================== 步进电机参数 ====================
-#define MOTOR_STEPS_PER_MM     25
+#define MOTOR_STEPS_PER_MM     200
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
