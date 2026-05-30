@@ -56,7 +56,7 @@
 #define MOTOR_MAX_FREQ_HZ      20000
 #define MOTOR_ACCEL_START_HZ   200
 #define MOTOR_ACCEL_RAMP_MS    100
-#define MOTOR_DECEL_ZONE_MM    3.0f
+#define MOTOR_DECEL_ZONE_MM    5.0f
 #define MOTOR_DECEL_ZONE_STEPS ((long)(MOTOR_DECEL_ZONE_MM * MOTOR_STEPS_PER_MM))
 
 // ==================== LEDC PWM ====================

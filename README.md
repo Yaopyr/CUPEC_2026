@@ -129,12 +129,12 @@ Code_2.0/
 
 1. **加速阶段** (`MOTOR_ACCEL_RAMP_MS=100ms`)：从起始频率 200Hz 线性加速至目标频率
 2. **匀速阶段**：以目标频率恒速运行
-3. **减速阶段** (`MOTOR_DECEL_ZONE_MM=3mm`)：距目标位置 3mm 时开始线性减速，到达时速度降为 200Hz 停止
+3. **减速阶段** (`MOTOR_DECEL_ZONE_MM=5mm`)：距目标位置 5mm 时开始线性减速，到达时速度降至接近 0
 
-对于 X 轴（平台边界 53mm），当移动接近 53mm 时，电机会在最后 3mm 自动减速，确保在边界处平稳停止，防止机械冲击。相关参数可在 `config.h` 中调整：
+对于 X 轴（平台边界 53mm），当移动接近 53mm 时，电机会在最后 5mm 自动减速，确保在边界处平稳停止，防止机械冲击。相关参数可在 `config.h` 中调整：
 
 ```cpp
-#define MOTOR_DECEL_ZONE_MM    3.0f   // 减速区长度(mm)
+#define MOTOR_DECEL_ZONE_MM    5.0f   // 减速区长度(mm)
 #define MOTOR_ACCEL_START_HZ   200    // 启停最低频率
 ```
 - **电机驱动**：EN 高电平使能（LOW=休眠），STEP LEDC PWM（上升沿=1步=1.8°），DIR 控制方向

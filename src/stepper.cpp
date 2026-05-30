@@ -150,9 +150,9 @@ void Stepper::update()
         if (remaining <= _decelZoneSteps && _decelZoneSteps > 0)
         {
             float ratio = (float)remaining / (float)_decelZoneSteps;
-            _actualFreqHz = MOTOR_ACCEL_START_HZ + (_freqHz - MOTOR_ACCEL_START_HZ) * ratio;
-            if (_actualFreqHz < MOTOR_ACCEL_START_HZ)
-                _actualFreqHz = MOTOR_ACCEL_START_HZ;
+            _actualFreqHz = MOTOR_MIN_FREQ_HZ + (_freqHz - MOTOR_MIN_FREQ_HZ) * ratio;
+            if (_actualFreqHz < MOTOR_MIN_FREQ_HZ)
+                _actualFreqHz = MOTOR_MIN_FREQ_HZ;
             ledcChangeFrequency(_ledcChannel, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
         }
     }
@@ -166,6 +166,8 @@ void Stepper::update()
     long remaining = abs(_targetPos - _currentPos);
     if (stepsTaken > remaining)
         stepsTaken = remaining;
+    if (stepsTaken == 0 && remaining > 0)
+        stepsTaken = 1;
 
     _currentPos += stepsTaken * _direction;
 
