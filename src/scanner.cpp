@@ -125,6 +125,10 @@ void Scanner::update()
     case PHASE_STEP_Y:
         if (!_y->isMoving())
         {
+            // 反转前释放X电机防止机械卡死在端点
+            _x->disable();
+            _x->enable();
+
             if (_lineScanActive)
             {
                 _phase = PHASE_LINE_X;
