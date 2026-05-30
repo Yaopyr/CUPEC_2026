@@ -84,9 +84,15 @@ void Stepper::moveTo(long targetSteps)
     if (!_enabled) return;
 
     if (targetSteps > _currentPos)
+    {
+        if (_direction < 0) { _stopPWM(); delayMicroseconds(800); }
         setDirection(true);
+    }
     else if (targetSteps < _currentPos)
+    {
+        if (_direction > 0) { _stopPWM(); delayMicroseconds(800); }
         setDirection(false);
+    }
     else
         return;
 

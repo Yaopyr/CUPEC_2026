@@ -125,8 +125,6 @@ void Scanner::update()
     case PHASE_STEP_Y:
         if (!_y->isMoving())
         {
-            delay(50);
-
             if (_lineScanActive)
             {
                 _phase = PHASE_LINE_X;
