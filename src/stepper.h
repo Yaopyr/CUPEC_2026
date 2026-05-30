@@ -30,6 +30,7 @@ private:
     bool _enabled;
     bool _moving;
     bool _ramping;
+    long _decelZoneSteps;
     long _currentPos;
     long _targetPos;
     long _direction;
