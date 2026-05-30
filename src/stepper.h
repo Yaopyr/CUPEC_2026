@@ -26,18 +26,37 @@ public:
     void setPosition(long pos);
 
 private:
+    // 方向切换缓冲状态机：避免直接反转产生机械顿挫
+    // RAMP_DOWN → WAIT → RAMP_UP → 恢复巡航
+    enum DirSwitchPhase
+    {
+        DIR_SWITCH_NONE,       // 正常运行（加速/巡航/减速）
+        DIR_SWITCH_RAMP_DOWN,  // S-Curve 降速至最低频率
+        DIR_SWITCH_WAIT,       // 停止 PWM，等待机械振荡衰减
+        DIR_SWITCH_RAMP_UP     // S-Curve 加速至目标频率
+    };
+
     uint8_t _enPin, _stepPin, _dirPin, _ledcChannel;
     bool _enabled;
     bool _moving;
     bool _ramping;
+    DirSwitchPhase _dirSwitchPhase;
     long _decelZoneSteps;
     long _currentPos;
     long _targetPos;
-    long _direction;
-    float _freqHz;
-    float _actualFreqHz;
+    long _direction;               // 1=正转 / -1=反转
+    long _dirSwitchTarget;         // 换向后的目标位置（缓冲期间暂存）
+    float _freqHz;                 // 目标巡航频率
+    float _actualFreqHz;           // 当前实际输出频率（加减速过程中渐变）
+    float _decelFromFreqHz;        // 换向降速的起始频率
     unsigned long _lastUpdateUs;
-    unsigned long _rampStartUs;
+    unsigned long _rampStartUs;    // 加速/降速的计时基准（micros）
+    unsigned long _dirSwitchStartUs;
+
+    // S-Curve 平滑插值：t=0→0, t=1→1, 一阶导在两端为零，消除加速度突变
+    static float _smoothstep(float t);
+    // 将频率钳位到 [MOTOR_MIN_FREQ_HZ, MOTOR_MAX_FREQ_HZ]
+    static float _clampFreq(float hz);
 
     void _startPWM();
     void _stopPWM();

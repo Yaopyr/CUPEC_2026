@@ -125,18 +125,23 @@ Code_2.0/
 
 ## 电机速度曲线
 
-每个电机运行分为三个阶段：
+每个电机运行采用 **S-Curve（Hermite 平滑插值）** 速度曲线，消除加减速起止时的加速度突变：
 
-1. **加速阶段** (`MOTOR_ACCEL_RAMP_MS=100ms`)：从起始频率 200Hz 线性加速至目标频率
+1. **S-Curve 加速阶段** (`MOTOR_ACCEL_RAMP_MS=150ms`)：从起始频率 200Hz 以 S 形曲线加速至目标频率，smoothstep 保证起止端加速度为零
 2. **匀速阶段**：以目标频率恒速运行
-3. **减速阶段** (`MOTOR_DECEL_ZONE_MM=3mm`)：距目标位置 3mm 时开始线性减速，到达时速降至 200Hz 停止。端点反转前插入 150ms 机械缓冲，消除连续冲击噪音。
+3. **S-Curve 减速阶段** (`MOTOR_DECEL_ZONE_MM=3mm`)：距目标位置 3mm 时开始以 S 形曲线减速，到达时速降至 200Hz 停止
+4. **方向切换缓冲**：端点反转时先 S-Curve 降速 → 停止 → 等待机械振荡衰减(`MOTOR_DIR_SWITCH_DELAY_US=2000us`) → S-Curve 加速至目标速度，避免换向机械顿挫
 
 对于 X 轴（平台边界 53mm），当移动接近 53mm 时，电机会在最后 3mm 自动减速，确保在边界处平稳停止，防止机械冲击。相关参数可在 `config.h` 中调整：
 
 ```cpp
-#define MOTOR_DECEL_ZONE_MM    3.0f   // 减速区长度(mm)
-#define MOTOR_ACCEL_START_HZ   200    // 启停最低频率
+#define MOTOR_DECEL_ZONE_MM       3.0f   // 减速区长度(mm)
+#define MOTOR_ACCEL_START_HZ      200    // 启停最低频率
+#define MOTOR_ACCEL_RAMP_MS       150    // 加速斜坡时间(ms)
+#define MOTOR_DECEL_RAMP_MS       150    // 减速斜坡时间(ms)
+#define MOTOR_DIR_SWITCH_DELAY_US 2000   // 方向切换缓冲延时(us)
 ```
+- **速度算法**：`smoothstep(t) = 3t² - 2t³`，一阶导在 t=0 和 t=1 处为零，确保加速度平缓过渡
 - **电机驱动**：EN 高电平使能（LOW=休眠），STEP LEDC PWM（上升沿=1步=1.8°），DIR 控制方向
 - **限位方式**：纯软件限位（通过平台尺寸和步数计算边界）
 
@@ -153,7 +158,10 @@ Code_2.0/
 | `MOTOR_MIN_FREQ_HZ` | 10 | 最低频率 |
 | `MOTOR_MAX_FREQ_HZ` | 20000 | 最高频率 |
 | `MOTOR_ACCEL_START_HZ` | 200 | 加速度起始频率（电机从静止可靠启动的速度） |
-| `MOTOR_ACCEL_RAMP_MS` | 100 | 加速斜坡时间（ms），越长越平缓 |
+| `MOTOR_ACCEL_RAMP_MS` | 150 | S-Curve 加速斜坡时间（ms），越长越平缓 |
+| `MOTOR_DECEL_RAMP_MS` | 150 | S-Curve 减速斜坡时间（ms），方向切换降速也使用此参数 |
+| `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | 方向切换后机械振荡衰减等待时间（us） |
+| `MOTOR_DECEL_ZONE_MM` | 3.0 | 减速区长度（mm），距目标此距离时开始 S-Curve 减速 |
 
 ### LEDC PWM 配置
 
