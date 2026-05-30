@@ -406,16 +406,8 @@ void Scanner::_cmdHome()
     _dataReady = false;
     _phase = PHASE_IDLE;
 
-    _x->stop();
-    _y->stop();
-    _z->stop();
-
-    // 扫描时坐标系被 setPosition(0) 重置过，用保存的偏移量恢复到上电坐标系
-    long trueX = _x->getPosition() + _homeOffsetX;
-    long trueY = _y->getPosition() + _homeOffsetY;
-
-    _x->setPosition(trueX);
-    _y->setPosition(trueY);
+    _x->setPosition(_x->getPosition() + _homeOffsetX);
+    _y->setPosition(_y->getPosition() + _homeOffsetY);
 
     _x->enable();
     _y->enable();
