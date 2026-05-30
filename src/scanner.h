@@ -11,6 +11,7 @@ enum ScanPhase
     PHASE_MOVE_X,
     PHASE_DWELL,
     PHASE_STEP_Y,
+    PHASE_SETTLE,
     PHASE_LINE_X,
     PHASE_COMPLETE
 };
@@ -59,6 +60,9 @@ private:
 
     unsigned long _dwellStartMs;
     static const unsigned long DWELL_MS = 200;
+
+    unsigned long _settleStartMs;
+    static const unsigned long SETTLE_MS = 150;
 
     unsigned long _lastLineSampleMs;
     static const unsigned long LINE_SAMPLE_MS = 100;

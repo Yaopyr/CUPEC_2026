@@ -22,6 +22,7 @@ Scanner::Scanner()
     , _pointScan(false)
     , _lineScanActive(false)
     , _dwellStartMs(0)
+    , _settleStartMs(0)
     , _lastLineSampleMs(0)
     , _lastFieldValue(0)
     , _dataReady(false)
@@ -124,6 +125,15 @@ void Scanner::update()
 
     case PHASE_STEP_Y:
         if (!_y->isMoving())
+        {
+            _settleStartMs = millis();
+            _phase = PHASE_SETTLE;
+        }
+        break;
+
+    case PHASE_SETTLE:
+        // Y走完后等150ms让X电机机械振荡衰减再反转，避免三声连续冲击
+        if (millis() - _settleStartMs >= SETTLE_MS)
         {
             if (_lineScanActive)
             {
