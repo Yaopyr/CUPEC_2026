@@ -74,8 +74,8 @@
 // 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM 步
 // X: 115mm × 6.25 = 718步 | Y: 132mm × 6.25 = 825步
 #define SCAN_PLATFORM_X_MM     115.0f
-#define SCAN_PLATFORM_Y_MM     132.0f
-#define SCAN_PLATFORM_Z_MM     80.0f
+#define SCAN_PLATFORM_Y_MM     100.0f
+#define SCAN_PLATFORM_Z_MM     154.0f + 32.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 
