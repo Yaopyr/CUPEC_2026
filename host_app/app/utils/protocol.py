@@ -40,7 +40,7 @@ class ScanConfig:
     cmd: str = "scan_point"
     x_mm: float = 115.0
     y_mm: float = 100.0
-    z_mm: float = 186.0
+    z_mm: float = 0.0
     res_mm: float = 1.0
     speed_hz: float = 1000
 
