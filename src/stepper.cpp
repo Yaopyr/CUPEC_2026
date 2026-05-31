@@ -276,9 +276,9 @@ void Stepper::update()
         _dirSwitchPhase = DIR_SWITCH_NONE;
 
         long remaining = abs(_targetPos - _currentPos);
-        // 进入减速区：按剩余距离比例，用 S-Curve 平滑降频
-        if (remaining <= _decelZoneSteps && _decelZoneSteps > 0)
+        if (remaining <= _decelZoneSteps && _decelZoneSteps > 0 && _decelEnabled)
         {
+            // 降速启用：按剩余距离比例，用 S-Curve 平滑降频
             float ratio = (float)remaining / (float)_decelZoneSteps;
             float s = _smoothstep(ratio);
             _actualFreqHz = MOTOR_ACCEL_START_HZ + (_freqHz - MOTOR_ACCEL_START_HZ) * s;
@@ -286,6 +286,7 @@ void Stepper::update()
                 _actualFreqHz = MOTOR_ACCEL_START_HZ;
             ledcChangeFrequency(_ledcChannel, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
         }
+        // 降速关闭：维持巡航速度直到目标，到达即停
     }
 
     // === 步数追踪 ===

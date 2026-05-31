@@ -41,7 +41,7 @@ private:
     bool _enabled;
     bool _moving;
     bool _ramping;
-    bool _decelEnabled;            // 换向 S-Curve 降速开关，默认关闭
+    bool _decelEnabled;            // 行程末端 S-Curve 降速及换向缓冲开关，默认关闭
     DirSwitchPhase _dirSwitchPhase;
     long _decelZoneSteps;
     long _currentPos;
