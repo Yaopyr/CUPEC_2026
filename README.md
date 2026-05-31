@@ -153,7 +153,7 @@ Code_2.0/
 
 | 宏 | 默认值 | 说明 |
 |----|--------|------|
-| `MOTOR_STEPS_PER_MM` | 6400 | **已校准**：DRV8825 1/32微步 × 1mm导程 = 200×32 = 6400步/mm |
+| `MOTOR_STEPS_PER_MM` | 800 | **已校准**：DRV8825 1/4微步 × 1mm导程 = 200×4 = 800步/mm |
 | `MOTOR_DEFAULT_FREQ_HZ` | 5000 | 默认步进频率（约 0.78 mm/s） |
 | `MOTOR_MIN_FREQ_HZ` | 10 | 最低频率 |
 | `MOTOR_MAX_FREQ_HZ` | 20000 | 最高频率 |
