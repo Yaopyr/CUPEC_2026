@@ -208,6 +208,10 @@ void Scanner::processCommand(const String& cmd)
     {
         _cmdConfig(cmd);
     }
+    else if (cmdType == "decel")
+    {
+        _cmdDecel(cmd);
+    }
 }
 
 bool Scanner::isScanning() const
@@ -483,6 +487,15 @@ void Scanner::_cmdConfig(const String& cmd)
     if (px > 0) _platformX = px;
     if (py > 0) _platformY = py;
     if (pz > 0) _platformZ = pz;
+}
+
+void Scanner::_cmdDecel(const String& cmd)
+{
+    float val = _parseFloat(cmd, "on", 0);
+    bool enabled = (val > 0);
+    if (_x) _x->setDecelEnabled(enabled);
+    if (_y) _y->setDecelEnabled(enabled);
+    if (_z) _z->setDecelEnabled(enabled);
 }
 
 void Scanner::_emitData()

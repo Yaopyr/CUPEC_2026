@@ -8,6 +8,7 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _enabled(false)
     , _moving(false)
     , _ramping(false)
+    , _decelEnabled(false)
     , _dirSwitchPhase(DIR_SWITCH_NONE)
     , _decelZoneSteps(0)
     , _currentPos(0)
@@ -75,6 +76,11 @@ void Stepper::setSpeed(float freqHz)
     ledcChangeFrequency(_ledcChannel, (uint32_t)_freqHz, MOTOR_LEDC_RESOLUTION);
 }
 
+void Stepper::setDecelEnabled(bool enabled)
+{
+    _decelEnabled = enabled;
+}
+
 void Stepper::stop()
 {
     _stopPWM();
@@ -91,18 +97,28 @@ void Stepper::moveTo(long targetSteps)
     {
         if (_direction < 0)
         {
-            // 需要换向且正在运动：启动 S-Curve 降速缓冲，而非直接停机
+            // 需要换向且正在运动
             if (_moving)
             {
-                _dirSwitchTarget = targetSteps;
-                _dirSwitchPhase = DIR_SWITCH_RAMP_DOWN;
-                _decelFromFreqHz = _actualFreqHz;
-                _rampStartUs = micros();
-                return;
+                if (_decelEnabled)
+                {
+                    // S-Curve 降速缓冲
+                    _dirSwitchTarget = targetSteps;
+                    _dirSwitchPhase = DIR_SWITCH_RAMP_DOWN;
+                    _decelFromFreqHz = _actualFreqHz;
+                    _rampStartUs = micros();
+                    return;
+                }
+                // 降速关闭：直接停机，延时后换向
+                _stopPWM();
+                delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
             }
-            // 电机已停转：直接换向并等待机械振荡衰减
-            _stopPWM();
-            delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
+            else
+            {
+                // 电机已停转：直接换向并等待机械振荡衰减
+                _stopPWM();
+                delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
+            }
         }
         setDirection(true);
     }
@@ -112,14 +128,22 @@ void Stepper::moveTo(long targetSteps)
         {
             if (_moving)
             {
-                _dirSwitchTarget = targetSteps;
-                _dirSwitchPhase = DIR_SWITCH_RAMP_DOWN;
-                _decelFromFreqHz = _actualFreqHz;
-                _rampStartUs = micros();
-                return;
+                if (_decelEnabled)
+                {
+                    _dirSwitchTarget = targetSteps;
+                    _dirSwitchPhase = DIR_SWITCH_RAMP_DOWN;
+                    _decelFromFreqHz = _actualFreqHz;
+                    _rampStartUs = micros();
+                    return;
+                }
+                _stopPWM();
+                delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
             }
-            _stopPWM();
-            delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
+            else
+            {
+                _stopPWM();
+                delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
+            }
         }
         setDirection(false);
     }

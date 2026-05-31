@@ -15,6 +15,7 @@ public:
 
     void setDirection(bool forward);
     void setSpeed(float freqHz);
+    void setDecelEnabled(bool enabled);
     void stop();
 
     void moveTo(long targetSteps);
@@ -40,6 +41,7 @@ private:
     bool _enabled;
     bool _moving;
     bool _ramping;
+    bool _decelEnabled;            // 换向 S-Curve 降速开关，默认关闭
     DirSwitchPhase _dirSwitchPhase;
     long _decelZoneSteps;
     long _currentPos;

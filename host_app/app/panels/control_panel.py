@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
     QPushButton, QComboBox, QDoubleSpinBox, QSpinBox,
     QRadioButton, QButtonGroup, QTabWidget, QGridLayout,
-    QFrame, QMessageBox, QFileDialog,
+    QFrame, QMessageBox, QFileDialog, QCheckBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont, QIcon
@@ -168,6 +168,11 @@ class ControlPanel(QWidget):
         move_btn.clicked.connect(self._on_move)
         layout.addWidget(move_btn)
 
+        self._decel_check = QCheckBox("方向切换降速")
+        self._decel_check.setChecked(False)
+        self._decel_check.toggled.connect(self._on_decel_toggle)
+        layout.addWidget(self._decel_check)
+
         return g
 
     def _create_scan_group(self) -> QGroupBox:
@@ -299,6 +304,9 @@ class ControlPanel(QWidget):
             return
         args["speed"] = self._move_speed.value()
         self.command_send.emit(CommandBuilder.move(**args))
+
+    def _on_decel_toggle(self, checked: bool) -> None:
+        self.command_send.emit(CommandBuilder.decel(checked))
 
     def _on_start_scan(self) -> None:
         scan_type = "scan_point" if self._point_radio.isChecked() else "scan_line"

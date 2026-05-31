@@ -93,6 +93,10 @@ class CommandBuilder:
             "}"
         )
 
+    @staticmethod
+    def decel(on: bool) -> str:
+        return '{"cmd":"decel","on":' + ("1}" if on else "0}")
+
 
 def _format_float(v: float) -> str:
     if v == int(v):

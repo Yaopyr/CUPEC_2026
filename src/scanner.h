@@ -79,6 +79,7 @@ private:
     void _cmdMove(const String& cmd);
     void _cmdStop();
     void _cmdConfig(const String& cmd);
+    void _cmdDecel(const String& cmd);
     void _completeScan();
     void _emitData();
 
