@@ -153,12 +153,12 @@ Code_2.0/
 
 | 宏 | 默认值 | 说明 |
 |----|--------|------|
-| `MOTOR_STEPS_PER_MM` | 800 | **已校准**：ATD5984 4步细分 × 1mm导程 = 200×4 = 800步/mm，电流 0.77A |
-| `MOTOR_DEFAULT_FREQ_HZ` | 5000 | 默认步进频率（约 0.78 mm/s） |
+| `MOTOR_STEPS_PER_MM` | 200 | **需校准**：每毫米对应步数。取决于丝杆导程，公式 = 200步/圈 ÷ 导程(mm) |
+| `MOTOR_DEFAULT_FREQ_HZ` | 1000 | 默认步进频率（200 RPM） |
 | `MOTOR_MIN_FREQ_HZ` | 10 | 最低频率 |
 | `MOTOR_MAX_FREQ_HZ` | 20000 | 最高频率 |
-| `MOTOR_ACCEL_START_HZ` | 500 | 加速度起始频率（绕过共振区，降低低速噪音） |
-| `MOTOR_ACCEL_RAMP_MS` | 300 | S-Curve 加速斜坡时间（ms），越长越平缓 |
+| `MOTOR_ACCEL_START_HZ` | 200 | 加速度起始频率（电机从静止可靠启动的速度） |
+| `MOTOR_ACCEL_RAMP_MS` | 150 | S-Curve 加速斜坡时间（ms），越长越平缓 |
 | `MOTOR_DECEL_RAMP_MS` | 150 | S-Curve 减速斜坡时间（ms），方向切换降速也使用此参数 |
 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | 方向切换后机械振荡衰减等待时间（us） |
 | `MOTOR_DECEL_ZONE_MM` | 3.0 | 减速区长度（mm），距目标此距离时开始 S-Curve 减速 |
@@ -174,7 +174,7 @@ Code_2.0/
 
 | 宏 | 默认值 | 说明 |
 |----|--------|------|
-| `SCAN_PLATFORM_X_MM` | 132.0 | X 轴平台行程（mm），单程 26400 步 |
+| `SCAN_PLATFORM_X_MM` | 115.0 | X 轴平台行程（mm），单程 23000 步 |
 | `SCAN_PLATFORM_Y_MM` | 132.0 | Y 轴平台行程（mm），单程 26400 步 |
 | `SCAN_PLATFORM_Z_MM` | 80.0 | Z 轴平台行程（mm） |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | 默认扫描分辨率（mm） |
