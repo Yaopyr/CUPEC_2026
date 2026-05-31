@@ -51,8 +51,8 @@
 
 // ==================== 步进电机参数 ====================
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前: (200 × 1/4) ÷ 8mm = 6.25, ATD5984 1/4微步 8mm导程
-#define MOTOR_STEPS_PER_MM     6.25f
+// 当前值经200Hz实测校准: 35.5步/mm
+#define MOTOR_STEPS_PER_MM     35.5f
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
