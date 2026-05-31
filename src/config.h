@@ -50,7 +50,9 @@
 #define MOTOR_Z_DIR   GPIO_NUM_38
 
 // ==================== 步进电机参数 ====================
-#define MOTOR_STEPS_PER_MM     200
+// STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
+// 当前: (200 × 1/4) ÷ 8mm = 6.25, ATD5984 1/4微步 8mm导程
+#define MOTOR_STEPS_PER_MM     6.25f
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
@@ -70,8 +72,7 @@
 
 // ==================== 扫描平台 ====================
 // 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM 步
-// X: 115mm × 200步/mm = 23000步 | Y: 132mm × 200步/mm = 26400步
-// 使用 _cmdMove 时软件限位自动钳位到 [0, 平台尺寸]，保证不反转
+// X: 115mm × 6.25 = 718步 | Y: 132mm × 6.25 = 825步
 #define SCAN_PLATFORM_X_MM     115.0f
 #define SCAN_PLATFORM_Y_MM     132.0f
 #define SCAN_PLATFORM_Z_MM     80.0f

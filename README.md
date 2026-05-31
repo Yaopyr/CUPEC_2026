@@ -153,7 +153,7 @@ Code_2.0/
 
 | 宏 | 默认值 | 说明 |
 |----|--------|------|
-| `MOTOR_STEPS_PER_MM` | 200 | **需校准**：每毫米对应步数。取决于丝杆导程，公式 = 200步/圈 ÷ 导程(mm) |
+| `MOTOR_STEPS_PER_MM` | 6.25 | **需校准**：每毫米对应步数。公式 = (200步/圈 × 细分) ÷ 导程(mm)。当前: (200×1/4)÷8=6.25, ATD5984 1/4微步 |
 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | 默认步进频率（200 RPM） |
 | `MOTOR_MIN_FREQ_HZ` | 10 | 最低频率 |
 | `MOTOR_MAX_FREQ_HZ` | 20000 | 最高频率 |
@@ -174,8 +174,8 @@ Code_2.0/
 
 | 宏 | 默认值 | 说明 |
 |----|--------|------|
-| `SCAN_PLATFORM_X_MM` | 115.0 | X 轴平台行程（mm），单程 23000 步 |
-| `SCAN_PLATFORM_Y_MM` | 132.0 | Y 轴平台行程（mm），单程 26400 步 |
+| `SCAN_PLATFORM_X_MM` | 115.0 | X 轴平台行程（mm），单程 718 步 |
+| `SCAN_PLATFORM_Y_MM` | 132.0 | Y 轴平台行程（mm），单程 825 步 |
 | `SCAN_PLATFORM_Z_MM` | 80.0 | Z 轴平台行程（mm） |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | 默认扫描分辨率（mm） |
 
