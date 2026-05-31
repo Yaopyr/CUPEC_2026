@@ -69,8 +69,11 @@
 #define MOTOR_LEDC_CH_Z        2
 
 // ==================== 扫描平台 ====================
-#define SCAN_PLATFORM_X_MM     53.0f
-#define SCAN_PLATFORM_Y_MM     100.0f
+// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM 步
+// 当前: 132mm × 200步/mm = 26400步 (导程1mm, 整步模式)
+// 使用 _cmdMove 时软件限位自动钳位到 [0, 平台尺寸]，保证不反转
+#define SCAN_PLATFORM_X_MM     132.0f
+#define SCAN_PLATFORM_Y_MM     132.0f
 #define SCAN_PLATFORM_Z_MM     80.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f

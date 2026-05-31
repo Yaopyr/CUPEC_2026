@@ -174,8 +174,8 @@ Code_2.0/
 
 | 宏 | 默认值 | 说明 |
 |----|--------|------|
-| `SCAN_PLATFORM_X_MM` | 53.0 | X 轴平台行程（mm） |
-| `SCAN_PLATFORM_Y_MM` | 100.0 | Y 轴平台行程（mm） |
+| `SCAN_PLATFORM_X_MM` | 132.0 | X 轴平台行程（mm），单程 26400 步 |
+| `SCAN_PLATFORM_Y_MM` | 132.0 | Y 轴平台行程（mm），单程 26400 步 |
 | `SCAN_PLATFORM_Z_MM` | 80.0 | Z 轴平台行程（mm） |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | 默认扫描分辨率（mm） |
 
