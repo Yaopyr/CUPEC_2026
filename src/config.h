@@ -50,8 +50,10 @@
 #define MOTOR_Z_DIR   GPIO_NUM_38
 
 // ==================== 步进电机参数 ====================
-#define MOTOR_STEPS_PER_MM     200
-#define MOTOR_DEFAULT_FREQ_HZ  1000
+// D36A双路驱动(DRV8825), MS1=H MS2=L MS3=H → 1/32微步
+// 每圈步数 = 200 × 32 = 6400, 导程1mm → 6400步/mm
+#define MOTOR_STEPS_PER_MM     6400
+#define MOTOR_DEFAULT_FREQ_HZ  5000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
 #define MOTOR_ACCEL_START_HZ   200
@@ -69,9 +71,7 @@
 #define MOTOR_LEDC_CH_Z        2
 
 // ==================== 扫描平台 ====================
-// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM 步
-// 当前: 132mm × 200步/mm = 26400步 (导程1mm, 整步模式)
-// 使用 _cmdMove 时软件限位自动钳位到 [0, 平台尺寸]，保证不反转
+// 132mm × 6400步/mm = 844800步, 软件限位钳位到 [0, 平台尺寸]
 #define SCAN_PLATFORM_X_MM     132.0f
 #define SCAN_PLATFORM_Y_MM     132.0f
 #define SCAN_PLATFORM_Z_MM     80.0f

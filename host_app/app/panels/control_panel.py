@@ -158,7 +158,7 @@ class ControlPanel(QWidget):
         self._move_speed = QDoubleSpinBox()
         self._move_speed.setRange(10, 20000)
         self._move_speed.setDecimals(0)
-        self._move_speed.setValue(500)
+        self._move_speed.setValue(5000)
         grid.addWidget(self._move_speed, 1, 2, 3, 1)
 
         layout.addLayout(grid)
@@ -194,7 +194,7 @@ class ControlPanel(QWidget):
             ("Y范围(mm)", "y", 132.0, 0.1, 999.0),
             ("Z位置(mm)", "z", 80.0, 0.0, 999.0),
             ("分辨率(mm)", "res", 1.0, 0.1, 10.0),
-            ("速度(Hz)", "speed", 1000, 10, 20000),
+            ("速度(Hz)", "speed", 5000, 10, 20000),
         ]
         self._scan_spins = {}
         for i, (label, key, default, vmin, vmax) in enumerate(params):

@@ -42,7 +42,7 @@ class ScanConfig:
     y_mm: float = 132.0
     z_mm: float = 80.0
     res_mm: float = 1.0
-    speed_hz: float = 1000
+    speed_hz: float = 5000
 
 
 class CommandBuilder:
