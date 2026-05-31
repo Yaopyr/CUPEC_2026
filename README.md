@@ -157,8 +157,8 @@ Code_2.0/
 | `MOTOR_DEFAULT_FREQ_HZ` | 5000 | 默认步进频率（约 0.78 mm/s） |
 | `MOTOR_MIN_FREQ_HZ` | 10 | 最低频率 |
 | `MOTOR_MAX_FREQ_HZ` | 20000 | 最高频率 |
-| `MOTOR_ACCEL_START_HZ` | 200 | 加速度起始频率（电机从静止可靠启动的速度） |
-| `MOTOR_ACCEL_RAMP_MS` | 150 | S-Curve 加速斜坡时间（ms），越长越平缓 |
+| `MOTOR_ACCEL_START_HZ` | 500 | 加速度起始频率（绕过共振区，降低低速噪音） |
+| `MOTOR_ACCEL_RAMP_MS` | 300 | S-Curve 加速斜坡时间（ms），越长越平缓 |
 | `MOTOR_DECEL_RAMP_MS` | 150 | S-Curve 减速斜坡时间（ms），方向切换降速也使用此参数 |
 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | 方向切换后机械振荡衰减等待时间（us） |
 | `MOTOR_DECEL_ZONE_MM` | 3.0 | 减速区长度（mm），距目标此距离时开始 S-Curve 减速 |
