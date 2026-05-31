@@ -50,7 +50,8 @@
 #define MOTOR_Z_DIR   GPIO_NUM_38
 
 // ==================== 步进电机参数 ====================
-// D36A双路驱动(DRV8825), MS1=L MS2=H MS3=L → 1/4微步
+// D36A双路驱动(ATD5984), MS1=0 MS2=1 MS3=0 → 4步细分(1/4)
+// CUR1=1 CUR2=0 CUR3=0 → 0.77A
 // 每圈步数 = 200 × 4 = 800, 导程1mm → 800步/mm
 #define MOTOR_STEPS_PER_MM     800
 #define MOTOR_DEFAULT_FREQ_HZ  5000
