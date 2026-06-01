@@ -37,13 +37,13 @@
 // ==================== 步进电机引脚 ====================
 // EN=HIGH使能, LOW休眠; STEP上升沿触发; DIR=HIGH正转
 // X轴
-#define MOTOR_X_EN    GPIO_NUM_8
 #define MOTOR_X_STEP  GPIO_NUM_11
 #define MOTOR_X_DIR   GPIO_NUM_12
+#define MOTOR_X_EN    GPIO_NUM_8
 // Y轴
-#define MOTOR_Y_EN    GPIO_NUM_15
 #define MOTOR_Y_STEP  GPIO_NUM_16
 #define MOTOR_Y_DIR   GPIO_NUM_17
+#define MOTOR_Y_EN    GPIO_NUM_15
 // Z轴
 #define MOTOR_Z_EN    GPIO_NUM_18
 #define MOTOR_Z_STEP  GPIO_NUM_21
@@ -51,8 +51,8 @@
 
 // ==================== 步进电机参数 ====================
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经200Hz实测校准: 35.5步/mm
-#define MOTOR_STEPS_PER_MM     35.5f
+// 当前值经1000Hz实测校准: 52.67步/mm
+#define MOTOR_STEPS_PER_MM     52.67f
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
@@ -71,9 +71,9 @@
 #define MOTOR_LEDC_CH_Z        2
 
 // ==================== 扫描平台 ====================
-// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(35.5) 步
-// X: 115 × 35.5 = 4082步 | Y: 100 × 35.5 = 3550步
-#define SCAN_PLATFORM_X_MM     115.0f
+// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.67) 步
+// X: 100 × 52.67 = 5267步 | Y: 100 × 52.67 = 5267步
+#define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f

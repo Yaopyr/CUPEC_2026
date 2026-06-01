@@ -30,7 +30,7 @@ class IdleData:
 
 @dataclass
 class PlatformConfig:
-    x_mm: float = 115.0
+    x_mm: float = 100.0
     y_mm: float = 100.0
     z_mm: float = 186.0
 
@@ -38,7 +38,7 @@ class PlatformConfig:
 @dataclass
 class ScanConfig:
     cmd: str = "scan_point"
-    x_mm: float = 115.0
+    x_mm: float = 100.0
     y_mm: float = 100.0
     z_mm: float = 0.0
     res_mm: float = 1.0
