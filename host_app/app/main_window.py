@@ -1,6 +1,7 @@
 from typing import Optional
 import csv
 from datetime import datetime
+from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QMessageBox,
@@ -312,13 +313,10 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "没有可导出的数据")
             return
 
-        path, _ = QFileDialog.getSaveFileName(
-            self, "导出CSV",
-            f"scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-            "CSV Files (*.csv)",
-        )
-        if not path:
-            return
+        save_dir = Path("D:/数据处理")
+        save_dir.mkdir(parents=True, exist_ok=True)
+        t = datetime.now()
+        path = str(save_dir / f"{t.year}.{t.month}.{t.day}.{t.hour:02d}.{t.minute:02d}.csv")
 
         try:
             with open(path, "w", newline="", encoding="utf-8") as f:

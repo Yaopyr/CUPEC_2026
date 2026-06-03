@@ -9,6 +9,7 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _moving(false)
     , _ramping(false)
     , _decelEnabled(false)
+    , _dirInverted(false)
     , _dirSwitchPhase(DIR_SWITCH_NONE)
     , _decelZoneSteps(0)
     , _currentPos(0)
@@ -65,7 +66,13 @@ bool Stepper::isEnabled() const
 void Stepper::setDirection(bool forward)
 {
     _direction = forward ? 1 : -1;
-    digitalWrite(_dirPin, forward ? HIGH : LOW);
+    bool pinLevel = _dirInverted ? !forward : forward;
+    digitalWrite(_dirPin, pinLevel ? HIGH : LOW);
+}
+
+void Stepper::invertDirection(bool inverted)
+{
+    _dirInverted = inverted;
 }
 
 void Stepper::setSpeed(float freqHz)

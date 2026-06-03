@@ -15,8 +15,8 @@
 // ==================== ADS1115 ====================
 #define ADC_U2_ADDR       0x49
 #define ADC_USED_ADDR     ADC_U2_ADDR
-#define ADC_GAIN          GAIN_EIGHT
-#define ADC_FSR_VOLTAGE   0.512f
+#define ADC_GAIN          GAIN_FOUR
+#define ADC_FSR_VOLTAGE   1.024f
 #define ADC_MAX_RAW       32767
 
 // ==================== TMR265x ====================
@@ -51,8 +51,11 @@
 
 // ==================== 步进电机参数 ====================
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经1000Hz实测校准: 52.67步/mm
-#define MOTOR_STEPS_PER_MM     52.67f
+// 当前值经1000Hz实测校准: X=52.67步/mm, Y=501.6步/mm, Z=52.67步/mm
+#define MOTOR_STEPS_PER_MM_X   52.67f
+#define MOTOR_STEPS_PER_MM_Y   501.6f
+#define MOTOR_STEPS_PER_MM_Z   52.67f
+#define MOTOR_STEPS_PER_MM     52.67f  // 兼容旧引用
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000

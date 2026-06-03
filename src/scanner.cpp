@@ -29,6 +29,9 @@ Scanner::Scanner()
     , _homeOffsetX(0)
     , _homeOffsetY(0)
     , _homeOffsetZ(0)
+    , _stepsPerMmX(MOTOR_STEPS_PER_MM_X)
+    , _stepsPerMmY(MOTOR_STEPS_PER_MM_Y)
+    , _stepsPerMmZ(MOTOR_STEPS_PER_MM_Z)
 {
 }
 
@@ -257,17 +260,17 @@ void Scanner::setSpeed(float freqHz)
 
 float Scanner::getCurrentX() const
 {
-    return _x ? _stepsToMm(_x->getPosition()) : 0;
+    return _x ? _stepsToMm(_x->getPosition(), _stepsPerMmX) : 0;
 }
 
 float Scanner::getCurrentY() const
 {
-    return _y ? _stepsToMm(_y->getPosition()) : 0;
+    return _y ? _stepsToMm(_y->getPosition(), _stepsPerMmY) : 0;
 }
 
 float Scanner::getCurrentZ() const
 {
-    return _z ? _stepsToMm(_z->getPosition()) : 0;
+    return _z ? _stepsToMm(_z->getPosition(), _stepsPerMmZ) : 0;
 }
 
 void Scanner::setFieldValue(float field)
@@ -301,10 +304,10 @@ void Scanner::_startPointScan(const String& cmd)
     setResolution(res);
     setSpeed(spd);
 
-    _totalXSteps = _mmToSteps(px);
-    _totalYSteps = _mmToSteps(py);
-    _xStepSize = _mmToSteps(_resolution);
-    _yStepSize = _mmToSteps(_resolution);
+    _totalXSteps = _mmToSteps(px, _stepsPerMmX);
+    _totalYSteps = _mmToSteps(py, _stepsPerMmY);
+    _xStepSize = _mmToSteps(_resolution, _stepsPerMmX);
+    _yStepSize = _mmToSteps(_resolution, _stepsPerMmY);
 
     if (_xStepSize < 1) _xStepSize = 1;
     if (_yStepSize < 1) _yStepSize = 1;
@@ -318,7 +321,7 @@ void Scanner::_startPointScan(const String& cmd)
     _pointScan = true;
     _lineScanActive = false;
 
-    long zSteps = _mmToSteps(pz);
+    long zSteps = _mmToSteps(pz, _stepsPerMmZ);
 
     _homeOffsetX = _x->getPosition();
     _homeOffsetY = _y->getPosition();
@@ -359,10 +362,10 @@ void Scanner::_startLineScan(const String& cmd)
     setResolution(res);
     setSpeed(spd);
 
-    _totalXSteps = _mmToSteps(px);
-    _totalYSteps = _mmToSteps(py);
-    _xStepSize = _mmToSteps(_resolution);
-    _yStepSize = _mmToSteps(_resolution);
+    _totalXSteps = _mmToSteps(px, _stepsPerMmX);
+    _totalYSteps = _mmToSteps(py, _stepsPerMmY);
+    _xStepSize = _mmToSteps(_resolution, _stepsPerMmX);
+    _yStepSize = _mmToSteps(_resolution, _stepsPerMmY);
 
     if (_xStepSize < 1) _xStepSize = 1;
     if (_yStepSize < 1) _yStepSize = 1;
@@ -376,7 +379,7 @@ void Scanner::_startLineScan(const String& cmd)
     _pointScan = false;
     _lineScanActive = true;
 
-    long zSteps = _mmToSteps(pz);
+    long zSteps = _mmToSteps(pz, _stepsPerMmZ);
 
     _homeOffsetX = _x->getPosition();
     _homeOffsetY = _y->getPosition();
@@ -438,13 +441,13 @@ void Scanner::_cmdMove(const String& cmd)
 
     if (spd > 0) setSpeed(spd);
 
-    long platformStepsX = _mmToSteps(_platformX);
-    long platformStepsY = _mmToSteps(_platformY);
-    long platformStepsZ = _mmToSteps(_platformZ);
+    long platformStepsX = _mmToSteps(_platformX, _stepsPerMmX);
+    long platformStepsY = _mmToSteps(_platformY, _stepsPerMmY);
+    long platformStepsZ = _mmToSteps(_platformZ, _stepsPerMmZ);
 
     if (mx > -999)
     {
-        long targetX = _x->getPosition() + _mmToSteps(mx);
+        long targetX = _x->getPosition() + _mmToSteps(mx, _stepsPerMmX);
         if (targetX < 0) targetX = 0;
         if (targetX > platformStepsX) targetX = platformStepsX;
         _x->enable();
@@ -452,7 +455,7 @@ void Scanner::_cmdMove(const String& cmd)
     }
     if (my > -999)
     {
-        long targetY = _y->getPosition() + _mmToSteps(my);
+        long targetY = _y->getPosition() + _mmToSteps(my, _stepsPerMmY);
         if (targetY < 0) targetY = 0;
         if (targetY > platformStepsY) targetY = platformStepsY;
         _y->enable();
@@ -460,7 +463,7 @@ void Scanner::_cmdMove(const String& cmd)
     }
     if (mz > -999)
     {
-        long targetZ = _z->getPosition() + _mmToSteps(mz);
+        long targetZ = _z->getPosition() + _mmToSteps(mz, _stepsPerMmZ);
         if (targetZ < 0) targetZ = 0;
         if (targetZ > platformStepsZ) targetZ = platformStepsZ;
         _z->enable();
@@ -500,9 +503,9 @@ void Scanner::_cmdDecel(const String& cmd)
 
 void Scanner::_emitData()
 {
-    float x = _stepsToMm(_x->getPosition());
-    float y = _stepsToMm(_y->getPosition());
-    float z = _stepsToMm(_z->getPosition());
+    float x = _stepsToMm(_x->getPosition(), _stepsPerMmX);
+    float y = _stepsToMm(_y->getPosition(), _stepsPerMmY);
+    float z = _stepsToMm(_z->getPosition(), _stepsPerMmZ);
 
     char buf[64];
     snprintf(buf, sizeof(buf), "SCAN,X=%.1f,Y=%.1f,Z=%.1f,B=%.3f",
@@ -527,14 +530,14 @@ void Scanner::_completeScan()
     Serial.println("SCAN,DONE");
 }
 
-long Scanner::_mmToSteps(float mm) const
+long Scanner::_mmToSteps(float mm, float spm)
 {
-    return (long)(mm * MOTOR_STEPS_PER_MM);
+    return (long)(mm * spm);
 }
 
-float Scanner::_stepsToMm(long steps) const
+float Scanner::_stepsToMm(long steps, float spm)
 {
-    return (float)steps / MOTOR_STEPS_PER_MM;
+    return (float)steps / spm;
 }
 
 float Scanner::_parseFloat(const String& json, const char* key, float defVal)

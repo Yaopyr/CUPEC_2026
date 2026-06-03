@@ -58,6 +58,7 @@ void setup()
 
     motorX.begin();
     motorY.begin();
+    motorY.invertDirection(true);
     motorZ.begin();
 
     scanner.begin(&motorX, &motorY, &motorZ);

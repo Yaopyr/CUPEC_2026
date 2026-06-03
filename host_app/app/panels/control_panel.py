@@ -332,11 +332,7 @@ class ControlPanel(QWidget):
         self.config_apply.emit(cfg)
 
     def _on_export(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "导出CSV", "scan_data.csv", "CSV Files (*.csv)"
-        )
-        if path:
-            self.export_requested.emit()
+        self.export_requested.emit()
 
     def set_connection_status(self, connected: bool) -> None:
         if connected:

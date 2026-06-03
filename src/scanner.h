@@ -73,6 +73,8 @@ private:
 
     long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
 
+    float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
+
     void _startPointScan(const String& cmd);
     void _startLineScan(const String& cmd);
     void _cmdHome();
@@ -86,8 +88,8 @@ private:
     static float _parseFloat(const String& json, const char* key, float defVal);
     static String _parseStr(const String& json, const char* key);
 
-    long _mmToSteps(float mm) const;
-    float _stepsToMm(long steps) const;
+    static long _mmToSteps(float mm, float spm);
+    static float _stepsToMm(long steps, float spm);
 };
 
 #endif

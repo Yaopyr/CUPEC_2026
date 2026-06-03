@@ -14,6 +14,7 @@ public:
     bool isEnabled() const;
 
     void setDirection(bool forward);
+    void invertDirection(bool inverted);
     void setSpeed(float freqHz);
     void setDecelEnabled(bool enabled);
     void stop();
@@ -42,6 +43,7 @@ private:
     bool _moving;
     bool _ramping;
     bool _decelEnabled;            // 行程末端 S-Curve 降速及换向缓冲开关，默认关闭
+    bool _dirInverted;             // 方向反转标志
     DirSwitchPhase _dirSwitchPhase;
     long _decelZoneSteps;
     long _currentPos;
