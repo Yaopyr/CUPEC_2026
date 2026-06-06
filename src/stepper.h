@@ -51,19 +51,25 @@ private:
     long _direction;               // 1=正转 / -1=反转
     long _dirSwitchTarget;         // 换向后的目标位置（缓冲期间暂存）
     float _freqHz;                 // 目标巡航频率
-    float _actualFreqHz;           // 当前实际输出频率（加减速过程中渐变）
+    float _actualFreqHz;           // 当前实际输出频率（已校准 LEDC 取整误差）
     float _decelFromFreqHz;        // 换向降速的起始频率
-    unsigned long _lastUpdateUs;
+    long _rampDurationMs;          // 动态加速斜坡时长(ms)，高速自动延长
     unsigned long _rampStartUs;    // 加速/降速的计时基准（micros）
     unsigned long _dirSwitchStartUs;
+    unsigned long _lastLedcSetUs;   // 上次更新 LEDC 硬件频率的时间，10ms 节流避免脉冲毛刺
+    unsigned long _lastUpdateUs;   // 上一次 update 的时间戳，用于时间积分步数追踪
 
     // S-Curve 平滑插值：t=0→0, t=1→1, 一阶导在两端为零，消除加速度突变
     static float _smoothstep(float t);
     // 将频率钳位到 [MOTOR_MIN_FREQ_HZ, MOTOR_MAX_FREQ_HZ]
     static float _clampFreq(float hz);
+    // 计算 LEDC 实际输出频率（补偿 8-bit 分辨率取整误差）
+    static float _ledcFreq(float requestedHz);
 
     void _startPWM();
     void _stopPWM();
+    // 以实际频率 _actualFreqHz 更新 LEDC，并记录当前时间戳
+    void _ledcSetFreq(float hz);
 };
 
 #endif

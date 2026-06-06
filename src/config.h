@@ -60,14 +60,17 @@
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
 #define MOTOR_ACCEL_START_HZ   200
-#define MOTOR_ACCEL_RAMP_MS    150
+#define MOTOR_ACCEL_RAMP_MS    600   // 加速斜坡(ms)，高速下需足够长避免丢步
 #define MOTOR_DECEL_RAMP_MS    150
 #define MOTOR_DIR_SWITCH_DELAY_US  2000
 #define MOTOR_DECEL_ZONE_MM    3.0f
 #define MOTOR_DECEL_ZONE_STEPS ((long)(MOTOR_DECEL_ZONE_MM * MOTOR_STEPS_PER_MM))
+#define MOTOR_RETURN_FREQ_HZ   5000   // X轴扫描快速返回速度
 
 // ==================== LEDC PWM ====================
-#define MOTOR_LEDC_RESOLUTION  14
+// 8-bit分辨率 = 80MHz ÷ 256级 = 312.5kHz基础频率
+// 对比14-bit分辨率(4882.8Hz基础)，频率精度提升约16倍
+#define MOTOR_LEDC_RESOLUTION  8
 #define MOTOR_LEDC_DUTY_50     (1 << (MOTOR_LEDC_RESOLUTION - 1))
 #define MOTOR_LEDC_CH_X        0
 #define MOTOR_LEDC_CH_Y        1

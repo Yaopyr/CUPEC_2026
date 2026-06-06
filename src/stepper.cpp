@@ -19,9 +19,11 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _freqHz(MOTOR_DEFAULT_FREQ_HZ)
     , _actualFreqHz(MOTOR_DEFAULT_FREQ_HZ)
     , _decelFromFreqHz(0)
-    , _lastUpdateUs(0)
+    , _rampDurationMs(MOTOR_ACCEL_RAMP_MS)
     , _rampStartUs(0)
     , _dirSwitchStartUs(0)
+    , _lastLedcSetUs(0)
+    , _lastUpdateUs(0)
 {
 }
 
@@ -42,6 +44,35 @@ void Stepper::begin()
         ledcAttachPin(_stepPin, _ledcChannel);
     }
 }
+
+// ==================== 频率计算（LEDC 8-bit 校准） ====================
+
+// LEDC 实际输出频率，补偿 8-bit 分辨率取整误差
+// f_actual = 80MHz / (divisor × 2^bits), divisor = round(80M / (f × 2^bits))
+float Stepper::_ledcFreq(float requestedHz)
+{
+    const float maxDuty = (float)(1 << MOTOR_LEDC_RESOLUTION);  // 8-bit → 256.0
+    float divRaw = 80000000.0f / (requestedHz * maxDuty);
+    uint32_t divInt = (uint32_t)(divRaw + 0.5f);
+    if (divInt < 1) divInt = 1;
+    return 80000000.0f / ((float)divInt * maxDuty);
+}
+
+// 设置 LEDC 频率（10ms 节流：避免频繁 ledcChangeFrequency 产生脉冲毛刺）
+// _actualFreqHz 仅在 LEDC 真正更新时同步变化，保证步数追踪与硬件输出一致
+void Stepper::_ledcSetFreq(float hz)
+{
+    unsigned long nowUs = micros();
+    if (nowUs - _lastLedcSetUs >= 20000)  // 20ms 最小间隔
+    {
+        _lastLedcSetUs = nowUs;
+        _actualFreqHz = _ledcFreq(hz);
+        ledcChangeFrequency(_ledcChannel, (uint32_t)hz, MOTOR_LEDC_RESOLUTION);
+    }
+    // 节流跳过时：_actualFreqHz 保持不变，步数追踪仍对应 LEDC 实际输出
+}
+
+// ==================== 电机控制接口 ====================
 
 void Stepper::enable()
 {
@@ -78,9 +109,7 @@ void Stepper::invertDirection(bool inverted)
 void Stepper::setSpeed(float freqHz)
 {
     _freqHz = _clampFreq(freqHz);
-    _actualFreqHz = _freqHz;
-
-    ledcChangeFrequency(_ledcChannel, (uint32_t)_freqHz, MOTOR_LEDC_RESOLUTION);
+    _ledcSetFreq(_freqHz);
 }
 
 void Stepper::setDecelEnabled(bool enabled)
@@ -104,25 +133,21 @@ void Stepper::moveTo(long targetSteps)
     {
         if (_direction < 0)
         {
-            // 需要换向且正在运动
             if (_moving)
             {
                 if (_decelEnabled)
                 {
-                    // S-Curve 降速缓冲
                     _dirSwitchTarget = targetSteps;
                     _dirSwitchPhase = DIR_SWITCH_RAMP_DOWN;
                     _decelFromFreqHz = _actualFreqHz;
                     _rampStartUs = micros();
                     return;
                 }
-                // 降速关闭：直接停机，延时后换向
                 _stopPWM();
                 delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
             }
             else
             {
-                // 电机已停转：直接换向并等待机械振荡衰减
                 _stopPWM();
                 delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
             }
@@ -162,15 +187,37 @@ void Stepper::moveTo(long targetSteps)
     _ramping = true;
     _rampStartUs = micros();
 
-    // 减速区不能超过总行程一半，保证短行程仍有加速空间
+    // 动态斜坡：高速自动延长，保持 ~5000 Hz/s 加速斜率
+    {
+        float deltaHz = fabs(_freqHz - MOTOR_ACCEL_START_HZ);
+        _rampDurationMs = (long)(deltaHz / 5.0f);  // 5 Hz/ms → 5000 Hz/s
+        if (_rampDurationMs < MOTOR_ACCEL_RAMP_MS)
+            _rampDurationMs = MOTOR_ACCEL_RAMP_MS;
+    }
+
+    // 速度补偿：高频下 LEDC 频率切换毛刺导致少走步数
+    {
+        float compFactor = 0.0f;
+        if (_freqHz <= 1000.0f)
+            compFactor = 0.005f;   // 1000Hz 补偿 0.5%
+        else if (_freqHz <= 2500.0f)
+            compFactor = 0.050f;   // 2000Hz 补偿 5.0%
+        else
+            compFactor = 0.043f;   // 5000Hz 补偿 4.3%
+        long compSteps = (long)((float)abs(_targetPos - _currentPos) * compFactor);
+        if (compSteps > 0)
+            _targetPos += _direction * compSteps;
+    }
+
+    _lastLedcSetUs = 0;  // 新运动重置节流，确保首次频率设置立即生效
+    _ledcSetFreq(MOTOR_ACCEL_START_HZ);
+
     long totalDist = abs(_targetPos - _currentPos);
     _decelZoneSteps = MOTOR_DECEL_ZONE_STEPS;
     if (_decelZoneSteps > totalDist / 2)
         _decelZoneSteps = totalDist / 2;
 
-    _actualFreqHz = MOTOR_ACCEL_START_HZ;
-    ledcChangeFrequency(_ledcChannel, MOTOR_ACCEL_START_HZ, MOTOR_LEDC_RESOLUTION);
-
+    _ledcSetFreq(MOTOR_ACCEL_START_HZ);
     _startPWM();
 }
 
@@ -184,11 +231,50 @@ bool Stepper::isMoving() const
     return _moving;
 }
 
+// ==================== 主循环 ====================
+
 void Stepper::update()
 {
     if (!_moving) return;
 
     unsigned long nowUs = micros();
+
+    // ===== 第一步：用上一 interval 的频率计算本 interval 的步数 =====
+    long stepsTaken = 0;
+    if (_lastUpdateUs > 0 && nowUs > _lastUpdateUs)
+    {
+        float dtSec = (float)(nowUs - _lastUpdateUs) / 1000000.0f;
+        stepsTaken = (long)(_actualFreqHz * dtSec + 0.5f);
+    }
+    _lastUpdateUs = nowUs;
+
+    // 更新位置
+    long remaining = abs(_targetPos - _currentPos);
+    if (stepsTaken > remaining)
+        stepsTaken = remaining;
+    _currentPos += stepsTaken * _direction;
+
+    // 到达目标 → 停止
+    if (_direction > 0 && _currentPos >= _targetPos)
+    {
+        _currentPos = _targetPos;
+        _stopPWM();
+        _moving = false;
+        _ramping = false;
+        _dirSwitchPhase = DIR_SWITCH_NONE;
+        return;
+    }
+    else if (_direction < 0 && _currentPos <= _targetPos)
+    {
+        _currentPos = _targetPos;
+        _stopPWM();
+        _moving = false;
+        _ramping = false;
+        _dirSwitchPhase = DIR_SWITCH_NONE;
+        return;
+    }
+
+    // ===== 第二步：计算下一 interval 的频率 =====
 
     // === 方向切换阶段一：S-Curve 降速至最低频率 ===
     if (_dirSwitchPhase == DIR_SWITCH_RAMP_DOWN)
@@ -196,38 +282,26 @@ void Stepper::update()
         unsigned long elapsedUs = nowUs - _rampStartUs;
         unsigned long rampUs = (unsigned long)MOTOR_DECEL_RAMP_MS * 1000;
 
-        // 降速完成或已在最低频率 → 停止 PWM，进入等待阶段
         if (elapsedUs >= rampUs || _decelFromFreqHz <= MOTOR_ACCEL_START_HZ)
         {
-            _actualFreqHz = MOTOR_ACCEL_START_HZ;
-            ledcChangeFrequency(_ledcChannel, (uint32_t)MOTOR_ACCEL_START_HZ, MOTOR_LEDC_RESOLUTION);
+            _ledcSetFreq(MOTOR_ACCEL_START_HZ);
             _stopPWM();
             _dirSwitchStartUs = nowUs;
             _dirSwitchPhase = DIR_SWITCH_WAIT;
         }
         else
         {
-            // ratio: 0→1 随时间推进，smoothstep(1-ratio) 从 1 平滑降至 0
             float ratio = (float)elapsedUs / (float)rampUs;
             float s = _smoothstep(1.0f - ratio);
-            _actualFreqHz = MOTOR_ACCEL_START_HZ + (_decelFromFreqHz - MOTOR_ACCEL_START_HZ) * s;
-            ledcChangeFrequency(_ledcChannel, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
+            float hz = MOTOR_ACCEL_START_HZ + (_decelFromFreqHz - MOTOR_ACCEL_START_HZ) * s;
+            _ledcSetFreq(hz);
         }
-
-        // 降速期间仍需追踪当前方向上的位移
-        unsigned long stepElapsed = nowUs - _lastUpdateUs;
-        _lastUpdateUs = nowUs;
-
-        long stepsTaken = (long)(_actualFreqHz * stepElapsed / 1000000.0f);
-        _currentPos += stepsTaken * _direction;
-
         return;
     }
 
     // === 方向切换阶段二：等待机械振荡衰减 ===
     if (_dirSwitchPhase == DIR_SWITCH_WAIT)
     {
-        _lastUpdateUs = nowUs;
 
         if (nowUs - _dirSwitchStartUs >= MOTOR_DIR_SWITCH_DELAY_US)
         {
@@ -239,94 +313,65 @@ void Stepper::update()
             _ramping = true;
             _rampStartUs = nowUs;
 
+            // 动态斜坡：确保换向后也用正确斜坡
+            {
+                float deltaHz = fabs(_freqHz - MOTOR_ACCEL_START_HZ);
+                _rampDurationMs = (long)(deltaHz / 5.0f);
+                if (_rampDurationMs < MOTOR_ACCEL_RAMP_MS)
+                    _rampDurationMs = MOTOR_ACCEL_RAMP_MS;
+            }
+
             long totalDist = abs(_targetPos - _currentPos);
             _decelZoneSteps = MOTOR_DECEL_ZONE_STEPS;
             if (_decelZoneSteps > totalDist / 2)
                 _decelZoneSteps = totalDist / 2;
 
-            _actualFreqHz = MOTOR_ACCEL_START_HZ;
-            ledcChangeFrequency(_ledcChannel, MOTOR_ACCEL_START_HZ, MOTOR_LEDC_RESOLUTION);
-
+            _ledcSetFreq(MOTOR_ACCEL_START_HZ);
+            _lastLedcSetUs = 0;  // 换向后首次频率设置不节流
             _startPWM();
-            // 进入 RAMP_UP，后续复用正常的加速阶段逻辑
             _dirSwitchPhase = DIR_SWITCH_RAMP_UP;
         }
         return;
     }
 
     // === 加速阶段（含换向后的 RAMP_UP） ===
-    // 使用 smoothstep 替代线性插值，消除加速度突变
     if (_ramping)
     {
         unsigned long rampElapsed = nowUs - _rampStartUs;
-        unsigned long rampUs = (unsigned long)MOTOR_ACCEL_RAMP_MS * 1000;
+        unsigned long rampUs = (unsigned long)_rampDurationMs * 1000;
 
         if (rampElapsed >= rampUs || _freqHz <= MOTOR_ACCEL_START_HZ)
         {
             _ramping = false;
             _dirSwitchPhase = DIR_SWITCH_NONE;
-            _actualFreqHz = _freqHz;
-            ledcChangeFrequency(_ledcChannel, (uint32_t)_freqHz, MOTOR_LEDC_RESOLUTION);
+            _ledcSetFreq(_freqHz);
         }
         else
         {
             float ratio = (float)rampElapsed / (float)rampUs;
             float s = _smoothstep(ratio);
-            _actualFreqHz = MOTOR_ACCEL_START_HZ + (_freqHz - MOTOR_ACCEL_START_HZ) * s;
-            ledcChangeFrequency(_ledcChannel, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
+            float hz = MOTOR_ACCEL_START_HZ + (_freqHz - MOTOR_ACCEL_START_HZ) * s;
+            _ledcSetFreq(hz);
         }
+        return;
     }
 
     // === 巡航 / 减速阶段 ===
-    if (!_ramping)
+    _dirSwitchPhase = DIR_SWITCH_NONE;
+
+    long remainingNow = abs(_targetPos - _currentPos);
+    if (remainingNow <= _decelZoneSteps && _decelZoneSteps > 0 && _decelEnabled)
     {
-        _dirSwitchPhase = DIR_SWITCH_NONE;
-
-        long remaining = abs(_targetPos - _currentPos);
-        if (remaining <= _decelZoneSteps && _decelZoneSteps > 0 && _decelEnabled)
-        {
-            // 降速启用：按剩余距离比例，用 S-Curve 平滑降频
-            float ratio = (float)remaining / (float)_decelZoneSteps;
-            float s = _smoothstep(ratio);
-            _actualFreqHz = MOTOR_ACCEL_START_HZ + (_freqHz - MOTOR_ACCEL_START_HZ) * s;
-            if (_actualFreqHz < MOTOR_ACCEL_START_HZ)
-                _actualFreqHz = MOTOR_ACCEL_START_HZ;
-            ledcChangeFrequency(_ledcChannel, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
-        }
-        // 降速关闭：维持巡航速度直到目标，到达即停
+        float ratio = (float)remainingNow / (float)_decelZoneSteps;
+        float s = _smoothstep(ratio);
+        float hz = MOTOR_ACCEL_START_HZ + (_freqHz - MOTOR_ACCEL_START_HZ) * s;
+        if (hz < MOTOR_ACCEL_START_HZ) hz = MOTOR_ACCEL_START_HZ;
+        _ledcSetFreq(hz);
     }
-
-    // === 步数追踪 ===
-    // 通过时间积分估算已走步数，避免因中断延迟导致的计数误差
-    unsigned long elapsedUs = nowUs - _lastUpdateUs;
-    _lastUpdateUs = nowUs;
-
-    long stepsTaken = (long)(_actualFreqHz * elapsedUs / 1000000.0f);
-
-    long remaining = abs(_targetPos - _currentPos);
-    if (stepsTaken > remaining)
-        stepsTaken = remaining;
-
-    _currentPos += stepsTaken * _direction;
-
-    // 到达目标位置：停止 PWM，复位所有状态
-    if (_direction > 0 && _currentPos >= _targetPos)
-    {
-        _currentPos = _targetPos;
-        _stopPWM();
-        _moving = false;
-        _ramping = false;
-        _dirSwitchPhase = DIR_SWITCH_NONE;
-    }
-    else if (_direction < 0 && _currentPos <= _targetPos)
-    {
-        _currentPos = _targetPos;
-        _stopPWM();
-        _moving = false;
-        _ramping = false;
-        _dirSwitchPhase = DIR_SWITCH_NONE;
-    }
+    // 巡航中频率不变，不需要更新
 }
+
+// ==================== 位置 ====================
 
 long Stepper::getPosition() const
 {
@@ -337,6 +382,8 @@ void Stepper::setPosition(long pos)
 {
     _currentPos = pos;
 }
+
+// ==================== PWM ====================
 
 void Stepper::_startPWM()
 {
@@ -349,8 +396,9 @@ void Stepper::_stopPWM()
     ledcWrite(_ledcChannel, 0);
 }
 
+// ==================== 辅助 ====================
+
 // smoothstep: Hermite 三次插值 f(t) = 3t² - 2t³
-// 在 t=0 和 t=1 处一阶导为零，确保加减速起止无加速度跳变
 float Stepper::_smoothstep(float t)
 {
     if (t <= 0.0f) return 0.0f;

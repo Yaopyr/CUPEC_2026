@@ -12,6 +12,7 @@ enum ScanPhase
     PHASE_DWELL,
     PHASE_STEP_Y,
     PHASE_SETTLE,
+    PHASE_X_RETURN,   // X轴快速返回至零点（不采集数据）
     PHASE_LINE_X,
     PHASE_COMPLETE
 };
@@ -47,6 +48,7 @@ private:
     float _platformX, _platformY, _platformZ;
     float _resolution;
     float _speed;
+    float _returnSpeed;
 
     long _totalXSteps, _totalYSteps;
     long _xStepSize, _yStepSize;

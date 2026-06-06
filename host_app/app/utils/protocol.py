@@ -38,11 +38,15 @@ class PlatformConfig:
 @dataclass
 class ScanConfig:
     cmd: str = "scan_point"
-    x_mm: float = 100.0
-    y_mm: float = 100.0
+    x0_mm: float = 0.0
+    x1_mm: float = 100.0
+    y0_mm: float = 0.0
+    y1_mm: float = 100.0
     z_mm: float = 0.0
-    res_mm: float = 1.0
+    res_x_mm: float = 0.1
+    res_y_mm: float = 0.1
     speed_hz: float = 1000
+    return_speed_hz: float = 1000
 
 
 class CommandBuilder:
@@ -75,11 +79,15 @@ class CommandBuilder:
     @staticmethod
     def scan(cfg: ScanConfig) -> str:
         parts = [
-            f'"x":{_format_float(cfg.x_mm)}',
-            f'"y":{_format_float(cfg.y_mm)}',
+            f'"x0":{_format_float(cfg.x0_mm)}',
+            f'"x1":{_format_float(cfg.x1_mm)}',
+            f'"y0":{_format_float(cfg.y0_mm)}',
+            f'"y1":{_format_float(cfg.y1_mm)}',
             f'"z":{_format_float(cfg.z_mm)}',
-            f'"res":{_format_float(cfg.res_mm)}',
+            f'"resx":{_format_float(cfg.res_x_mm)}',
+            f'"resy":{_format_float(cfg.res_y_mm)}',
             f'"speed":{_format_float(cfg.speed_hz)}',
+            f'"returnspeed":{_format_float(cfg.return_speed_hz)}',
         ]
         return f'{{"cmd":"{cfg.cmd}",' + ",".join(parts) + "}"
 

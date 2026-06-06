@@ -148,7 +148,8 @@ class ControlPanel(QWidget):
 
             dist = QDoubleSpinBox()
             dist.setRange(-999, 999)
-            dist.setDecimals(1)
+            dist.setDecimals(2)
+            dist.setSingleStep(0.01)
             dist.setValue(0)
             if axis == "z":
                 dist.setValue(0)
@@ -194,27 +195,29 @@ class ControlPanel(QWidget):
 
         grid = QGridLayout()
         grid.setSpacing(3)
-        params = [
-            ("X范围(mm)", "x", 100.0, 0.1, 999.0),
-            ("Y范围(mm)", "y", 100.0, 0.1, 999.0),
-            ("Z位置(mm)", "z", 0.0, 0.0, 999.0),
-            ("分辨率(mm)", "res", 1.0, 0.1, 10.0),
-            ("速度(Hz)", "speed", 1000, 10, 20000),
-        ]
-        self._scan_spins = {}
-        for i, (label, key, default, vmin, vmax) in enumerate(params):
-            r, c = i // 2, (i % 2) * 2
+
+        def _add_spin(label, key, default, vmin, vmax, row, col, is_int=False):
             lb = QLabel(label)
             lb.setStyleSheet("color: #555;")
-            grid.addWidget(lb, r, c)
+            grid.addWidget(lb, row, col)
             sp = QDoubleSpinBox()
             sp.setRange(vmin, vmax)
-            sp.setDecimals(1)
+            sp.setDecimals(0 if is_int else 2)
+            sp.setSingleStep(100 if is_int else 0.01)
             sp.setValue(default)
-            if key == "speed":
-                sp.setDecimals(0)
             self._scan_spins[key] = sp
-            grid.addWidget(sp, r, c + 1)
+            grid.addWidget(sp, row, col + 1)
+
+        self._scan_spins = {}
+        # Row 0: X    Row 1: Y    Row 2: Z + 速度
+        _add_spin("X起点(mm)",    "x0",   0.0,   0.0,  999.0,  0, 0)
+        _add_spin("X终点(mm)",    "x1", 100.0,   0.01, 999.0,  0, 2)
+        _add_spin("X分辨率(mm)",  "resx",  0.1,  0.01,  10.0,  0, 4)
+        _add_spin("Y起点(mm)",    "y0",   0.0,   0.0,  999.0,  1, 0)
+        _add_spin("Y终点(mm)",    "y1", 100.0,   0.01, 999.0,  1, 2)
+        _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.01,  10.0,  1, 4)
+        _add_spin("Z位置(mm)",    "z",     0.0,  0.0,  999.0,  2, 0)
+        _add_spin("速度(Hz)",     "speed", 1000, 10,  20000,  2, 2, is_int=True)
         layout.addLayout(grid)
 
         btn_row = QHBoxLayout()
@@ -312,11 +315,15 @@ class ControlPanel(QWidget):
         scan_type = "scan_point" if self._point_radio.isChecked() else "scan_line"
         cfg = ScanConfig(
             cmd=scan_type,
-            x_mm=self._scan_spins["x"].value(),
-            y_mm=self._scan_spins["y"].value(),
+            x0_mm=self._scan_spins["x0"].value(),
+            x1_mm=self._scan_spins["x1"].value(),
+            y0_mm=self._scan_spins["y0"].value(),
+            y1_mm=self._scan_spins["y1"].value(),
             z_mm=self._scan_spins["z"].value(),
-            res_mm=self._scan_spins["res"].value(),
+            res_x_mm=self._scan_spins["resx"].value(),
+            res_y_mm=self._scan_spins["resy"].value(),
             speed_hz=self._scan_spins["speed"].value(),
+            return_speed_hz=1000.0,
         )
         self.scan_start.emit(cfg)
 

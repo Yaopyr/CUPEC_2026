@@ -32,6 +32,7 @@ Scanner::Scanner()
     , _stepsPerMmX(MOTOR_STEPS_PER_MM_X)
     , _stepsPerMmY(MOTOR_STEPS_PER_MM_Y)
     , _stepsPerMmZ(MOTOR_STEPS_PER_MM_Z)
+    , _returnSpeed(MOTOR_RETURN_FREQ_HZ)
 {
 }
 
@@ -53,20 +54,24 @@ void Scanner::update()
     switch (_phase)
     {
     case PHASE_MOVE_Z:
-        if (!_z->isMoving())
+        if (!_z->isMoving() && !_x->isMoving() && !_y->isMoving())
         {
+            _x->setPosition(0);
+            _y->setPosition(0);
+            _z->setPosition(0);
+            _x->setSpeed(_speed);
+            _y->setSpeed(_speed);
+            _x->setDecelEnabled(true);
             if (_lineScanActive)
             {
                 _phase = PHASE_LINE_X;
-                _targetXStep = (_xDirection > 0) ? _totalXSteps : 0;
-                _x->moveTo(_targetXStep);
+                _x->moveTo(_totalXSteps);
                 _lastLineSampleMs = millis();
             }
             else
             {
                 _phase = PHASE_MOVE_X;
-                _targetXStep = (_xDirection > 0) ? 0 : _totalXSteps;
-                _x->moveTo(_targetXStep);
+                _x->moveTo(0);
             }
         }
         break;
@@ -98,8 +103,7 @@ void Scanner::update()
                 {
                     _targetYStep += _yStepSize;
                     _y->moveTo(_targetYStep);
-                    _xDirection = -1;
-                    _targetXStep = _totalXSteps;
+                    // X单向扫描：方向保持正向，待快速返回零点
                 }
             }
             else if (_xDirection < 0 && _targetXStep < 0)
@@ -147,10 +151,25 @@ void Scanner::update()
             }
             else
             {
-                _phase = PHASE_MOVE_X;
-                _targetXStep = (_xDirection > 0) ? 0 : _totalXSteps;
-                _x->moveTo(_targetXStep);
+                // 点扫描：X轴快速返回零点（不采集数据）
+                _phase = PHASE_X_RETURN;
+                _x->setDecelEnabled(true);
+                _x->setSpeed(_returnSpeed);
+                _x->moveTo(0);
             }
+        }
+        break;
+
+    case PHASE_X_RETURN:
+        // X轴快速返回零点，期间不采集数据
+        if (!_x->isMoving())
+        {
+            // 返回完成，恢复扫描速度，开始下一行正向扫描
+            _x->setSpeed(_speed);
+            _xDirection = 1;
+            _targetXStep = 0;
+            _phase = PHASE_MOVE_X;
+            _x->moveTo(0);
         }
         break;
 
@@ -243,7 +262,7 @@ void Scanner::setPlatformSize(float x, float y, float z)
 
 void Scanner::setResolution(float mm)
 {
-    if (mm < 0.1f) mm = 0.1f;
+    if (mm < 0.01f) mm = 0.01f;
     if (mm > SCAN_MAX_RESOLUTION_MM) mm = SCAN_MAX_RESOLUTION_MM;
     _resolution = mm;
 }
@@ -291,23 +310,43 @@ String Scanner::popScanData()
 
 void Scanner::_startPointScan(const String& cmd)
 {
-    float px = _parseFloat(cmd, "x", _platformX);
-    float py = _parseFloat(cmd, "y", _platformY);
+    // Parse start/end with backward compat (old "x"/"y" = end range from 0)
+    float x0 = _parseFloat(cmd, "x0", 0);
+    float x1 = _parseFloat(cmd, "x1", -1);
+    float y0 = _parseFloat(cmd, "y0", 0);
+    float y1 = _parseFloat(cmd, "y1", -1);
     float pz = _parseFloat(cmd, "z", 0);
-    float res = _parseFloat(cmd, "res", _resolution);
+    float resX = _parseFloat(cmd, "resx", _parseFloat(cmd, "res", _resolution));
+    float resY = _parseFloat(cmd, "resy", _parseFloat(cmd, "res", _resolution));
     float spd = _parseFloat(cmd, "speed", _speed);
+    float rspd = _parseFloat(cmd, "returnspeed", MOTOR_RETURN_FREQ_HZ);
 
-    if (px > _platformX) px = _platformX;
-    if (py > _platformY) py = _platformY;
+    if (rspd < MOTOR_MIN_FREQ_HZ) rspd = MOTOR_MIN_FREQ_HZ;
+    if (rspd > MOTOR_MAX_FREQ_HZ) rspd = MOTOR_MAX_FREQ_HZ;
+    _returnSpeed = rspd;
+
+    // Backward compat: if x1 not set, use old "x" field
+    if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
+    if (y1 < 0) y1 = _parseFloat(cmd, "y", _platformY);
+
+    // Clamp
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > _platformX) x1 = _platformX;
+    if (y1 > _platformY) y1 = _platformY;
+    if (x0 > x1) x0 = x1;
+    if (y0 > y1) y0 = y1;
     if (pz > _platformZ) pz = _platformZ;
 
-    setResolution(res);
     setSpeed(spd);
 
-    _totalXSteps = _mmToSteps(px, _stepsPerMmX);
-    _totalYSteps = _mmToSteps(py, _stepsPerMmY);
-    _xStepSize = _mmToSteps(_resolution, _stepsPerMmX);
-    _yStepSize = _mmToSteps(_resolution, _stepsPerMmY);
+    float scanX = x1 - x0;
+    float scanY = y1 - y0;
+
+    _totalXSteps = _mmToSteps(scanX, _stepsPerMmX);
+    _totalYSteps = _mmToSteps(scanY, _stepsPerMmY);
+    _xStepSize = _mmToSteps(resX, _stepsPerMmX);
+    _yStepSize = _mmToSteps(resY, _stepsPerMmY);
 
     if (_xStepSize < 1) _xStepSize = 1;
     if (_yStepSize < 1) _yStepSize = 1;
@@ -322,50 +361,57 @@ void Scanner::_startPointScan(const String& cmd)
     _lineScanActive = false;
 
     long zSteps = _mmToSteps(pz, _stepsPerMmZ);
+    long xStartSteps = _mmToSteps(x0, _stepsPerMmX);
+    long yStartSteps = _mmToSteps(y0, _stepsPerMmY);
 
     _homeOffsetX = _x->getPosition();
     _homeOffsetY = _y->getPosition();
     _homeOffsetZ = _z->getPosition();
 
-    _x->setPosition(0);
-    _y->setPosition(0);
+    // Move all axes to scan origin (x0,y0,z) simultaneously
+    _x->setSpeed(spd);
+    _y->setSpeed(spd);
     _z->setSpeed(spd);
-
-    if (zSteps > 0)
-    {
-        _phase = PHASE_MOVE_Z;
-        _z->enable();
-        _z->moveTo(zSteps);
-    }
-    else
-    {
-        _phase = PHASE_MOVE_X;
-        _x->moveTo(0);
-    }
-
     _x->enable();
     _y->enable();
+    _z->enable();
+    _x->moveTo(_homeOffsetX + xStartSteps);
+    _y->moveTo(_homeOffsetY + yStartSteps);
+    _z->moveTo(_homeOffsetZ + zSteps);
+    _phase = PHASE_MOVE_Z;
 }
 
 void Scanner::_startLineScan(const String& cmd)
 {
-    float px = _parseFloat(cmd, "x", _platformX);
-    float py = _parseFloat(cmd, "y", _platformY);
+    float x0 = _parseFloat(cmd, "x0", 0);
+    float x1 = _parseFloat(cmd, "x1", -1);
+    float y0 = _parseFloat(cmd, "y0", 0);
+    float y1 = _parseFloat(cmd, "y1", -1);
     float pz = _parseFloat(cmd, "z", 0);
-    float res = _parseFloat(cmd, "res", _resolution);
+    float resX = _parseFloat(cmd, "resx", _parseFloat(cmd, "res", _resolution));
+    float resY = _parseFloat(cmd, "resy", _parseFloat(cmd, "res", _resolution));
     float spd = _parseFloat(cmd, "speed", _speed);
 
-    if (px > _platformX) px = _platformX;
-    if (py > _platformY) py = _platformY;
+    if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
+    if (y1 < 0) y1 = _parseFloat(cmd, "y", _platformY);
+
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > _platformX) x1 = _platformX;
+    if (y1 > _platformY) y1 = _platformY;
+    if (x0 > x1) x0 = x1;
+    if (y0 > y1) y0 = y1;
     if (pz > _platformZ) pz = _platformZ;
 
-    setResolution(res);
     setSpeed(spd);
 
-    _totalXSteps = _mmToSteps(px, _stepsPerMmX);
-    _totalYSteps = _mmToSteps(py, _stepsPerMmY);
-    _xStepSize = _mmToSteps(_resolution, _stepsPerMmX);
-    _yStepSize = _mmToSteps(_resolution, _stepsPerMmY);
+    float scanX = x1 - x0;
+    float scanY = y1 - y0;
+
+    _totalXSteps = _mmToSteps(scanX, _stepsPerMmX);
+    _totalYSteps = _mmToSteps(scanY, _stepsPerMmY);
+    _xStepSize = _mmToSteps(resX, _stepsPerMmX);
+    _yStepSize = _mmToSteps(resY, _stepsPerMmY);
 
     if (_xStepSize < 1) _xStepSize = 1;
     if (_yStepSize < 1) _yStepSize = 1;
@@ -380,30 +426,23 @@ void Scanner::_startLineScan(const String& cmd)
     _lineScanActive = true;
 
     long zSteps = _mmToSteps(pz, _stepsPerMmZ);
+    long xStartSteps = _mmToSteps(x0, _stepsPerMmX);
+    long yStartSteps = _mmToSteps(y0, _stepsPerMmY);
 
     _homeOffsetX = _x->getPosition();
     _homeOffsetY = _y->getPosition();
     _homeOffsetZ = _z->getPosition();
 
-    _x->setPosition(0);
-    _y->setPosition(0);
+    _x->setSpeed(spd);
+    _y->setSpeed(spd);
     _z->setSpeed(spd);
-
-    if (zSteps > 0)
-    {
-        _phase = PHASE_MOVE_Z;
-        _z->enable();
-        _z->moveTo(zSteps);
-    }
-    else
-    {
-        _phase = PHASE_LINE_X;
-        _x->moveTo(_totalXSteps);
-        _lastLineSampleMs = millis();
-    }
-
     _x->enable();
     _y->enable();
+    _z->enable();
+    _x->moveTo(_homeOffsetX + xStartSteps);
+    _y->moveTo(_homeOffsetY + yStartSteps);
+    _z->moveTo(_homeOffsetZ + zSteps);
+    _phase = PHASE_MOVE_Z;
 }
 
 void Scanner::_cmdHome()
@@ -473,7 +512,7 @@ void Scanner::_cmdMove(const String& cmd)
 
 void Scanner::_cmdStop()
 {
-    if (_x) { _x->stop(); _x->disable(); }
+    if (_x) { _x->setDecelEnabled(false); _x->stop(); _x->disable(); }
     if (_y) { _y->stop(); _y->disable(); }
     if (_z) { _z->stop(); _z->disable(); }
     _phase = PHASE_IDLE;
@@ -518,7 +557,7 @@ void Scanner::_emitData()
 
 void Scanner::_completeScan()
 {
-    if (_x) _x->disable();
+    if (_x) { _x->setDecelEnabled(false); _x->disable(); }
     if (_y) _y->disable();
     if (_z) _z->disable();
     _phase = PHASE_COMPLETE;

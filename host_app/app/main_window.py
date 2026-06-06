@@ -210,7 +210,9 @@ class MainWindow(QMainWindow):
             self._control_panel.set_scanning(True)
             cmd = CommandBuilder.scan(cfg)
             self._comm.send(cmd)
-            self._status_bar.showMessage(f"扫描已启动: {cfg.x_mm}×{cfg.y_mm}mm")
+            self._status_bar.showMessage(
+                f"扫描已启动: X={cfg.x0_mm:.0f}-{cfg.x1_mm:.0f} Y={cfg.y0_mm:.0f}-{cfg.y1_mm:.0f}mm"
+            )
             logger.info(f"Scan started: {cfg}")
         except CommunicationError as e:
             QMessageBox.critical(self, "启动失败", str(e))
@@ -316,7 +318,22 @@ class MainWindow(QMainWindow):
         save_dir = Path("D:/数据处理")
         save_dir.mkdir(parents=True, exist_ok=True)
         t = datetime.now()
-        path = str(save_dir / f"{t.year}.{t.month}.{t.day}.{t.hour:02d}.{t.minute:02d}.csv")
+        default_name = f"{t.year}.{t.month}.{t.day}.{t.hour:02d}.{t.minute:02d}.csv"
+        default_path = str(save_dir / default_name)
+
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出CSV", default_path,
+            "CSV文件 (*.csv);;所有文件 (*)",
+        )
+        if not path:
+            if not QMessageBox.question(
+                self, "使用默认路径",
+                "未选择保存路径，是否使用默认路径自动保存？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            ) == QMessageBox.StandardButton.Yes:
+                return
+            path = default_path
 
         try:
             with open(path, "w", newline="", encoding="utf-8") as f:
