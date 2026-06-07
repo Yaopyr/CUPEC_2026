@@ -51,10 +51,10 @@
 
 // ==================== 步进电机参数 ====================
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经1000Hz实测校准: X=52.67步/mm, Y=501.6步/mm, Z=52.90步/mm
+// 当前值经1000Hz实测校准: X=52.67步/mm, Y=501.6步/mm, Z=52.72步/mm
 #define MOTOR_STEPS_PER_MM_X   52.67f
 #define MOTOR_STEPS_PER_MM_Y   501.6f
-#define MOTOR_STEPS_PER_MM_Z   52.90f
+#define MOTOR_STEPS_PER_MM_Z   52.72f
 #define MOTOR_STEPS_PER_MM     52.67f  // 兼容旧引用
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
