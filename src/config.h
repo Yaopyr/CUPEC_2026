@@ -51,10 +51,10 @@
 
 // ==================== 步进电机参数 ====================
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经1000Hz实测校准: X=52.67步/mm, Y=501.6步/mm, Z=52.67步/mm
+// 当前值经1000Hz实测校准: X=52.67步/mm, Y=501.6步/mm, Z=54.02步/mm
 #define MOTOR_STEPS_PER_MM_X   52.67f
 #define MOTOR_STEPS_PER_MM_Y   501.6f
-#define MOTOR_STEPS_PER_MM_Z   52.67f
+#define MOTOR_STEPS_PER_MM_Z   54.02f
 #define MOTOR_STEPS_PER_MM     52.67f  // 兼容旧引用
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
@@ -77,7 +77,7 @@
 #define MOTOR_LEDC_CH_Z        2
 
 // ==================== 扫描平台 ====================
-// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.67) 步
+// 单程距离(mm) = 平台尺寸 × 对应 STEPS_PER_MM 步
 // X: 100 × 52.67 = 5267步 | Y: 100 × 52.67 = 5267步
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
