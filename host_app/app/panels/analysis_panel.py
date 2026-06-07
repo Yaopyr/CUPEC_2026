@@ -17,6 +17,7 @@ class AnalysisPanel(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._scan_points: list = []
+        self._saved_section_idx: dict[int, int] = {0: 0, 1: 0}
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -122,14 +123,26 @@ class AnalysisPanel(QWidget):
         self._update_section_positions()
 
     def _update_section_positions(self) -> None:
+        dir_idx = self._section_dir.currentIndex()
+        # save current index before rebuilding
+        if self._section_pos.count() > 0:
+            cur = self._section_pos.currentIndex()
+            if cur >= 0:
+                self._saved_section_idx[dir_idx] = cur
+
         self._section_pos.blockSignals(True)
         self._section_pos.clear()
-        if self._section_dir.currentIndex() == 0:
+        if dir_idx == 0:
             for val in self._current_y:
                 self._section_pos.addItem(f"Y={val:.1f}")
         else:
             for val in self._current_x:
                 self._section_pos.addItem(f"X={val:.1f}")
+
+        # restore previous index
+        saved = self._saved_section_idx.get(dir_idx, 0)
+        if saved < self._section_pos.count():
+            self._section_pos.setCurrentIndex(saved)
         self._section_pos.blockSignals(False)
         self._update_section()
 
