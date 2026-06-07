@@ -196,14 +196,15 @@ void Stepper::moveTo(long targetSteps)
     }
 
     // 速度补偿：高频下 LEDC 频率切换毛刺导致少走步数
+    // 1000Hz 以下不补偿（低速下频率切换毛刺可忽略，Z轴实测会过冲）
     {
         float compFactor = 0.0f;
         if (_freqHz <= 1000.0f)
-            compFactor = 0.005f;   // 1000Hz 补偿 0.5%
+            compFactor = 0.0f;      // 1000Hz 不补偿
         else if (_freqHz <= 2500.0f)
-            compFactor = 0.050f;   // 2000Hz 补偿 5.0%
+            compFactor = 0.050f;    // 2000Hz 补偿 5.0%
         else
-            compFactor = 0.043f;   // 5000Hz 补偿 4.3%
+            compFactor = 0.043f;    // 5000Hz 补偿 4.3%
         long compSteps = (long)((float)abs(_targetPos - _currentPos) * compFactor);
         if (compSteps > 0)
             _targetPos += _direction * compSteps;
