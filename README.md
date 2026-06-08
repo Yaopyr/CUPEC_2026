@@ -101,6 +101,15 @@ Code_2.0/
 ├── lib/
 │   └── BLE/
 │       └── BLE.h/cpp     # BLE 蓝牙通信（BLE2902 CCCD 订阅检测）
+├── host_app/             # 上位机应用（Python/PyQt5）
+│   ├── main.py           # 应用入口
+│   ├── app/
+│   │   ├── main_window.py              # 主窗口
+│   │   ├── communication/              # 通信层（串口 + BLE）
+│   │   ├── panels/                     # 面板（控制/分析/热力图）
+│   │   ├── models/data_store.py        # 数据存储模型
+│   │   └── utils/protocol.py           # 通信协议定义与解析
+│   └── dist/             # 可执行文件发布
 └── Means/                # 硬件参考（数据手册、PCB网表等）
 ```
 
@@ -183,7 +192,7 @@ Code_2.0/
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
-| `TMR_SENSITIVITY` | 5.0 | 传感器灵敏度（mV/Gs），**需根据芯片实际编程值校准** |
+| `TMR_SENSITIVITY` | 3.3 | 传感器灵敏度（mV/Gs），**需根据芯片实际编程值校准** |
 | `FILTER_WINDOW_SIZE` | 8 | 滑动窗口样本数 |
 | `FILTER_SAMPLE_INTERVAL_MS` | 10 | 传感器采样间隔（ms） |
 | `DATA_SEND_INTERVAL_MS` | 100 | 数据发送间隔（ms） |
@@ -223,7 +232,7 @@ Code_2.0/
 新值 = 当前值 × (10 / D)
 ```
 
-例如：命令 10mm，实际只走了 8mm → `25 × 10/8 = 31.25`
+例如：命令 10mm，实际只走了 8mm → `35.5 × 10/8 ≈ 44.4`
 
 修改 `config.h` 中的 `MOTOR_STEPS_PER_MM`，重新编译烧录后再次测试验证。建议测试 3 次取平均值。
 
@@ -353,7 +362,7 @@ Code_2.0/
 新值 = 当前值 × (B_real / B_read)
 ```
 
-例如：当前 5.0，读数显示 95Gs，实际应为 100Gs → `5.0 × 100/95 = 5.263`
+例如：当前 3.3，读数显示 95Gs，实际应为 100Gs → `3.3 × 100/95 ≈ 3.474`
 
 > 如果没有高斯计，也可以通过 TMR265x 数据手册中指定的典型灵敏度作为初始值，再用上述方法微调。
 
@@ -380,14 +389,14 @@ Code_2.0/
 
 | 参数 | 默认值 | 校准参考 |
 |------|--------|---------|
-| `MOTOR_STEPS_PER_MM` | 25 | **必改**，根据丝杆导程和实测距离计算 |
+| `MOTOR_STEPS_PER_MM` | 35.5 | **必改**，根据丝杆导程和实测距离计算 |
 | `MOTOR_ACCEL_START_HZ` | 200 | 电机能可靠启动的最低频率 |
 | `MOTOR_MAX_FREQ_HZ` | 20000 | 丢步临界频率 × 0.7（留余量） |
 | `MOTOR_ACCEL_RAMP_MS` | 100 | 启动不抖动且响应不过慢 |
 | `SCAN_PLATFORM_X_MM` | 53.0 | **必改**，实测 X 轴最大行程 |
 | `SCAN_PLATFORM_Y_MM` | 100.0 | **必改**，实测 Y 轴最大行程 |
 | `SCAN_PLATFORM_Z_MM` | 80.0 | **必改**，实测 Z 轴最大行程 |
-| `TMR_SENSITIVITY` | 5.0 | 用已知磁场校准 |
+| `TMR_SENSITIVITY` | 3.3 | 用已知磁场校准 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | 根据扫描精度需求调整 |
 
 ---

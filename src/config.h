@@ -20,7 +20,7 @@
 #define ADC_MAX_RAW       32767
 
 // ==================== TMR265x ====================
-#define TMR_SENSITIVITY   5.0f
+#define TMR_SENSITIVITY   3.3f
 
 // ==================== 按钮 ====================
 #define BTN_NOISE_TOGGLE  GPIO_NUM_4
