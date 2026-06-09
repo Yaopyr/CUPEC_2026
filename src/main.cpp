@@ -28,6 +28,7 @@ static void transmitData(float fieldValue, bool filterStatus, unsigned long runt
              fieldValue, filterStatus ? 1 : 0, runtime);
     BLE_sendStr(dataStr, 0);
     Serial.println(dataStr);
+    Serial0.println(dataStr);
 }
 
 static void processIncomingCommand(const String& cmd)
@@ -39,6 +40,7 @@ static void processIncomingCommand(const String& cmd)
 void setup()
 {
     Serial.begin(115200);
+    Serial0.begin(115200, SERIAL_8N1, 44, 43);  // UART0 硬件串口 (COM口)
     delay(500);
 
     BLE_init("CUPEC-TMR-Meter");
@@ -46,6 +48,10 @@ void setup()
     sensor.begin();
     if (!sensor.isConnected())
     {
+        Serial.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
+        Serial0.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
+        Serial.println(F("System halted."));
+        Serial0.println(F("System halted."));
         while (1) { delay(500); }
     }
 
@@ -67,7 +73,9 @@ void setup()
     systemStartTime = millis();
 
     Serial.println(F("CUPEC 2026 TMR Magnetometer Ready"));
+    Serial0.println(F("CUPEC 2026 TMR Magnetometer Ready"));
     Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config"));
+    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config"));
 }
 
 void loop()
@@ -79,10 +87,28 @@ void loop()
         filter.setEnabled(noiseEnabled);
     }
 
-    // 串口命令
+    // 串口命令 (USB CDC)
     while (Serial.available() > 0)
     {
         char c = Serial.read();
+        if (c == '\n' || c == '\r')
+        {
+            if (serialCmdBuf.length() > 0)
+            {
+                processIncomingCommand(serialCmdBuf);
+                serialCmdBuf = "";
+            }
+        }
+        else
+        {
+            serialCmdBuf += c;
+        }
+    }
+
+    // 串口命令 (UART0 COM口)
+    while (Serial0.available() > 0)
+    {
+        char c = Serial0.read();
         if (c == '\n' || c == '\r')
         {
             if (serialCmdBuf.length() > 0)

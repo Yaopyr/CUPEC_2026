@@ -553,6 +553,7 @@ void Scanner::_emitData()
     _dataReady = true;
 
     Serial.println(_dataLine);
+    Serial0.println(_dataLine);
 }
 
 void Scanner::_completeScan()
@@ -567,6 +568,7 @@ void Scanner::_completeScan()
     _dataLine = "SCAN,DONE";
     _dataReady = true;
     Serial.println("SCAN,DONE");
+    Serial0.println("SCAN,DONE");
 }
 
 long Scanner::_mmToSteps(float mm, float spm)
