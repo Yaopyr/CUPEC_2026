@@ -4,9 +4,9 @@
 #include "filter.h"
 #include "display.h"
 #include "button.h"
-#include "BLE.h"
 #include "stepper.h"
 #include "scanner.h"
+#include "wifi_server.h"
 
 static Stepper motorX(MOTOR_X_EN, MOTOR_X_STEP, MOTOR_X_DIR, MOTOR_LEDC_CH_X);
 static Stepper motorY(MOTOR_Y_EN, MOTOR_Y_STEP, MOTOR_Y_DIR, MOTOR_LEDC_CH_Y);
@@ -20,15 +20,16 @@ static unsigned long  lastSampleTime = 0;
 static unsigned long  lastDisplayTime = 0;
 static unsigned long  lastTransmitTime = 0;
 static String         serialCmdBuf;
+static String         serial0CmdBuf;
 
 static void transmitData(float fieldValue, bool filterStatus, unsigned long runtime)
 {
     char dataStr[64];
     snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d T=%lus",
              fieldValue, filterStatus ? 1 : 0, runtime);
-    BLE_sendStr(dataStr, 0);
     Serial.println(dataStr);
     Serial0.println(dataStr);
+    wifiServer.send(dataStr);
 }
 
 static void processIncomingCommand(const String& cmd)
@@ -41,9 +42,9 @@ void setup()
 {
     Serial.begin(115200);
     Serial0.begin(115200, SERIAL_8N1, 44, 43);  // UART0 硬件串口 (COM口)
-    delay(500);
+    delay(2000);  // 等待 PC 端 USB CDC 重新枚举
 
-    BLE_init("CUPEC-TMR-Meter");
+    wifiServer.begin(WIFI_STA_SSID, WIFI_STA_PASSWORD, WIFI_TCP_PORT);
 
     sensor.begin();
     if (!sensor.isConnected())
@@ -80,6 +81,8 @@ void setup()
 
 void loop()
 {
+    wifiServer.update();
+
     noiseButton.update();
     if (noiseButton.consumeToggle())
     {
@@ -111,21 +114,21 @@ void loop()
         char c = Serial0.read();
         if (c == '\n' || c == '\r')
         {
-            if (serialCmdBuf.length() > 0)
+            if (serial0CmdBuf.length() > 0)
             {
-                processIncomingCommand(serialCmdBuf);
-                serialCmdBuf = "";
+                processIncomingCommand(serial0CmdBuf);
+                serial0CmdBuf = "";
             }
         }
         else
         {
-            serialCmdBuf += c;
+            serial0CmdBuf += c;
         }
     }
 
-    // BLE命令
-    String bleCmd = BLE_getCommand();
-    processIncomingCommand(bleCmd);
+    // WiFi 命令
+    String wifiCmd = wifiServer.readCommand();
+    processIncomingCommand(wifiCmd);
 
     // 传感器采集
     unsigned long now = millis();
@@ -140,10 +143,13 @@ void loop()
     motorY.update();
     motorZ.update();
 
-    // 扫描数据发送
-    while (scanner.hasScanData())
+    // 扫描数据发送（环形缓冲区 → Serial + Serial0 + WiFi）
+    while (scanner.hasOutputData())
     {
-        BLE_sendLine(scanner.popScanData().c_str());
+        String data = scanner.popOutputData();
+        Serial.println(data);
+        Serial0.println(data);
+        wifiServer.send(data.c_str());
     }
 
     // 扫描模式

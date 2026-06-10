@@ -38,8 +38,8 @@ public:
     float getCurrentZ() const;
     void setFieldValue(float field);
 
-    bool hasScanData() const;
-    String popScanData();
+    bool hasOutputData() const;
+    String popOutputData();
 
 private:
     Stepper *_x, *_y, *_z;
@@ -66,12 +66,19 @@ private:
     unsigned long _settleStartMs;
     static const unsigned long SETTLE_MS = 150;
 
-    unsigned long _lastLineSampleMs;
-    static const unsigned long LINE_SAMPLE_MS = 100;
+    long _nextLineSampleX;   // 线扫描中下一个要采样的网格位置（步数）
 
     float _lastFieldValue;
-    bool _dataReady;
-    String _dataLine;
+
+    // 环形输出缓冲区：解耦数据采集与发送，
+    // _emitData() 将数据行推入缓冲区，main.loop() 从缓冲区取出
+    // 通过 Serial + Serial0 + WiFi 三通道发送，消除串口阻塞对采样的影响
+    static const int _bufSize = OUTPUT_BUFFER_SIZE;
+    String _outputBuffer[OUTPUT_BUFFER_SIZE];
+    int _outputHead;
+    int _outputTail;
+    int _outputCount;
+    void _pushOutput(const String& data);
 
     long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
 
@@ -85,7 +92,7 @@ private:
     void _cmdConfig(const String& cmd);
     void _cmdDecel(const String& cmd);
     void _completeScan();
-    void _emitData();
+    void _emitData(long xStepsOverride = -1);
 
     static float _parseFloat(const String& json, const char* key, float defVal);
     static String _parseStr(const String& json, const char* key);

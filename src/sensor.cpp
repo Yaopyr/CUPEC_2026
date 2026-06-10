@@ -14,6 +14,10 @@ void Sensor::begin()
     _ads = new Adafruit_ADS1115();
     if (!_ads->begin(ADC_USED_ADDR, _adcWire))
     {
+        delete _ads;
+        _ads = nullptr;
+        delete _adcWire;
+        _adcWire = nullptr;
         return;
     }
 

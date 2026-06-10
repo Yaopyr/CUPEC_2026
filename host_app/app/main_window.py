@@ -4,14 +4,13 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QSplitter, QMessageBox,
-    QStatusBar, QLabel, QFileDialog, QApplication,
+    QMainWindow, QSplitter, QMessageBox,
+    QStatusBar, QLabel, QFileDialog,
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import Qt, QTimer
 
 from app.communication.serial_comm import SerialComm
-from app.communication.ble_comm import BLEComm
+from app.communication.wifi_comm import WifiComm
 from app.communication.base import BaseComm, CommunicationError
 from app.models.data_store import DataStore
 from app.panels.control_panel import ControlPanel
@@ -134,8 +133,8 @@ class MainWindow(QMainWindow):
 
     def _init_comm(self) -> None:
         self._serial_comm = SerialComm()
-        self._ble_comm = BLEComm()
-        for c in (self._serial_comm, self._ble_comm):
+        self._wifi_comm = WifiComm()
+        for c in (self._serial_comm, self._wifi_comm):
             c.data_received.connect(self._on_data_received)
             c.connection_changed.connect(self._on_connection_changed)
             c.error_occurred.connect(self._on_comm_error)
@@ -150,7 +149,7 @@ class MainWindow(QMainWindow):
             if conn_type == "serial":
                 self._comm = self._serial_comm
             else:
-                self._comm = self._ble_comm
+                self._comm = self._wifi_comm
 
             self._comm.connect(**params)
             self._status_bar.showMessage(f"正在连接 {conn_type}...")
@@ -167,29 +166,15 @@ class MainWindow(QMainWindow):
         self._status_bar.showMessage("已断开连接")
 
     def _on_refresh_devices(self, conn_type: str) -> None:
-        if conn_type == "serial":
-            try:
-                ports = SerialComm.list_devices()
-                self._control_panel.update_serial_ports(ports)
-                if ports:
-                    self._status_bar.showMessage(f"发现 {len(ports)} 个串口", 3000)
-                else:
-                    self._status_bar.showMessage("未发现串口设备", 3000)
-            except Exception as e:
-                logger.error(f"List serial ports failed: {e}")
-        else:
-            self._status_bar.showMessage("正在扫描蓝牙设备...", 0)
-            QApplication.processEvents()
-            try:
-                devices = BLEComm.list_devices()
-                self._control_panel.update_ble_devices(devices)
-                if devices:
-                    self._status_bar.showMessage(f"发现 {len(devices)} 个蓝牙设备", 3000)
-                else:
-                    self._status_bar.showMessage("未发现蓝牙设备", 3000)
-            except Exception as e:
-                logger.error(f"BLE scan failed: {e}")
-                self._status_bar.showMessage("蓝牙扫描失败", 3000)
+        try:
+            ports = SerialComm.list_devices()
+            self._control_panel.update_serial_ports(ports)
+            if ports:
+                self._status_bar.showMessage(f"发现 {len(ports)} 个串口", 3000)
+            else:
+                self._status_bar.showMessage("未发现串口设备", 3000)
+        except Exception as e:
+            logger.error(f"List serial ports failed: {e}")
 
     def _on_send_command(self, cmd: str) -> None:
         if not self._comm or not self._comm.is_connected:
@@ -315,7 +300,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "没有可导出的数据")
             return
 
-        save_dir = Path("D:/数据处理")
+        save_dir = Path.home() / "磁场数据"
         save_dir.mkdir(parents=True, exist_ok=True)
         t = datetime.now()
         default_name = f"{t.year}.{t.month}.{t.day}.{t.hour:02d}.{t.minute:02d}.csv"

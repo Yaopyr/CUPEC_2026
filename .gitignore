@@ -13,3 +13,8 @@ __pycache__/
 host_app/dist/
 host_app/build/
 host_app/*.spec
+
+# Session artifacts
+.claude/
+*.md.tmp
+历史.md

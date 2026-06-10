@@ -2,15 +2,14 @@ from typing import Optional
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
-    QPushButton, QComboBox, QDoubleSpinBox, QSpinBox,
+    QPushButton, QComboBox, QDoubleSpinBox,
     QRadioButton, QButtonGroup, QTabWidget, QGridLayout,
-    QFrame, QMessageBox, QFileDialog, QCheckBox,
+    QMessageBox, QCheckBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont, QIcon
+from PyQt6.QtGui import QFont
 
 from app.utils.protocol import CommandBuilder, ScanConfig, PlatformConfig
-from app.utils.logger import logger
 
 
 class ControlPanel(QWidget):
@@ -47,7 +46,7 @@ class ControlPanel(QWidget):
 
         self._conn_tabs = QTabWidget()
         self._conn_tabs.addTab(self._create_serial_tab(), "串口")
-        self._conn_tabs.addTab(self._create_ble_tab(), "蓝牙")
+        self._conn_tabs.addTab(self._create_wifi_tab(), "WiFi")
         layout.addWidget(self._conn_tabs)
 
         self._status_label = QLabel("未连接")
@@ -101,18 +100,32 @@ class ControlPanel(QWidget):
 
         return w
 
-    def _create_ble_tab(self) -> QWidget:
+    def _create_wifi_tab(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
         layout.setContentsMargins(4, 4, 4, 4)
 
-        self._ble_device_combo = QComboBox()
-        self._ble_device_combo.setPlaceholderText("搜索蓝牙设备...")
-        layout.addWidget(self._ble_device_combo)
+        host_layout = QHBoxLayout()
+        host_layout.addWidget(QLabel("IP:"), 0)
+        self._wifi_host_combo = QComboBox()
+        self._wifi_host_combo.setEditable(True)
+        self._wifi_host_combo.setPlaceholderText("输入 ESP32 的 IP 地址...")
+        self._wifi_host_combo.addItems(["192.168.1.100", "192.168.4.1"])
+        host_layout.addWidget(self._wifi_host_combo, 1)
+        layout.addLayout(host_layout)
 
-        refresh_btn = QPushButton("扫描设备")
-        refresh_btn.clicked.connect(lambda: self.refresh_devices.emit("ble"))
-        layout.addWidget(refresh_btn)
+        port_layout = QHBoxLayout()
+        port_layout.addWidget(QLabel("端口:"))
+        self._wifi_port_combo = QComboBox()
+        self._wifi_port_combo.setEditable(True)
+        self._wifi_port_combo.addItems(["8888"])
+        port_layout.addWidget(self._wifi_port_combo, 1)
+        layout.addLayout(port_layout)
+
+        hint = QLabel("确保 ESP32 与电脑在同一个局域网，查看串口输出获取 IP")
+        hint.setStyleSheet("color: #888; font-size: 11px; padding: 4px;")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
 
         return w
 
@@ -151,15 +164,13 @@ class ControlPanel(QWidget):
             dist.setDecimals(2)
             dist.setSingleStep(0.01)
             dist.setValue(0)
-            if axis == "z":
-                dist.setValue(0)
             self._move_spins[axis] = dist
             grid.addWidget(dist, row, 1)
 
         self._move_speed = QDoubleSpinBox()
         self._move_speed.setRange(10, 20000)
         self._move_speed.setDecimals(0)
-        self._move_speed.setValue(1000)
+        self._move_speed.setValue(500)
         grid.addWidget(self._move_speed, 1, 2, 3, 1)
 
         layout.addLayout(grid)
@@ -217,7 +228,7 @@ class ControlPanel(QWidget):
         _add_spin("Y终点(mm)",    "y1", 100.0,   0.01, 999.0,  1, 2)
         _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.01,  10.0,  1, 4)
         _add_spin("Z位置(mm)",    "z",     0.0,  0.0,  999.0,  2, 0)
-        _add_spin("速度(Hz)",     "speed", 1000, 10,  20000,  2, 2, is_int=True)
+        _add_spin("速度(Hz)",     "speed", 500, 10,  20000,  2, 2, is_int=True)
         layout.addLayout(grid)
 
         btn_row = QHBoxLayout()
@@ -285,14 +296,12 @@ class ControlPanel(QWidget):
             baud = int(self._baud_combo.currentText())
             self.connect_requested.emit("serial", {"port": port, "baud": baud})
         else:
-            device_text = self._ble_device_combo.currentText()
-            if not device_text:
-                QMessageBox.warning(self, "错误", "请先扫描并选择蓝牙设备")
+            host = self._wifi_host_combo.currentText().strip()
+            if not host:
+                QMessageBox.warning(self, "错误", "请输入 ESP32 的 IP 地址")
                 return
-            address = self._ble_device_combo.currentData()
-            if not address:
-                address = device_text
-            self.connect_requested.emit("ble", {"address": address})
+            port = int(self._wifi_port_combo.currentText().strip() or "8888")
+            self.connect_requested.emit("wifi", {"host": host, "port": port})
 
     def _on_disconnect(self) -> None:
         self.disconnect_requested.emit()
@@ -323,7 +332,7 @@ class ControlPanel(QWidget):
             res_x_mm=self._scan_spins["resx"].value(),
             res_y_mm=self._scan_spins["resy"].value(),
             speed_hz=self._scan_spins["speed"].value(),
-            return_speed_hz=1000.0,
+            return_speed_hz=500.0,
         )
         self.scan_start.emit(cfg)
 
@@ -370,11 +379,6 @@ class ControlPanel(QWidget):
         if current in ports:
             self._serial_port_combo.setCurrentText(current)
 
-    def update_ble_devices(self, devices: list[dict]) -> None:
-        self._ble_device_combo.clear()
-        for d in devices:
-            self._ble_device_combo.addItem(d["name"], d["address"])
-
     @staticmethod
     def _section_font() -> QFont:
         f = QFont()
@@ -384,11 +388,19 @@ class ControlPanel(QWidget):
 
     @staticmethod
     def _btn_style(color: str) -> str:
+        # 计算一个稍亮的 hover 颜色（RGB 各分量 +25）
+        r = int(color[1:3], 16)
+        g = int(color[3:5], 16)
+        b = int(color[5:7], 16)
+        hr = min(r + 25, 255)
+        hg = min(g + 25, 255)
+        hb = min(b + 25, 255)
+        hover_bg = f"#{hr:02x}{hg:02x}{hb:02x}"
         return (
             f"QPushButton {{"
             f"  background: {color}; color: white; border: none;"
             f"  padding: 6px 12px; border-radius: 4px; font-weight: bold;"
             f"}}"
-            f"QPushButton:hover {{ opacity: 0.85; }}"
+            f"QPushButton:hover {{ background: {hover_bg}; }}"
             f"QPushButton:disabled {{ background: #ccc; color: #888; }}"
         )

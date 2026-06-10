@@ -3,7 +3,7 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
-    QLabel, QComboBox, QGridLayout, QPushButton,
+    QLabel, QComboBox, QGridLayout,
 )
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont

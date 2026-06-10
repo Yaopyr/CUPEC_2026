@@ -12,6 +12,8 @@ void Display::begin()
 
     if (!_oled->begin(SSD1306_SWITCHCAPVCC, 0x3C))
     {
+        delete _oled;
+        _oled = nullptr;
         return;
     }
 
@@ -65,7 +67,7 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
 
     _oled->drawFastHLine(0, 54, SCREEN_WIDTH, SSD1306_WHITE);
     _oled->setCursor(0, 56);
-    _oled->print(F("BLE+UART  S:"));
+    _oled->print(F("UART  S:"));
     _oled->print(FILTER_SAMPLE_INTERVAL_MS);
     _oled->print(F("ms"));
 

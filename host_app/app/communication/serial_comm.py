@@ -71,6 +71,7 @@ class SerialComm(BaseComm):
 
     def _read_loop(self) -> None:
         buf = ""
+        pending_lines: list[str] = []
         while self._running and self._serial and self._serial.is_open:
             try:
                 with self._read_lock:
@@ -82,13 +83,18 @@ class SerialComm(BaseComm):
                         while "\n" in buf or "\r" in buf:
                             line, buf = self._split_line(buf)
                             if line:
-                                self.data_received.emit(line)
+                                pending_lines.append(line)
             except serial.SerialException as e:
                 logger.error(f"Serial read error: {e}")
                 self._handle_disconnect()
                 break
             except Exception as e:
                 logger.error(f"Serial read unexpected: {e}")
+
+            for line in pending_lines:
+                self.data_received.emit(line)
+            pending_lines.clear()
+
             time.sleep(0.01)
 
     @staticmethod

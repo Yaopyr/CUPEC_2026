@@ -23,9 +23,11 @@ Scanner::Scanner()
     , _lineScanActive(false)
     , _dwellStartMs(0)
     , _settleStartMs(0)
-    , _lastLineSampleMs(0)
     , _lastFieldValue(0)
-    , _dataReady(false)
+    , _nextLineSampleX(0)
+    , _outputHead(0)
+    , _outputTail(0)
+    , _outputCount(0)
     , _homeOffsetX(0)
     , _homeOffsetY(0)
     , _homeOffsetZ(0)
@@ -66,7 +68,7 @@ void Scanner::update()
             {
                 _phase = PHASE_LINE_X;
                 _x->moveTo(_totalXSteps);
-                _lastLineSampleMs = millis();
+                _nextLineSampleX = 0;  // 从原点开始采样
             }
             else
             {
@@ -147,7 +149,8 @@ void Scanner::update()
                 _phase = PHASE_LINE_X;
                 _targetXStep = (_xDirection > 0) ? _totalXSteps : 0;
                 _x->moveTo(_targetXStep);
-                _lastLineSampleMs = millis();
+                // 从当前 X 端点的最近网格位置开始采样
+                _nextLineSampleX = (_xDirection > 0) ? 0 : _totalXSteps;
             }
             else
             {
@@ -174,25 +177,49 @@ void Scanner::update()
         break;
 
     case PHASE_LINE_X:
-        if (millis() - _lastLineSampleMs >= LINE_SAMPLE_MS)
         {
-            _lastLineSampleMs = millis();
-            _emitData();
-        }
-        if (!_x->isMoving())
-        {
-            _emitData();
-            _phase = PHASE_STEP_Y;
-            _currentYLine++;
-            if (_currentYLine >= _totalYLines)
+            // 基于位置的追赶采样：
+            // 用网格目标位置（_nextLineSampleX）而非电机当前位置作为采样坐标，
+            // 确保每个分辨率网格位置都有数据点，热力图完整连续
+            long curX = _x->getPosition();
+            while (true)
             {
-                _completeScan();
+                bool pastSample = (_xDirection > 0) ? (curX >= _nextLineSampleX)
+                                                    : (curX <= _nextLineSampleX);
+                if (!pastSample) break;
+
+                _emitData(_nextLineSampleX);
+                _nextLineSampleX += _xDirection * _xStepSize;
+
+                // 超出扫描范围：设一个电机永远到达不了的值以跳出循环
+                // 电机停在边界时 _emitData() (line end) 会采集最后一个数据点
+                if (_xDirection > 0 && _nextLineSampleX > _totalXSteps)
+                {
+                    _nextLineSampleX = _totalXSteps + 1;
+                    break;
+                }
+                else if (_xDirection < 0 && _nextLineSampleX < 0)
+                {
+                    _nextLineSampleX = -1;
+                    break;
+                }
             }
-            else
+
+            if (!_x->isMoving())
             {
-                _targetYStep += _yStepSize;
-                _y->moveTo(_targetYStep);
-                _xDirection = -_xDirection;
+                _emitData();  // 终点最后一个数据点
+                _phase = PHASE_STEP_Y;
+                _currentYLine++;
+                if (_currentYLine >= _totalYLines)
+                {
+                    _completeScan();
+                }
+                else
+                {
+                    _targetYStep += _yStepSize;
+                    _y->moveTo(_targetYStep);
+                    _xDirection = -_xDirection;
+                }
             }
         }
         break;
@@ -297,15 +324,26 @@ void Scanner::setFieldValue(float field)
     _lastFieldValue = field;
 }
 
-bool Scanner::hasScanData() const
+bool Scanner::hasOutputData() const
 {
-    return _dataReady;
+    return _outputCount > 0;
 }
 
-String Scanner::popScanData()
+String Scanner::popOutputData()
 {
-    _dataReady = false;
-    return _dataLine;
+    if (_outputCount == 0) return "";
+    String data = _outputBuffer[_outputTail];
+    _outputTail = (_outputTail + 1) % _bufSize;
+    _outputCount--;
+    return data;
+}
+
+void Scanner::_pushOutput(const String& data)
+{
+    if (_outputCount >= _bufSize) return;  // 缓冲区满则丢弃
+    _outputBuffer[_outputHead] = data;
+    _outputHead = (_outputHead + 1) % _bufSize;
+    _outputCount++;
 }
 
 void Scanner::_startPointScan(const String& cmd)
@@ -447,9 +485,12 @@ void Scanner::_startLineScan(const String& cmd)
 
 void Scanner::_cmdHome()
 {
+    _x->stop();
+    _y->stop();
+    _z->stop();
+
     _pointScan = false;
     _lineScanActive = false;
-    _dataReady = false;
     _phase = PHASE_IDLE;
 
     _x->setPosition(_x->getPosition() + _homeOffsetX);
@@ -518,7 +559,6 @@ void Scanner::_cmdStop()
     _phase = PHASE_IDLE;
     _pointScan = false;
     _lineScanActive = false;
-    _dataReady = false;
 }
 
 void Scanner::_cmdConfig(const String& cmd)
@@ -540,20 +580,37 @@ void Scanner::_cmdDecel(const String& cmd)
     if (_z) _z->setDecelEnabled(enabled);
 }
 
-void Scanner::_emitData()
+void Scanner::_emitData(long xStepsOverride)
 {
-    float x = _stepsToMm(_x->getPosition(), _stepsPerMmX);
+    // 优先使用调用者传入的目标网格位置（PHASE_LINE_X 追赶采样），
+    // 否则读取电机当前位置并对齐到分辨率网格
+    long xSteps;
+    if (xStepsOverride >= 0)
+    {
+        xSteps = xStepsOverride;  // 已经是网格对齐的位置
+    }
+    else
+    {
+        xSteps = _x->getPosition();
+        // 将位置对齐到分辨率网格，确保采样点坐标落在预定网格上
+        if (_xStepSize > 0)
+        {
+            long half = _xStepSize / 2;
+            if (xSteps >= 0)
+                xSteps = ((xSteps + half) / _xStepSize) * _xStepSize;
+            else
+                xSteps = -(((-xSteps + half) / _xStepSize) * _xStepSize);
+        }
+    }
+
+    float x = _stepsToMm(xSteps, _stepsPerMmX);
     float y = _stepsToMm(_y->getPosition(), _stepsPerMmY);
     float z = _stepsToMm(_z->getPosition(), _stepsPerMmZ);
 
     char buf[64];
     snprintf(buf, sizeof(buf), "SCAN,X=%.1f,Y=%.1f,Z=%.1f,B=%.3f",
              x, y, z, _lastFieldValue);
-    _dataLine = String(buf);
-    _dataReady = true;
-
-    Serial.println(_dataLine);
-    Serial0.println(_dataLine);
+    _pushOutput(String(buf));
 }
 
 void Scanner::_completeScan()
@@ -565,10 +622,7 @@ void Scanner::_completeScan()
     _pointScan = false;
     _lineScanActive = false;
 
-    _dataLine = "SCAN,DONE";
-    _dataReady = true;
-    Serial.println("SCAN,DONE");
-    Serial0.println("SCAN,DONE");
+    _pushOutput("SCAN,DONE");
 }
 
 long Scanner::_mmToSteps(float mm, float spm)

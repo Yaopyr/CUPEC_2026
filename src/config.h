@@ -3,8 +3,6 @@
 
 #include <Arduino.h>
 #include <Wire.h>
-#include <Adafruit_SSD1306.h>
-#include <Adafruit_GFX.h>
 
 // ==================== I2C 引脚 ====================
 #define I2C_ADC_SDA       GPIO_NUM_9
@@ -51,11 +49,11 @@
 
 // ==================== 步进电机参数 ====================
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经1000Hz实测校准: X=52.67步/mm, Y=501.6步/mm, Z=52.67步/mm（1000Hz无补偿）
-#define MOTOR_STEPS_PER_MM_X   52.67f
+// X/Z 经500Hz实测校准: 50mm命令→49.8mm实际, 52.67×50/49.8≈52.88步/mm
+#define MOTOR_STEPS_PER_MM_X   52.88f
 #define MOTOR_STEPS_PER_MM_Y   501.6f
-#define MOTOR_STEPS_PER_MM_Z   52.67f
-#define MOTOR_STEPS_PER_MM     52.67f  // 兼容旧引用
+#define MOTOR_STEPS_PER_MM_Z   52.88f
+#define MOTOR_STEPS_PER_MM     52.88f  // 兼容旧引用（减速区步数计算）
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
@@ -78,12 +76,19 @@
 
 // ==================== 扫描平台 ====================
 // 单程距离(mm) = 平台尺寸 × 对应 STEPS_PER_MM 步
-// X: 100 × 52.67 = 5267步 | Y: 100 × 52.67 = 5267步
+// X: 100 × 52.88 = 5288步 | Y: 100 × 52.88 = 5288步
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
+
+// ==================== WiFi (STA 模式) ====================
+// ESP32 作为 STA 连入局域网路由器
+#define WIFI_STA_SSID       "your_router_ssid"
+#define WIFI_STA_PASSWORD   "your_router_password"
+#define WIFI_TCP_PORT       8888
+#define OUTPUT_BUFFER_SIZE  64
 
 // ==================== 系统定时 ====================
 #define DISPLAY_REFRESH_MS       200
