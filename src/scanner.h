@@ -131,6 +131,7 @@ private:
     void _cmdStop();
     void _cmdConfig(const String& cmd);
     void _cmdDecel(const String& cmd);
+    void _cmdWifi(const String& cmd);
     void _completeScan();
 
     // 数据发射

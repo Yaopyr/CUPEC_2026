@@ -85,8 +85,8 @@
 
 // ==================== WiFi (STA 模式) ====================
 // ESP32 作为 STA 连入局域网路由器
-#define WIFI_STA_SSID       "your_router_ssid"
-#define WIFI_STA_PASSWORD   "your_router_password"
+#define WIFI_STA_SSID       "POWRE-4060"
+#define WIFI_STA_PASSWORD   "17537723391"
 #define WIFI_TCP_PORT       8888
 #define OUTPUT_BUFFER_SIZE  64
 

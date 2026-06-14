@@ -4,54 +4,53 @@ WifiServer wifiServer;
 
 void WifiServer::begin(const char* ssid, const char* password, uint16_t port)
 {
-    _server = WiFiServer(port);
     _connected = false;
+    _wifiOk = false;
     _lastAcceptAttempt = 0;
+
+    delete _server;
+    _server = new WiFiServer(port);
 
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid, password);
+}
 
-    Serial.print("WiFi connecting");
-    Serial0.print("WiFi connecting");
-    unsigned long start = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - start < 15000)
+void WifiServer::reconfigure(const char* ssid, const char* password, uint16_t port)
+{
+    if (_connected)
     {
-        delay(500);
-        Serial.print(".");
-        Serial0.print(".");
+        _client.stop();
+        _connected = false;
     }
-
-    if (WiFi.status() == WL_CONNECTED)
-    {
-        Serial.println();
-        Serial0.println();
-        Serial.print("WiFi connected. IP: ");
-        Serial.println(WiFi.localIP());
-        Serial0.print("WiFi connected. IP: ");
-        Serial0.println(WiFi.localIP());
-        _server.begin();
-    }
-    else
-    {
-        Serial.println("\nWiFi connection failed! Device works via Serial only.");
-        Serial0.println("\nWiFi connection failed! Device works via Serial only.");
-    }
+    begin(ssid, password, port);
 }
 
 void WifiServer::update()
 {
+    // 非阻塞 WiFi 状态检查
+    if (!_wifiOk && WiFi.status() == WL_CONNECTED)
+    {
+        _wifiOk = true;
+        _server->begin();
+        Serial.print("WiFi connected. IP: ");
+        Serial.println(WiFi.localIP());
+        Serial0.print("WiFi connected. IP: ");
+        Serial0.println(WiFi.localIP());
+    }
+
     _acceptClient();
     _readCommands();
 }
 
 void WifiServer::_acceptClient()
 {
+    if (!_wifiOk) return;
     if (millis() - _lastAcceptAttempt < ACCEPT_INTERVAL_MS) return;
     _lastAcceptAttempt = millis();
 
     if (!_connected)
     {
-        _client = _server.available();
+        _client = _server->available();
         if (_client)
         {
             _connected = true;
@@ -82,7 +81,12 @@ void WifiServer::_readCommands()
         char c = _client.read();
         if (c == '\n' || c == '\r')
         {
-            if (_rxBuffer.length() > 0) return;
+            if (_rxBuffer.length() > 0)
+            {
+                // 命令完整，留给 readCommand() 消费
+                // 不再继续读，防止同一帧内多条命令导致缓冲区争抢
+                break;
+            }
         }
         else
         {
@@ -107,4 +111,9 @@ String WifiServer::readCommand()
 bool WifiServer::isClientConnected()
 {
     return _connected && _client.connected();
+}
+
+bool WifiServer::isWiFiConnected() const
+{
+    return _wifiOk;
 }

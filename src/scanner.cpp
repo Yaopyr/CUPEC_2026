@@ -10,6 +10,7 @@
 //      补偿表：≤1000Hz=0%, 1001-2500Hz=+5.0%, >2500Hz=+4.3%
 
 #include "scanner.h"
+#include "wifi_server.h"
 
 Scanner::Scanner()
     : _x(nullptr)
@@ -269,6 +270,10 @@ void Scanner::processCommand(const String& cmd)
     else if (cmdType == "decel")
     {
         _cmdDecel(cmd);
+    }
+    else if (cmdType == "wifi")
+    {
+        _cmdWifi(cmd);
     }
 }
 
@@ -593,6 +598,19 @@ void Scanner::_cmdDecel(const String& cmd)
     if (_x) _x->setDecelEnabled(_scanDecelEnabled);
     if (_y) _y->setDecelEnabled(_scanDecelEnabled);
     if (_z) _z->setDecelEnabled(_scanDecelEnabled);
+}
+
+void Scanner::_cmdWifi(const String& cmd)
+{
+    String ssid = _parseStr(cmd, "ssid");
+    String pass = _parseStr(cmd, "password");
+    if (ssid.length() == 0)
+    {
+        Serial.println("ERROR: WiFi SSID required");
+        Serial0.println("ERROR: WiFi SSID required");
+        return;
+    }
+    wifiServer.reconfigure(ssid.c_str(), pass.c_str(), WIFI_TCP_PORT);
 }
 
 void Scanner::_emitData(long xStepsOverride)
