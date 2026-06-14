@@ -63,7 +63,7 @@
 #define MOTOR_DIR_SWITCH_DELAY_US  2000
 #define MOTOR_DECEL_ZONE_MM    3.0f
 #define MOTOR_DECEL_ZONE_STEPS ((long)(MOTOR_DECEL_ZONE_MM * MOTOR_STEPS_PER_MM))
-#define MOTOR_RETURN_FREQ_HZ   5000   // X轴扫描快速返回速度
+#define MOTOR_RETURN_FREQ_HZ   1000   // X轴扫描快速返回速度（≤1000避开补偿）
 
 // ==================== LEDC PWM ====================
 // 8-bit分辨率 = 80MHz ÷ 256级 = 312.5kHz基础频率
