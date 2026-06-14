@@ -35,6 +35,7 @@ Scanner::Scanner()
     , _stepsPerMmY(MOTOR_STEPS_PER_MM_Y)
     , _stepsPerMmZ(MOTOR_STEPS_PER_MM_Z)
     , _returnSpeed(MOTOR_RETURN_FREQ_HZ)
+    , _scanDecelEnabled(true)
 {
 }
 
@@ -63,7 +64,8 @@ void Scanner::update()
             _z->setPosition(0);
             _x->setSpeed(_speed);
             _y->setSpeed(_speed);
-            _x->setDecelEnabled(true);
+            _x->setDecelEnabled(_scanDecelEnabled);
+            _y->setDecelEnabled(_scanDecelEnabled);
             if (_lineScanActive)
             {
                 _phase = PHASE_LINE_X;
@@ -156,7 +158,7 @@ void Scanner::update()
             {
                 // 点扫描：X轴快速返回零点（不采集数据）
                 _phase = PHASE_X_RETURN;
-                _x->setDecelEnabled(true);
+                _x->setDecelEnabled(_scanDecelEnabled);
                 _x->setSpeed(_returnSpeed);
                 _x->moveTo(0);
             }
@@ -207,7 +209,7 @@ void Scanner::update()
 
             if (!_x->isMoving())
             {
-                _emitData();  // 终点最后一个数据点
+                // while 循环已覆盖全部网格点，不再额外发射 raw motor position
                 _phase = PHASE_STEP_Y;
                 _currentYLine++;
                 if (_currentYLine >= _totalYLines)
@@ -454,6 +456,11 @@ void Scanner::_startLineScan(const String& cmd)
     if (_xStepSize < 1) _xStepSize = 1;
     if (_yStepSize < 1) _yStepSize = 1;
 
+    // X 总步数截断到步进网格，确保正反向扫描终点对齐
+    // 消除奇数行与偶数行之间因不对齐导致的锯齿状错位
+    _totalXSteps = (_totalXSteps / _xStepSize) * _xStepSize;
+    if (_totalXSteps == 0) _totalXSteps = _xStepSize;
+
     _totalYLines = (_totalYSteps / _yStepSize) + 1;
 
     _targetXStep = 0;
@@ -574,10 +581,11 @@ void Scanner::_cmdConfig(const String& cmd)
 void Scanner::_cmdDecel(const String& cmd)
 {
     float val = _parseFloat(cmd, "on", 0);
-    bool enabled = (val > 0);
-    if (_x) _x->setDecelEnabled(enabled);
-    if (_y) _y->setDecelEnabled(enabled);
-    if (_z) _z->setDecelEnabled(enabled);
+    _scanDecelEnabled = (val > 0);
+    // 立即应用到所有电机（扫描/手动模式均生效）
+    if (_x) _x->setDecelEnabled(_scanDecelEnabled);
+    if (_y) _y->setDecelEnabled(_scanDecelEnabled);
+    if (_z) _z->setDecelEnabled(_scanDecelEnabled);
 }
 
 void Scanner::_emitData(long xStepsOverride)

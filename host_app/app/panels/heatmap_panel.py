@@ -42,7 +42,7 @@ class HeatmapPanel(QWidget):
         self._img_item.setOpts(axisOrder="row-major")
         self._plot_item.addItem(self._img_item)
 
-        cmap = pg.colormap.get("CET-L4")
+        cmap = pg.colormap.get("inferno")
         self._colorbar = pg.ColorBarItem(
             values=(-1, 1),
             colorMap=cmap,
@@ -82,8 +82,12 @@ class HeatmapPanel(QWidget):
             float(y[-1]) - float(y[0]) + dy,
         )
 
-        vmin = float(np.nanmin(grid))
-        vmax = float(np.nanmax(grid))
+        valid = grid[~np.isnan(grid)]
+        if valid.size == 0:
+            return
+
+        vmin = float(np.percentile(valid, 2))
+        vmax = float(np.percentile(valid, 98))
         if vmax - vmin < 1e-9:
             vmax = vmin + 1.0
 
@@ -92,8 +96,8 @@ class HeatmapPanel(QWidget):
         self._colorbar.setLevels((vmin, vmax))
 
         self._info_label.setText(
-            f"点数: {np.count_nonzero(~np.isnan(grid))} | "
-            f"范围: {vmin:.2f} ~ {vmax:.2f} Gs"
+            f"点数: {valid.size} | "
+            f"范围: {float(np.nanmin(grid)):.2f} ~ {float(np.nanmax(grid)):.2f} Gs"
         )
 
     def _on_mouse_moved(self, evt) -> None:

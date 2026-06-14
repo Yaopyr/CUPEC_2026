@@ -25,8 +25,7 @@ void Display::begin()
     _oled->println(F("TMR Magnetometer"));
     _oled->println(F("Initializing..."));
     _oled->display();
-    delay(1000);
-    _oled->clearDisplay();
+    // 启动画面保持显示直到 loop() 首次刷新主界面
 }
 
 void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled)

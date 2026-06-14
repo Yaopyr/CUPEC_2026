@@ -59,6 +59,7 @@ private:
     int _xDirection;
     bool _pointScan;
     bool _lineScanActive;
+    bool _scanDecelEnabled;  // 扫描期间是否启用方向切换降速，decel命令控制
 
     unsigned long _dwellStartMs;
     static const unsigned long DWELL_MS = 200;

@@ -171,6 +171,38 @@ class AnalysisPanel(QWidget):
 
         valid = ~np.isnan(profile)
         if np.any(valid):
+            y_data = profile[valid]
+            vmin, vmax = float(np.min(y_data)), float(np.max(y_data))
+            data_range = vmax - vmin
+            if data_range < 1e-9:
+                data_range = 0.1
+
+            # 根据数据范围动态设置Y轴范围和刻度，放大微小磁场变化
+            padding = data_range * 0.10
+            y_low = vmin - padding
+            y_high = vmax + padding
+
+            # 计算精细的tick间距：目标 ~6-10 个tick
+            raw_tick = data_range / 7.0
+            # 对齐到 1/2/5 序列
+            exp = 10 ** np.floor(np.log10(raw_tick))
+            mantissa = raw_tick / exp
+            if mantissa < 1.5:
+                tick_step = exp
+            elif mantissa < 3.5:
+                tick_step = 2 * exp
+            elif mantissa < 7.5:
+                tick_step = 5 * exp
+            else:
+                tick_step = 10 * exp
+
+            # 使y范围对齐到tick的整数倍
+            y_low = np.floor(y_low / tick_step) * tick_step
+            y_high = np.ceil(y_high / tick_step) * tick_step
+
+            self._section_plot.setYRange(y_low, y_high)
+            self._section_plot.getAxis("left").setTickSpacing(major=tick_step, minor=tick_step / 2)
+
             self._section_plot.plot(
                 x_vals[valid], profile[valid],
                 pen=pg.mkPen(color=(25, 118, 210), width=2),

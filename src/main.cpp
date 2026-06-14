@@ -42,7 +42,10 @@ void setup()
 {
     Serial.begin(115200);
     Serial0.begin(115200, SERIAL_8N1, 44, 43);  // UART0 硬件串口 (COM口)
-    delay(2000);  // 等待 PC 端 USB CDC 重新枚举
+    delay(500);  // USB CDC 枚举等待
+
+    // 先初始化 OLED 显示启动画面；WiFi 连接可能耗时 10+ 秒
+    display.begin();
 
     wifiServer.begin(WIFI_STA_SSID, WIFI_STA_PASSWORD, WIFI_TCP_PORT);
 
@@ -60,7 +63,6 @@ void setup()
     filter.setEnabled(true);
     noiseEnabled = true;
 
-    display.begin();
     noiseButton.begin();
 
     motorX.begin();
