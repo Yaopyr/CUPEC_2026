@@ -159,7 +159,8 @@ void Scanner::update()
         // X轴快速返回零点，期间不采集数据
         if (!_x->isMoving())
         {
-            // 返回完成，恢复扫描速度
+            // 强制归零软件位置，消除浮点累积漂移
+            _x->setPosition(0);
             _x->setSpeed(_speed);
             _xDirection = 1;
             if (_lineScanActive)
