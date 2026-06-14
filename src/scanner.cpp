@@ -146,22 +146,12 @@ void Scanner::update()
         // Y走完后等150ms让X电机机械振荡衰减再反转，避免三声连续冲击
         if (millis() - _settleStartMs >= SETTLE_MS)
         {
-            if (_lineScanActive)
-            {
-                _phase = PHASE_LINE_X;
-                _targetXStep = (_xDirection > 0) ? _totalXSteps : 0;
-                _x->moveTo(_targetXStep);
-                // 从当前 X 端点的最近网格位置开始采样
-                _nextLineSampleX = (_xDirection > 0) ? 0 : _totalXSteps;
-            }
-            else
-            {
-                // 点扫描：X轴快速返回零点（不采集数据）
-                _phase = PHASE_X_RETURN;
-                _x->setDecelEnabled(_scanDecelEnabled);
-                _x->setSpeed(_returnSpeed);
-                _x->moveTo(0);
-            }
+            // 线扫描与点扫描统一：X轴快速返回零点，下一行重新正向扫描
+            // 单向扫描消除蛇形锯齿，且返回期间不采集数据
+            _phase = PHASE_X_RETURN;
+            _x->setDecelEnabled(_scanDecelEnabled);
+            _x->setSpeed(_returnSpeed);
+            _x->moveTo(0);
         }
         break;
 
@@ -169,47 +159,47 @@ void Scanner::update()
         // X轴快速返回零点，期间不采集数据
         if (!_x->isMoving())
         {
-            // 返回完成，恢复扫描速度，开始下一行正向扫描
+            // 返回完成，恢复扫描速度
             _x->setSpeed(_speed);
             _xDirection = 1;
-            _targetXStep = 0;
-            _phase = PHASE_MOVE_X;
-            _x->moveTo(0);
+            if (_lineScanActive)
+            {
+                // 线扫描：返回零点后开始下一行正向扫描
+                _phase = PHASE_LINE_X;
+                _x->moveTo(_totalXSteps);
+                _nextLineSampleX = 0;
+            }
+            else
+            {
+                // 点扫描：返回零点后进入逐点移动
+                _targetXStep = 0;
+                _phase = PHASE_MOVE_X;
+                _x->moveTo(0);
+            }
         }
         break;
 
     case PHASE_LINE_X:
         {
-            // 基于位置的追赶采样：
-            // 用网格目标位置（_nextLineSampleX）而非电机当前位置作为采样坐标，
-            // 确保每个分辨率网格位置都有数据点，热力图完整连续
+            // X轴回零单向扫描：始终正向采集，行间由PHASE_X_RETURN快速返回
+            // 基于位置的追赶采样 — 每经过一个网格点采样一次
             long curX = _x->getPosition();
             while (true)
             {
-                bool pastSample = (_xDirection > 0) ? (curX >= _nextLineSampleX)
-                                                    : (curX <= _nextLineSampleX);
-                if (!pastSample) break;
+                if (curX < _nextLineSampleX) break;
 
                 _emitData(_nextLineSampleX);
-                _nextLineSampleX += _xDirection * _xStepSize;
+                _nextLineSampleX += _xStepSize;
 
-                // 超出扫描范围：设一个电机永远到达不了的值以跳出循环
-                // 电机停在边界时 _emitData() (line end) 会采集最后一个数据点
-                if (_xDirection > 0 && _nextLineSampleX > _totalXSteps)
+                if (_nextLineSampleX > _totalXSteps)
                 {
                     _nextLineSampleX = _totalXSteps + 1;
-                    break;
-                }
-                else if (_xDirection < 0 && _nextLineSampleX < 0)
-                {
-                    _nextLineSampleX = -1;
                     break;
                 }
             }
 
             if (!_x->isMoving())
             {
-                // while 循环已覆盖全部网格点，不再额外发射 raw motor position
                 _phase = PHASE_STEP_Y;
                 _currentYLine++;
                 if (_currentYLine >= _totalYLines)
@@ -218,9 +208,11 @@ void Scanner::update()
                 }
                 else
                 {
-                    _targetYStep += _yStepSize;
+                    if (_currentYLine == _totalYLines - 1)
+                        _targetYStep = _totalYSteps;
+                    else
+                        _targetYStep += _yStepSize;
                     _y->moveTo(_targetYStep);
-                    _xDirection = -_xDirection;
                 }
             }
         }
@@ -612,11 +604,19 @@ void Scanner::_emitData(long xStepsOverride)
     }
 
     float x = _stepsToMm(xSteps, _stepsPerMmX);
-    float y = _stepsToMm(_y->getPosition(), _stepsPerMmY);
+
+    // 线扫描时 Y 电机静止，直接用目标位置避免 getPosition() 的 ±1 步抖动
+    // 保证同行所有点 Y 坐标完全一致，热力图连续无隙
+    float y;
+    if (_lineScanActive)
+        y = _stepsToMm(_targetYStep, _stepsPerMmY);
+    else
+        y = _stepsToMm(_y->getPosition(), _stepsPerMmY);
+
     float z = _stepsToMm(_z->getPosition(), _stepsPerMmZ);
 
     char buf[64];
-    snprintf(buf, sizeof(buf), "SCAN,X=%.1f,Y=%.1f,Z=%.1f,B=%.3f",
+    snprintf(buf, sizeof(buf), "SCAN,X=%.3f,Y=%.3f,Z=%.3f,B=%.3f",
              x, y, z, _lastFieldValue);
     _pushOutput(String(buf));
 }
