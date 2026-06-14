@@ -1,20 +1,48 @@
+// 扫描控制器 — 三轴自动扫描平台核心
+//
+// 职责：
+//   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / decel / wifi）
+//   2. 扫描状态机驱动（11 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
+//   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
+//
+// 扫描模式：
+//   点扫描 (scan_point)：X 轴逐网格点移动，每点驻留 200ms 采集一次
+//   线扫描 (scan_line)：X 轴连续移动，基于位置追赶采样（每经过一个网格点采集一次）
+//   两种模式均采用 X 轴回零单向扫描（每行从零点正向扫描，行间快速返回零不采集）
+//
+// 状态机流程：
+//   PHASE_IDLE
+//     → PHASE_MOVE_Z  三轴同时移动到扫描原点
+//     → PHASE_LINE_X  线扫描：X 连续正向移动，追赶采样（线扫）
+//       或 PHASE_MOVE_X  点扫描：X 逐点移动（点扫）
+//     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
+//     → PHASE_STEP_Y   Y 轴前进一行
+//     → PHASE_SETTLE   等待 150ms 机械稳定
+//     → PHASE_X_RETURN X 轴快速返回零点（不采样）→ 循环
+//     → PHASE_COMPLETE 扫描完成，发送 "SCAN,DONE"，释放电机
+//
+// 输出缓冲：
+//   _emitData() → _pushOutput() 入队（采样线程，无阻塞）
+//   main.cpp::loop() → hasOutputData()/popOutputData() 出队 → 三通道发送
+
 #ifndef SCANNER_H
 #define SCANNER_H
 
 #include "config.h"
 #include "stepper.h"
 
+// 扫描状态机阶段
 enum ScanPhase
 {
-    PHASE_IDLE,
-    PHASE_MOVE_Z,
-    PHASE_MOVE_X,
-    PHASE_DWELL,
-    PHASE_STEP_Y,
-    PHASE_SETTLE,
-    PHASE_X_RETURN,   // X轴快速返回至零点（不采集数据）
-    PHASE_LINE_X,
-    PHASE_COMPLETE
+    PHASE_IDLE,        // 空闲，等待命令
+    PHASE_MOVE_Z,      // 三轴同时移动到扫描原点 (x0, y0, z)
+    PHASE_MOVE_X,      // X 轴点动到下一个网格点（仅点扫）
+    PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
+    PHASE_STEP_Y,      // Y 轴前进一行
+    PHASE_SETTLE,      // Y 走完后等待 150ms 机械振荡衰减
+    PHASE_X_RETURN,    // X 轴快速返回零点，不采集数据
+    PHASE_LINE_X,      // X 轴连续正向移动 + 位置追赶采样（仅线扫）
+    PHASE_COMPLETE     // 扫描完成
 };
 
 class Scanner
@@ -23,21 +51,25 @@ public:
     Scanner();
 
     void begin(Stepper* xMotor, Stepper* yMotor, Stepper* zMotor);
-    void update();
+    void update();      // 每帧由主循环调用，驱动状态机 + 电机 step
 
     void processCommand(const String& cmd);
     bool isScanning() const;
     float getProgress() const;
 
+    // 运行时配置（可通过命令动态修改）
     void setPlatformSize(float x, float y, float z);
     void setResolution(float mm);
     void setSpeed(float freqHz);
 
+    // 当前位置查询（mm，用于 OLED 显示）
     float getCurrentX() const;
     float getCurrentY() const;
     float getCurrentZ() const;
-    void setFieldValue(float field);
 
+    void setFieldValue(float field);   // 主循环注入当前磁场值供 _emitData 使用
+
+    // 环形输出缓冲区接口（由 main.cpp::loop() 消费）
     bool hasOutputData() const;
     String popOutputData();
 
@@ -45,35 +77,40 @@ private:
     Stepper *_x, *_y, *_z;
     ScanPhase _phase;
 
+    // 平台参数
     float _platformX, _platformY, _platformZ;
     float _resolution;
-    float _speed;
-    float _returnSpeed;
+    float _speed;           // 扫描移动速度（Hz）
+    float _returnSpeed;     // X 轴行间返回速度（Hz，点扫/线扫通用）
 
-    long _totalXSteps, _totalYSteps;
-    long _xStepSize, _yStepSize;
-    long _targetXStep;
-    long _targetYStep;
-    long _currentYLine;
-    long _totalYLines;
-    int _xDirection;
-    bool _pointScan;
-    bool _lineScanActive;
-    bool _scanDecelEnabled;  // 扫描期间是否启用方向切换降速，decel命令控制
+    // 扫描步数规划
+    long _totalXSteps, _totalYSteps;   // X/Y 轴总扫描步数
+    long _xStepSize, _yStepSize;       // 网格步长（steps）
+    long _targetXStep;                 // 当前目标 X 网格位置（点扫）
+    long _targetYStep;                 // 当前 Y 行位置（用于 _emitData 同行动态 Y）
+    long _currentYLine;                // 当前行号（0 起始）
+    long _totalYLines;                 // 总行数
 
+    // 扫描方向与模式标志
+    int _xDirection;         // X 移动方向：+1=正向，-1=反向
+    bool _pointScan;         // 点扫描进行中
+    bool _lineScanActive;    // 线扫描进行中
+    bool _scanDecelEnabled;  // 扫描期间方向切换降速开关（decel 命令控制，默认 true）
+
+    // 时序相关
     unsigned long _dwellStartMs;
     static const unsigned long DWELL_MS = 200;
 
     unsigned long _settleStartMs;
     static const unsigned long SETTLE_MS = 150;
 
-    long _nextLineSampleX;   // 线扫描中下一个要采样的网格位置（步数）
+    long _nextLineSampleX;   // 线扫中下一个采样的网格 X 位置（步数），纯软件计数器
 
-    float _lastFieldValue;
+    float _lastFieldValue;   // 主循环注入的最新磁场滤波值
 
-    // 环形输出缓冲区：解耦数据采集与发送，
-    // _emitData() 将数据行推入缓冲区，main.loop() 从缓冲区取出
-    // 通过 Serial + Serial0 + WiFi 三通道发送，消除串口阻塞对采样的影响
+    // 环形输出缓冲区
+    // 采样时 _emitData() 推入 → 主循环 popOutputData() 取出 → 三通道发送
+    // 缓冲区满时丢弃并计数，首次溢出 + 扫描结束时告警
     static const int _bufSize = OUTPUT_BUFFER_SIZE;
     String _outputBuffer[OUTPUT_BUFFER_SIZE];
     int _outputHead;
@@ -81,10 +118,12 @@ private:
     int _outputCount;
     void _pushOutput(const String& data);
 
+    // 坐标系统
+    // 软件零点由 home 命令设定。扫描时记录 _homeOffset 供 home 恢复
     long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
-
     float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
 
+    // 命令处理
     void _startPointScan(const String& cmd);
     void _startLineScan(const String& cmd);
     void _cmdHome();
@@ -93,11 +132,17 @@ private:
     void _cmdConfig(const String& cmd);
     void _cmdDecel(const String& cmd);
     void _completeScan();
+
+    // 数据发射
+    // xStepsOverride >= 0：线扫使用网格对齐位置
+    // xStepsOverride < 0（默认）：点扫使用电机当前位置并对齐到 _xStepSize 网格
     void _emitData(long xStepsOverride = -1);
 
+    // 轻量级 JSON 解析（避免依赖完整 JSON 库）
     static float _parseFloat(const String& json, const char* key, float defVal);
     static String _parseStr(const String& json, const char* key);
 
+    // 坐标转换
     static long _mmToSteps(float mm, float spm);
     static float _stepsToMm(long steps, float spm);
 };

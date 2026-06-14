@@ -73,7 +73,9 @@
 ## 三、TMR265x 传感器
 
 ```cpp
-#define TMR_SENSITIVITY   3.3f
+#define TMR_SUPPLY_VOLTAGE 3.3f
+#define TMR_SENSITIVITY    (3.3f * TMR_SUPPLY_VOLTAGE)
+// 实际值 = 3.3 × 3.3 = 10.89 mV/Gs
 ```
 
 | 宏 | 值 | 单位 | 说明 |
@@ -222,16 +224,16 @@
 
 ```cpp
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经1000Hz实测校准: X=52.67步/mm, Y=501.6步/mm, Z=52.67步/mm
-#define MOTOR_STEPS_PER_MM_X   52.67f
+// 当前值经1000Hz实测校准: X=52.88步/mm, Y=501.6步/mm, Z=52.88步/mm
+#define MOTOR_STEPS_PER_MM_X   52.88f
 #define MOTOR_STEPS_PER_MM_Y   501.6f
-#define MOTOR_STEPS_PER_MM_Z   52.67f
-#define MOTOR_STEPS_PER_MM     52.67f  // 兼容旧引用
+#define MOTOR_STEPS_PER_MM_Z   52.88f
+#define MOTOR_STEPS_PER_MM     52.88f  // 兼容旧引用
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
 #define MOTOR_ACCEL_START_HZ   200
-#define MOTOR_ACCEL_RAMP_MS    150
+#define MOTOR_ACCEL_RAMP_MS    600   // 加速斜坡(ms)，高速下需足够长避免丢步
 #define MOTOR_DECEL_RAMP_MS    150
 #define MOTOR_DIR_SWITCH_DELAY_US  2000
 #define MOTOR_DECEL_ZONE_MM    3.0f
@@ -242,10 +244,10 @@
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `MOTOR_STEPS_PER_MM_X` | 52.67 | 步/mm | **X 轴**实际校准值 |
+| `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **X 轴**实际校准值 |
 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 步/mm | **Y 轴**实际校准值（高值因该轴使用了大减速比） |
-| `MOTOR_STEPS_PER_MM_Z` | 52.67 | 步/mm | **Z 轴**实际校准值 |
-| `MOTOR_STEPS_PER_MM` | 52.67 | 步/mm | **兼容旧引用**：被 `MOTOR_DECEL_ZONE_STEPS` 使用 |
+| `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **Z 轴**实际校准值 |
+| `MOTOR_STEPS_PER_MM` | 52.88 | 步/mm | **兼容旧引用**：被 `MOTOR_DECEL_ZONE_STEPS` 使用 |
 
 **公式**：
 
@@ -276,14 +278,14 @@ $$
 速度(mm/s) = \frac{频率(Hz)}{STEPS\_PER\_MM}
 $$
 
-例如 X 轴 1000Hz → 1000 ÷ 52.67 ≈ 19.0 mm/s
+例如 X 轴 1000Hz → 1000 ÷ 52.88 ≈ 19.0 mm/s
 
 ### 8.3 加速度参数（S-Curve）
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
 | `MOTOR_ACCEL_START_HZ` | 200 | Hz | **起始频率**：电机从静止可靠启动的最低频率。低于此值转矩不足可能丢步 |
-| `MOTOR_ACCEL_RAMP_MS` | 150 | ms | **加速斜坡时间**：从 200Hz 加速到目标频率的持续时间 |
+| `MOTOR_ACCEL_RAMP_MS` | 600 | ms | **加速斜坡最短时间**：从 200Hz 加速到目标频率的最短持续时间。高速下自动延长（~5000 Hz/s 斜率） |
 | `MOTOR_DECEL_RAMP_MS` | 150 | ms | **减速斜坡时间**：从目标频率减速到 200Hz 的持续时间 |
 
 **S-Curve 速度曲线**（在 `stepper.cpp` 中实现）：
@@ -311,7 +313,7 @@ $$
 |----|-----|------|------|
 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | μs | 方向切换后等待机械振荡衰减的延时 |
 | `MOTOR_DECEL_ZONE_MM` | 3.0 | mm | 减速区长度（距目标位置此距离开始减速） |
-| `MOTOR_DECEL_ZONE_STEPS` | 158 | 步 | 自动计算值（3.0 × 52.67），仅供参考 |
+| `MOTOR_DECEL_ZONE_STEPS` | 158 | 步 | 自动计算值（3.0 × 52.88），仅供参考 |
 
 **方向切换流程**（在 `stepper.cpp` 中）：
 
@@ -335,15 +337,17 @@ $$
   → 停止并释放电机
 ```
 
-> **注意**：`MOTOR_DECEL_ZONE_STEPS` 使用 `MOTOR_STEPS_PER_MM`（兼容宏，值为 X 轴的 52.67）计算。当前代码中减速区步数对所有轴相同，若各轴 STEPS_PER_MM 差异很大且需要精确减速，应改为分轴计算。
+> **注意**：`MOTOR_DECEL_ZONE_STEPS` 使用 `MOTOR_STEPS_PER_MM`（兼容宏，值为 X 轴的 52.88）计算。当前代码中减速区步数对所有轴相同，若各轴 STEPS_PER_MM 差异很大且需要精确减速，应改为分轴计算。
 
 ---
 
 ## 九、LEDC PWM 配置
 
 ```cpp
-#define MOTOR_LEDC_RESOLUTION  14
+#define MOTOR_LEDC_RESOLUTION  8
 #define MOTOR_LEDC_DUTY_50     (1 << (MOTOR_LEDC_RESOLUTION - 1))
+// 8-bit分辨率 = 80MHz ÷ 256级 = 312.5kHz基础频率
+// 对比14-bit分辨率(4882.8Hz基础)，频率精度提升约16倍
 #define MOTOR_LEDC_CH_X        0
 #define MOTOR_LEDC_CH_Y        1
 #define MOTOR_LEDC_CH_Z        2
@@ -360,7 +364,7 @@ $$
 **设计考虑**：
 
 - ESP32-S3 有 8 个 LEDC 通道，此处使用 0/1/2，互不冲突
-- 14-bit 分辨率 + 50% 占空比 = 标准方波，驱动步进电机驱动器
+- 8-bit 分辨率 + 50% 占空比 = 标准方波，驱动步进电机驱动器
 - 频率通过 `ledcChangeFrequency()` 实时调整，实现加减速
 - **三个电机通道独立**，可同时以不同频率运行
 
@@ -369,8 +373,8 @@ $$
 ## 十、扫描平台参数
 
 ```cpp
-// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.67) 步
-// X: 100 × 52.67 = 5267步 | Y: 100 × 52.67 = 5267步
+// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.88) 步
+// X: 100 × 52.88 = 5267步 | Y: 100 × 52.88 = 5267步
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
@@ -432,7 +436,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
   │
   ├─ 每次必做 ─────────────────
   │  · 按钮状态更新（< 1μs）
-  │  · 串口/BLE 命令处理（仅当有数据时）
+  │  · 串口/WiFi 命令处理（仅当有数据时）
   │  · 电机位置更新（每个电机 < 10μs）
   │  · 扫描数据出队（仅当有数据时）
   │
@@ -440,7 +444,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
   │  · ADC 采样 → 滤波 → 更新 currentField
   │
   ├─ 每 100ms（DATA_SEND_INTERVAL_MS）— 仅普通模式
-  │  · BLE + 串口输出磁场数据
+  │  · WiFi + 串口输出磁场数据
   │
   └─ 每 200ms（DISPLAY_REFRESH_MS）
      · OLED 刷新（普通或扫描界面）
@@ -471,7 +475,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 
 ### 运行时动态修改
 
-以下参数可通过串口/BLE 命令在运行时临时修改（重启后恢复 `config.h` 中的默认值）：
+以下参数可通过串口/WiFi 命令在运行时临时修改（重启后恢复 `config.h` 中的默认值）：
 
 | 参数 | 命令 |
 |------|------|
@@ -503,18 +507,19 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机引脚 | `MOTOR_X_EN/STEP/DIR` | 8/11/12 | GPIO | 引脚 |
 | 电机引脚 | `MOTOR_Y_EN/STEP/DIR` | 15/16/17 | GPIO | 引脚 |
 | 电机引脚 | `MOTOR_Z_EN/STEP/DIR` | 18/21/38 | GPIO | 引脚 |
-| 电机参数 | `MOTOR_STEPS_PER_MM_X` | 52.67 | 步/mm | **必校准** |
+| 电机参数 | `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **必校准** |
 | 电机参数 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 步/mm | **必校准** |
-| 电机参数 | `MOTOR_STEPS_PER_MM_Z` | 52.67 | 步/mm | **必校准** |
+| 电机参数 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **必校准** |
 | 电机参数 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | Hz | 推荐值 |
 | 电机参数 | `MOTOR_MIN_FREQ_HZ` | 10 | Hz | 限制 |
 | 电机参数 | `MOTOR_MAX_FREQ_HZ` | 20000 | Hz | **需校准** |
 | 电机参数 | `MOTOR_ACCEL_START_HZ` | 200 | Hz | **需校准** |
-| 电机参数 | `MOTOR_ACCEL_RAMP_MS` | 150 | ms | 性能调优 |
+| 电机参数 | `MOTOR_ACCEL_RAMP_MS` | 600 | ms | 性能调优 |
 | 电机参数 | `MOTOR_DECEL_RAMP_MS` | 150 | ms | 性能调优 |
+| 电机参数 | `MOTOR_RETURN_FREQ_HZ` | 1000 | Hz | 扫描行间返回速度 |
 | 电机参数 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | μs | 性能调优 |
 | 电机参数 | `MOTOR_DECEL_ZONE_MM` | 3.0 | mm | 性能调优 |
-| LEDC | `MOTOR_LEDC_RESOLUTION` | 14 | bit | 固定 |
+| LEDC | `MOTOR_LEDC_RESOLUTION` | 8 | bit | 固定 |
 | LEDC | `MOTOR_LEDC_CH_X/Y/Z` | 0/1/2 | — | 固定 |
 | 平台 | `SCAN_PLATFORM_X_MM` | 100.0 | mm | **必校准** |
 | 平台 | `SCAN_PLATFORM_Y_MM` | 100.0 | mm | **必校准** |

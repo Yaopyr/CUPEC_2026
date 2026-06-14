@@ -1,3 +1,14 @@
+// 扫描控制器实现
+// 核心状态机驱动三轴自动扫描平台，支持点扫描和线扫描两种模式
+//
+// 关键设计：
+//   1. X 轴回零单向扫描 — 每行从零点正向扫描，行间快速返回不采样，消除蛇形锯齿
+//   2. 线扫描位置追赶采样 — 用纯软件计数器 _nextLineSampleX 决定采样时机，
+//      不依赖电机位置反馈或定时器，确保每个网格点都有数据且坐标精确
+//   3. 环形输出缓冲 — 解耦采样线程和发送线程，避免串口阻塞导致丢步
+//   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，钳位时预留余量
+//      补偿表：≤1000Hz=0%, 1001-2500Hz=+5.0%, >2500Hz=+4.3%
+
 #include "scanner.h"
 
 Scanner::Scanner()
@@ -56,6 +67,8 @@ void Scanner::update()
 
     switch (_phase)
     {
+    // PHASE_MOVE_Z: 三轴并行移动到扫描原点 (x0,y0,z)
+    // 到位后 setPosition(0) 归零软件坐标，然后分发到线扫/点扫入口
     case PHASE_MOVE_Z:
         if (!_z->isMoving() && !_x->isMoving() && !_y->isMoving())
         {
@@ -182,8 +195,9 @@ void Scanner::update()
 
     case PHASE_LINE_X:
         {
-            // X轴回零单向扫描：始终正向采集，行间由PHASE_X_RETURN快速返回
-            // 基于位置的追赶采样 — 每经过一个网格点采样一次
+            // X轴回零单向扫描：始终正向采集，行间由 PHASE_X_RETURN 快速返回
+            // 基于位置的追赶采样：每帧 while(true) 追赶所有已被电机越过的网格位置，
+            // 确保每个 _xStepSize 网格点都有数据，不依赖定时器也不遗漏
             long curX = _x->getPosition();
             while (true)
             {

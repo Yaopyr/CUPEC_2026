@@ -1,3 +1,15 @@
+// CUPEC 2026 — 高精度磁场测量系统主程序
+//
+// 单线程协作式调度器（无 RTOS），loop() 以 ~10kHz 帧率轮询所有子系统：
+//   按钮 → 串口/WiFi 命令 → 传感器采样(10ms) → 电机更新(每帧) → 扫描数据出队 → 显示(200ms)
+//
+// 扫描期间 vs 非扫描期间有不同的控制路径：
+//   扫描：scanner.update() 驱动状态机 + 电机，主循环仅消费输出缓冲并刷新显示
+//   非扫描：主循环驱动电机更新 + 传感器采样 + 数据发送
+//
+// 输出通道：USB CDC (Serial) + UART0 COM口 (Serial0, GPIO43/44) + WiFi TCP
+// 扫描数据通过环形缓冲区（64条）解耦采样与发送
+
 #include <Arduino.h>
 #include "config.h"
 #include "sensor.h"
