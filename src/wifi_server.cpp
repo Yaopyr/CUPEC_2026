@@ -83,9 +83,14 @@ void WifiServer::_readCommands()
         {
             if (_rxBuffer.length() > 0)
             {
-                // 命令完整，留给 readCommand() 消费
-                // 不再继续读，防止同一帧内多条命令导致缓冲区争抢
-                break;
+                // 入队完整命令，继续读取后续数据
+                if (_cmdQueueCount < CMD_QUEUE_SIZE)
+                {
+                    _cmdQueue[_cmdQueueHead] = _rxBuffer;
+                    _cmdQueueHead = (_cmdQueueHead + 1) % CMD_QUEUE_SIZE;
+                    _cmdQueueCount++;
+                }
+                _rxBuffer = "";
             }
         }
         else
@@ -103,9 +108,14 @@ void WifiServer::send(const char* data)
 
 String WifiServer::readCommand()
 {
-    String cmd = _rxBuffer;
-    _rxBuffer = "";
-    return cmd;
+    if (_cmdQueueCount > 0)
+    {
+        String cmd = _cmdQueue[_cmdQueueTail];
+        _cmdQueueTail = (_cmdQueueTail + 1) % CMD_QUEUE_SIZE;
+        _cmdQueueCount--;
+        return cmd;
+    }
+    return "";  // 队列空则无命令；_rxBuffer 仅存未完成的半条数据不返回
 }
 
 bool WifiServer::isClientConnected()

@@ -33,6 +33,16 @@ class BaseComm(QObject):
     def list_devices() -> list:
         raise NotImplementedError
 
+    @staticmethod
+    def split_line(buf: str) -> tuple[str, str]:
+        """从缓冲区取出第一行（以 \\n 或 \\r 分隔），返回 (line, rest)。"""
+        for i, ch in enumerate(buf):
+            if ch in ("\n", "\r"):
+                line = buf[:i].strip()
+                rest = buf[i + 1:]
+                return line, rest
+        return "", buf
+
     def _set_connected(self, connected: bool) -> None:
         if self._connected != connected:
             self._connected = connected

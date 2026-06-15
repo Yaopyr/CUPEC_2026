@@ -81,7 +81,7 @@ class SerialComm(BaseComm):
                         )
                         buf += data
                         while "\n" in buf or "\r" in buf:
-                            line, buf = self._split_line(buf)
+                            line, buf = BaseComm.split_line(buf)
                             if line:
                                 pending_lines.append(line)
             except serial.SerialException as e:
@@ -96,15 +96,6 @@ class SerialComm(BaseComm):
             pending_lines.clear()
 
             time.sleep(0.01)
-
-    @staticmethod
-    def _split_line(buf: str) -> tuple[str, str]:
-        for i, ch in enumerate(buf):
-            if ch in ("\n", "\r"):
-                line = buf[:i].strip()
-                rest = buf[i + 1 :]
-                return line, rest
-        return "", buf
 
     def _handle_disconnect(self) -> None:
         was_connected = self._connected

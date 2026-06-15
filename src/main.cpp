@@ -89,8 +89,8 @@ void setup()
 
     Serial.println(F("CUPEC 2026 TMR Magnetometer Ready"));
     Serial0.println(F("CUPEC 2026 TMR Magnetometer Ready"));
-    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config"));
-    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config"));
+    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
+    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
 }
 
 void loop()

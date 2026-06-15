@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 RE_SCAN_DATA = re.compile(
@@ -44,7 +44,6 @@ class ScanConfig:
     res_x_mm: float = 0.1
     res_y_mm: float = 0.1
     speed_hz: float = 1000
-    return_speed_hz: float = 1000
 
 
 class CommandBuilder:
@@ -85,7 +84,6 @@ class CommandBuilder:
             f'"resx":{_format_float(cfg.res_x_mm)}',
             f'"resy":{_format_float(cfg.res_y_mm)}',
             f'"speed":{_format_float(cfg.speed_hz)}',
-            f'"returnspeed":{_format_float(cfg.return_speed_hz)}',
         ]
         return f'{{"cmd":"{cfg.cmd}",' + ",".join(parts) + "}"
 
@@ -98,11 +96,6 @@ class CommandBuilder:
             f'"z":{_format_float(platform.z_mm)}'
             "}"
         )
-
-    @staticmethod
-    def decel(on: bool) -> str:
-        return '{"cmd":"decel","on":' + ("1}" if on else "0}")
-
 
 def _format_float(v: float) -> str:
     if v == int(v):

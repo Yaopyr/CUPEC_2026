@@ -6,8 +6,7 @@
 //   2. 线扫描位置追赶采样 — 用纯软件计数器 _nextLineSampleX 决定采样时机，
 //      不依赖电机位置反馈或定时器，确保每个网格点都有数据且坐标精确
 //   3. 环形输出缓冲 — 解耦采样线程和发送线程，避免串口阻塞导致丢步
-//   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，钳位时预留余量
-//      补偿表：≤1000Hz=0%, 1001-2500Hz=+5.0%, >2500Hz=+4.3%
+//   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，≤1000Hz不补偿，高速自动追加步数
 
 #include "scanner.h"
 #include "wifi_server.h"
@@ -46,8 +45,6 @@ Scanner::Scanner()
     , _stepsPerMmX(MOTOR_STEPS_PER_MM_X)
     , _stepsPerMmY(MOTOR_STEPS_PER_MM_Y)
     , _stepsPerMmZ(MOTOR_STEPS_PER_MM_Z)
-    , _returnSpeed(MOTOR_RETURN_FREQ_HZ)
-    , _scanDecelEnabled(true)
 {
 }
 
@@ -78,8 +75,6 @@ void Scanner::update()
             _z->setPosition(0);
             _x->setSpeed(_speed);
             _y->setSpeed(_speed);
-            _x->setDecelEnabled(_scanDecelEnabled);
-            _y->setDecelEnabled(_scanDecelEnabled);
             if (_lineScanActive)
             {
                 _phase = PHASE_LINE_X;
@@ -163,8 +158,7 @@ void Scanner::update()
             // 线扫描与点扫描统一：X轴快速返回零点，下一行重新正向扫描
             // 单向扫描消除蛇形锯齿，且返回期间不采集数据
             _phase = PHASE_X_RETURN;
-            _x->setDecelEnabled(_scanDecelEnabled);
-            _x->setSpeed(_returnSpeed);
+            _x->setSpeed(_speed);
             _x->moveTo(0);
         }
         break;
@@ -267,10 +261,6 @@ void Scanner::processCommand(const String& cmd)
     {
         _cmdConfig(cmd);
     }
-    else if (cmdType == "decel")
-    {
-        _cmdDecel(cmd);
-    }
     else if (cmdType == "wifi")
     {
         _cmdWifi(cmd);
@@ -360,9 +350,9 @@ void Scanner::_pushOutput(const String& data)
     _outputCount++;
 }
 
-void Scanner::_startPointScan(const String& cmd)
+void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
 {
-    // Parse start/end with backward compat (old "x"/"y" = end range from 0)
+    // Parse scan range with backward compat (old "x"/"y" = end range from 0)
     float x0 = _parseFloat(cmd, "x0", 0);
     float x1 = _parseFloat(cmd, "x1", -1);
     float y0 = _parseFloat(cmd, "y0", 0);
@@ -371,17 +361,10 @@ void Scanner::_startPointScan(const String& cmd)
     float resX = _parseFloat(cmd, "resx", _parseFloat(cmd, "res", _resolution));
     float resY = _parseFloat(cmd, "resy", _parseFloat(cmd, "res", _resolution));
     float spd = _parseFloat(cmd, "speed", _speed);
-    float rspd = _parseFloat(cmd, "returnspeed", MOTOR_RETURN_FREQ_HZ);
 
-    if (rspd < MOTOR_MIN_FREQ_HZ) rspd = MOTOR_MIN_FREQ_HZ;
-    if (rspd > MOTOR_MAX_FREQ_HZ) rspd = MOTOR_MAX_FREQ_HZ;
-    _returnSpeed = rspd;
-
-    // Backward compat: if x1 not set, use old "x" field
     if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
     if (y1 < 0) y1 = _parseFloat(cmd, "y", _platformY);
 
-    // Clamp
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > _platformX) x1 = _platformX;
@@ -392,16 +375,20 @@ void Scanner::_startPointScan(const String& cmd)
 
     setSpeed(spd);
 
-    float scanX = x1 - x0;
-    float scanY = y1 - y0;
-
-    _totalXSteps = _mmToSteps(scanX, _stepsPerMmX);
-    _totalYSteps = _mmToSteps(scanY, _stepsPerMmY);
+    _totalXSteps = _mmToSteps(x1 - x0, _stepsPerMmX);
+    _totalYSteps = _mmToSteps(y1 - y0, _stepsPerMmY);
     _xStepSize = _mmToSteps(resX, _stepsPerMmX);
     _yStepSize = _mmToSteps(resY, _stepsPerMmY);
 
     if (_xStepSize < 1) _xStepSize = 1;
     if (_yStepSize < 1) _yStepSize = 1;
+
+    // 线扫特定：X 总步数截断到步进网格，消除锯齿状错位
+    if (isLineScan)
+    {
+        _totalXSteps = (_totalXSteps / _xStepSize) * _xStepSize;
+        if (_totalXSteps == 0) _totalXSteps = _xStepSize;
+    }
 
     _totalYLines = (_totalYSteps / _yStepSize) + 1;
 
@@ -409,8 +396,8 @@ void Scanner::_startPointScan(const String& cmd)
     _targetYStep = 0;
     _currentYLine = 0;
     _xDirection = 1;
-    _pointScan = true;
-    _lineScanActive = false;
+    _pointScan = !isLineScan;
+    _lineScanActive = isLineScan;
 
     long zSteps = _mmToSteps(pz, _stepsPerMmZ);
     long xStartSteps = _mmToSteps(x0, _stepsPerMmX);
@@ -420,7 +407,7 @@ void Scanner::_startPointScan(const String& cmd)
     _homeOffsetY = _y->getPosition();
     _homeOffsetZ = _z->getPosition();
 
-    // Move all axes to scan origin (x0,y0,z) simultaneously
+    // 三轴同时移动到扫描原点
     _x->setSpeed(spd);
     _y->setSpeed(spd);
     _z->setSpeed(spd);
@@ -433,73 +420,14 @@ void Scanner::_startPointScan(const String& cmd)
     _phase = PHASE_MOVE_Z;
 }
 
+void Scanner::_startPointScan(const String& cmd)
+{
+    _startScanCommon(cmd, false);
+}
+
 void Scanner::_startLineScan(const String& cmd)
 {
-    float x0 = _parseFloat(cmd, "x0", 0);
-    float x1 = _parseFloat(cmd, "x1", -1);
-    float y0 = _parseFloat(cmd, "y0", 0);
-    float y1 = _parseFloat(cmd, "y1", -1);
-    float pz = _parseFloat(cmd, "z", 0);
-    float resX = _parseFloat(cmd, "resx", _parseFloat(cmd, "res", _resolution));
-    float resY = _parseFloat(cmd, "resy", _parseFloat(cmd, "res", _resolution));
-    float spd = _parseFloat(cmd, "speed", _speed);
-
-    if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
-    if (y1 < 0) y1 = _parseFloat(cmd, "y", _platformY);
-
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > _platformX) x1 = _platformX;
-    if (y1 > _platformY) y1 = _platformY;
-    if (x0 > x1) x0 = x1;
-    if (y0 > y1) y0 = y1;
-    if (pz > _platformZ) pz = _platformZ;
-
-    setSpeed(spd);
-
-    float scanX = x1 - x0;
-    float scanY = y1 - y0;
-
-    _totalXSteps = _mmToSteps(scanX, _stepsPerMmX);
-    _totalYSteps = _mmToSteps(scanY, _stepsPerMmY);
-    _xStepSize = _mmToSteps(resX, _stepsPerMmX);
-    _yStepSize = _mmToSteps(resY, _stepsPerMmY);
-
-    if (_xStepSize < 1) _xStepSize = 1;
-    if (_yStepSize < 1) _yStepSize = 1;
-
-    // X 总步数截断到步进网格，确保正反向扫描终点对齐
-    // 消除奇数行与偶数行之间因不对齐导致的锯齿状错位
-    _totalXSteps = (_totalXSteps / _xStepSize) * _xStepSize;
-    if (_totalXSteps == 0) _totalXSteps = _xStepSize;
-
-    _totalYLines = (_totalYSteps / _yStepSize) + 1;
-
-    _targetXStep = 0;
-    _targetYStep = 0;
-    _currentYLine = 0;
-    _xDirection = 1;
-    _pointScan = false;
-    _lineScanActive = true;
-
-    long zSteps = _mmToSteps(pz, _stepsPerMmZ);
-    long xStartSteps = _mmToSteps(x0, _stepsPerMmX);
-    long yStartSteps = _mmToSteps(y0, _stepsPerMmY);
-
-    _homeOffsetX = _x->getPosition();
-    _homeOffsetY = _y->getPosition();
-    _homeOffsetZ = _z->getPosition();
-
-    _x->setSpeed(spd);
-    _y->setSpeed(spd);
-    _z->setSpeed(spd);
-    _x->enable();
-    _y->enable();
-    _z->enable();
-    _x->moveTo(_homeOffsetX + xStartSteps);
-    _y->moveTo(_homeOffsetY + yStartSteps);
-    _z->moveTo(_homeOffsetZ + zSteps);
-    _phase = PHASE_MOVE_Z;
+    _startScanCommon(cmd, true);
 }
 
 void Scanner::_cmdHome()
@@ -529,13 +457,15 @@ void Scanner::_cmdHome()
 
 void Scanner::_cmdMove(const String& cmd)
 {
+    static const float AXIS_NOT_SET = -999.0f;
+
     _x->stop();
     _y->stop();
     _z->stop();
 
-    float mx = _parseFloat(cmd, "x", -999);
-    float my = _parseFloat(cmd, "y", -999);
-    float mz = _parseFloat(cmd, "z", -999);
+    float mx = _parseFloat(cmd, "x", AXIS_NOT_SET);
+    float my = _parseFloat(cmd, "y", AXIS_NOT_SET);
+    float mz = _parseFloat(cmd, "z", AXIS_NOT_SET);
     float spd = _parseFloat(cmd, "speed", _speed);
 
     if (spd > 0) setSpeed(spd);
@@ -544,7 +474,7 @@ void Scanner::_cmdMove(const String& cmd)
     long platformStepsY = _mmToSteps(_platformY, _stepsPerMmY);
     long platformStepsZ = _mmToSteps(_platformZ, _stepsPerMmZ);
 
-    if (mx > -999)
+    if (mx > AXIS_NOT_SET)
     {
         long targetX = _x->getPosition() + _mmToSteps(mx, _stepsPerMmX);
         if (targetX < 0) targetX = 0;
@@ -552,7 +482,7 @@ void Scanner::_cmdMove(const String& cmd)
         _x->enable();
         _x->moveTo(targetX);
     }
-    if (my > -999)
+    if (my > AXIS_NOT_SET)
     {
         long targetY = _y->getPosition() + _mmToSteps(my, _stepsPerMmY);
         if (targetY < 0) targetY = 0;
@@ -560,7 +490,7 @@ void Scanner::_cmdMove(const String& cmd)
         _y->enable();
         _y->moveTo(targetY);
     }
-    if (mz > -999)
+    if (mz > AXIS_NOT_SET)
     {
         long targetZ = _z->getPosition() + _mmToSteps(mz, _stepsPerMmZ);
         if (targetZ < 0) targetZ = 0;
@@ -572,7 +502,7 @@ void Scanner::_cmdMove(const String& cmd)
 
 void Scanner::_cmdStop()
 {
-    if (_x) { _x->setDecelEnabled(false); _x->stop(); _x->disable(); }
+    if (_x) { _x->stop(); _x->disable(); }
     if (_y) { _y->stop(); _y->disable(); }
     if (_z) { _z->stop(); _z->disable(); }
     _phase = PHASE_IDLE;
@@ -588,16 +518,6 @@ void Scanner::_cmdConfig(const String& cmd)
     if (px > 0) _platformX = px;
     if (py > 0) _platformY = py;
     if (pz > 0) _platformZ = pz;
-}
-
-void Scanner::_cmdDecel(const String& cmd)
-{
-    float val = _parseFloat(cmd, "on", 0);
-    _scanDecelEnabled = (val > 0);
-    // 立即应用到所有电机（扫描/手动模式均生效）
-    if (_x) _x->setDecelEnabled(_scanDecelEnabled);
-    if (_y) _y->setDecelEnabled(_scanDecelEnabled);
-    if (_z) _z->setDecelEnabled(_scanDecelEnabled);
 }
 
 void Scanner::_cmdWifi(const String& cmd)
@@ -656,7 +576,7 @@ void Scanner::_emitData(long xStepsOverride)
 
 void Scanner::_completeScan()
 {
-    if (_x) { _x->setDecelEnabled(false); _x->disable(); }
+    if (_x) { _x->disable(); }
     if (_y) _y->disable();
     if (_z) _z->disable();
     _phase = PHASE_COMPLETE;

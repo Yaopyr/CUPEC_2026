@@ -10,7 +10,7 @@ void Display::begin()
     // OLED使用独立I2C总线：GPIO14=SDA, GPIO13=SCL
     Wire.begin(I2C_OLED_SDA, I2C_OLED_SCL, 400000);
 
-    if (!_oled->begin(SSD1306_SWITCHCAPVCC, 0x3C))
+    if (!_oled->begin(SSD1306_SWITCHCAPVCC, OLED_ADDR))
     {
         delete _oled;
         _oled = nullptr;

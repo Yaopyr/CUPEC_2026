@@ -79,13 +79,9 @@ class WifiComm(BaseComm):
                     break
                 buf += data.decode("utf-8", errors="replace")
                 while "\n" in buf or "\r" in buf:
-                    for i, ch in enumerate(buf):
-                        if ch in ("\n", "\r"):
-                            line = buf[:i].strip()
-                            buf = buf[i + 1:]
-                            if line:
-                                pending_lines.append(line)
-                            break
+                    line, buf = BaseComm.split_line(buf)
+                    if line:
+                        pending_lines.append(line)
             except socket.timeout:
                 pass
             except (ConnectionResetError, ConnectionAbortedError, OSError) as e:

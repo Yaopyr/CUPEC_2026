@@ -1,8 +1,8 @@
 // 扫描控制器 — 三轴自动扫描平台核心
 //
 // 职责：
-//   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / decel / wifi）
-//   2. 扫描状态机驱动（11 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
+//   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi）
+//   2. 扫描状态机驱动（9 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
 //   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
 //
 // 扫描模式：
@@ -80,8 +80,7 @@ private:
     // 平台参数
     float _platformX, _platformY, _platformZ;
     float _resolution;
-    float _speed;           // 扫描移动速度（Hz）
-    float _returnSpeed;     // X 轴行间返回速度（Hz，点扫/线扫通用）
+    float _speed;           // 扫描移动速度（Hz），同时也是返回速度
 
     // 扫描步数规划
     long _totalXSteps, _totalYSteps;   // X/Y 轴总扫描步数
@@ -95,7 +94,6 @@ private:
     int _xDirection;         // X 移动方向：+1=正向，-1=反向
     bool _pointScan;         // 点扫描进行中
     bool _lineScanActive;    // 线扫描进行中
-    bool _scanDecelEnabled;  // 扫描期间方向切换降速开关（decel 命令控制，默认 true）
 
     // 时序相关
     unsigned long _dwellStartMs;
@@ -126,11 +124,11 @@ private:
     // 命令处理
     void _startPointScan(const String& cmd);
     void _startLineScan(const String& cmd);
+    void _startScanCommon(const String& cmd, bool isLineScan);
     void _cmdHome();
     void _cmdMove(const String& cmd);
     void _cmdStop();
     void _cmdConfig(const String& cmd);
-    void _cmdDecel(const String& cmd);
     void _cmdWifi(const String& cmd);
     void _completeScan();
 

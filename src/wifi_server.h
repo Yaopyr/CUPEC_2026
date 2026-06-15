@@ -25,6 +25,13 @@ private:
     unsigned long _lastAcceptAttempt = 0;
     static const unsigned long ACCEPT_INTERVAL_MS = 1000;
 
+    // 命令队列：TCP 一个包可能含多条命令，环形队列避免丢失
+    static const int CMD_QUEUE_SIZE = 8;
+    String _cmdQueue[CMD_QUEUE_SIZE];
+    int _cmdQueueHead = 0;
+    int _cmdQueueTail = 0;
+    int _cmdQueueCount = 0;
+
     void _acceptClient();
     void _readCommands();
 };

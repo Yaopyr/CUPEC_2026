@@ -60,10 +60,9 @@ cd CUPEC_2026/Code_2.0
 | `{"cmd":"scan_point","x":50,"y":50,"res":1,"speed":500}` | **点扫描**：逐点驻留 200ms 采样，X 轴回零单向 | 50×50mm, 1mm 分辨率 |
 | `{"cmd":"scan_line","x":100,"y":100,"res":1,"speed":2000}` | **线扫描**：X 轴连续移动，基于位置追赶采样，X 轴回零单向 | 100×100mm |
 | `{"cmd":"config","x":100,"y":100,"z":186}` | **配置软件限位**：动态修改平台行程 | — |
-| `{"cmd":"decel","on":1}` | **方向切换降速**：`1` 开启, `0` 关闭 | — |
 | `{"cmd":"wifi","ssid":"...","password":"..."}` | **动态修改 WiFi 凭据** | — |
 
-**高级参数**：`scan_point` 和 `scan_line` 支持 `x0/y0/x1/y1` 指定扫描区域起止点，`resx/resy` 分轴分辨率，`returnspeed` 自定义 X 轴返回速度（仅点扫描）。
+**高级参数**：`scan_point` 和 `scan_line` 支持 `x0/y0/x1/y1` 指定扫描区域起止点，`resx/resy` 分轴分辨率。返回速度与扫描速度相同。
 
 **扫描数据格式**：`SCAN,X=10.000,Y=5.000,Z=2.000,B=125.300`，完成后输出 `SCAN,DONE`。
 
@@ -104,7 +103,7 @@ Code_2.0/
 │   ├── display.h/cpp         # OLED 128×64 显示驱动
 │   ├── button.h/cpp          # 物理按钮消抖处理
 │   ├── stepper.h/cpp         # 步进电机 LEDC PWM 驱动（S-Curve 加减速）
-│   ├── scanner.h/cpp         # 扫描控制器 — JSON 解析 + 状态机 + 输出缓冲
+│   ├── scanner.h/cpp         # 扫描控制器 — JSON 命令路由 + 9 阶段状态机 + 输出缓冲
 │   └── wifi_server.h/cpp     # WiFi STA + TCP Server（端口 8888）
 ├── host_app/                 # 上位机应用（Python/PyQt6）
 │   ├── main.py               # 应用入口
@@ -138,26 +137,25 @@ Code_2.0/
 
 - **双 I2C 总线**：ADC (I2C1) 和 OLED (I2C0) 独立总线，避免相互阻塞
 - **ADS1115 增益**：GAIN_FOUR (±1.024V)，差分输入 VOUT3-VREF3
-- **传感器灵敏度**：`TMR_SENSITIVITY = 3.3 mV/V/Gs × Vcc = 10.89 mV/Gs`
+- **传感器灵敏度**：`TMR_SENSITIVITY = 10.89 mV/Gs`（3.3 mV/V/Gs × 3.3V，可校准）
 - **数据输出**：USB CDC + UART0 COM 口 (GPIO43/44) + WiFi TCP 三通道同步
 - **扫描输出缓冲**：64 条环形缓冲区，解耦采样与发送，溢出自动告警
 
 ## 电机速度曲线
 
-每个电机运行采用 **S-Curve（smoothstep）** 速度曲线：
+每个电机运行采用 **S-Curve（smoothstep）** 加速：
 
 ```
-频率 ↑                         ╱‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾╲
-f_target ─ ─ ─ ─ ╱                                ╲ ─ ─ ─ ─
-                ╱                                      ╲
-f_start ──── ●                                            ● ────
-              ←── 加速区(≥600ms) ──→←── 匀速区 ──→←── 减速(3mm) ──→
+频率 ↑                ╱‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾
+f_target ─ ─ ─ ─ ╱
+                ╱
+f_start ──── ●
+              ←── 加速区(≥600ms) ──→←── 匀速区 ──→
 ```
 
 1. **S-Curve 加速**：从 200Hz 以 smoothstep 曲线加速至目标频率，最短 600ms（高速自动延长，~5000 Hz/s）
-2. **匀速**：以目标频率恒速运行
-3. **S-Curve 减速**：距终点 3mm 开始 smoothstep 降速至 200Hz
-4. **方向切换缓冲**：降速→停止→等待 2000μs 机械振荡衰减→切换方向→重新加速
+2. **匀速**：以目标频率恒速运行，直到到达目标位置
+3. **方向切换**：停止 PWM → 等待 2000μs 机械振荡衰减 → 切换方向 → 重新 S-Curve 加速
 
 **smoothstep 公式**：`f(t) = 3t² - 2t³`，一阶导数在 t=0 和 t=1 处为零，加速度平滑无突变。
 
@@ -181,10 +179,7 @@ f_start ──── ●                                            ● ──�
 | `MOTOR_MAX_FREQ_HZ` | 20000 | 最高频率（丢步临界 × 0.7） |
 | `MOTOR_ACCEL_START_HZ` | 200 | 启停最低频率 |
 | `MOTOR_ACCEL_RAMP_MS` | 600 | S-Curve 加速最短时间，高速自动延长 |
-| `MOTOR_DECEL_RAMP_MS` | 150 | 方向切换减速时间 |
 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | 方向切换机械振荡等待 |
-| `MOTOR_DECEL_ZONE_MM` | 3.0 | 末端减速区长度 |
-| `MOTOR_RETURN_FREQ_HZ` | 1000 | X 轴扫描行间返回速度（含线扫，≤1000 避开补偿） |
 
 ### 扫描平台参数
 
@@ -201,7 +196,7 @@ f_start ──── ●                                            ● ──�
 | 宏 | 值 | 说明 |
 |----|-----|------|
 | `TMR_SUPPLY_VOLTAGE` | 3.3 | TMR265x 供电电压（V） |
-| `TMR_SENSITIVITY` | 3.3 × 3.3 = 10.89 | 有效灵敏度（mV/Gs），需根据芯片编程值校准 |
+| `TMR_SENSITIVITY` | 10.89 | 有效灵敏度（mV/Gs）= 3.3 mV/V/Gs × 3.3V，可校准 |
 | `ADC_GAIN` | GAIN_FOUR | ADS1115 增益（满量程 ±1.024V） |
 | `FILTER_WINDOW_SIZE` | 8 | 滑动窗口样本数 |
 | `FILTER_SAMPLE_INTERVAL_MS` | 10 | 传感器采样间隔（ms） |
@@ -215,7 +210,6 @@ f_start ──── ●                                            ● ──�
 | `WIFI_STA_PASSWORD` | 见 config.h | WiFi 密码 |
 | `WIFI_TCP_PORT` | 8888 | TCP Server 端口 |
 | `OUTPUT_BUFFER_SIZE` | 64 | 扫描输出环形缓冲区容量（条） |
-| `SERIAL_CMD_BUF_MAX` | 256 | 串口命令缓冲区上限（字节） |
 
 ---
 
@@ -228,7 +222,7 @@ f_start ──── ●                                            ● ──�
 | 面板 | 功能 |
 |------|------|
 | **设备连接** | 串口（自动扫描 COM 口）或 WiFi（输入 IP:8888） |
-| **电机控制** | 三轴独立点动、归零、停止、方向切换降速 |
+| **电机控制** | 三轴独立点动、归零、停止 |
 | **扫描控制** | 点扫/线扫、范围/分辨率/速度设置、启动/终止 |
 | **热力图** | 实时 2D 磁场热力图（inferno 色图，百分位裁剪） |
 | **分析面板** | 统计（min/max/mean/std/峰峰值/中位数）、截面曲线（Y 轴自适应精细刻度）、实时趋势 |

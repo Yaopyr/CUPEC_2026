@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
     QPushButton, QComboBox, QDoubleSpinBox,
     QRadioButton, QButtonGroup, QTabWidget, QGridLayout,
-    QMessageBox, QCheckBox,
+    QMessageBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -180,11 +180,6 @@ class ControlPanel(QWidget):
         move_btn.clicked.connect(self._on_move)
         layout.addWidget(move_btn)
 
-        self._decel_check = QCheckBox("方向切换降速")
-        self._decel_check.setChecked(False)
-        self._decel_check.toggled.connect(self._on_decel_toggle)
-        layout.addWidget(self._decel_check)
-
         return g
 
     def _create_scan_group(self) -> QGroupBox:
@@ -317,9 +312,6 @@ class ControlPanel(QWidget):
         args["speed"] = self._move_speed.value()
         self.command_send.emit(CommandBuilder.move(**args))
 
-    def _on_decel_toggle(self, checked: bool) -> None:
-        self.command_send.emit(CommandBuilder.decel(checked))
-
     def _on_start_scan(self) -> None:
         scan_type = "scan_point" if self._point_radio.isChecked() else "scan_line"
         cfg = ScanConfig(
@@ -332,7 +324,6 @@ class ControlPanel(QWidget):
             res_x_mm=self._scan_spins["resx"].value(),
             res_y_mm=self._scan_spins["resy"].value(),
             speed_hz=self._scan_spins["speed"].value(),
-            return_speed_hz=500.0,
         )
         self.scan_start.emit(cfg)
 

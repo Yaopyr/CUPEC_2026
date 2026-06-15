@@ -14,11 +14,13 @@
 #define ADC_U2_ADDR       0x49
 #define ADC_USED_ADDR     ADC_U2_ADDR
 #define ADC_GAIN          GAIN_FOUR
-#define ADC_FSR_VOLTAGE   1.024f
+#define ADC_FSR_VOLTAGE   1.024f   // GAIN_FOUR 对应满量程 ±1.024V
 #define ADC_MAX_RAW       32767
 
 // ==================== TMR265x ====================
-#define TMR_SENSITIVITY   3.3f
+// 有效灵敏度 = 传感器固有灵敏度(mV/V/Gs) × 供电电压(V) = 3.3 mV/V/Gs × 3.3V = 10.89 mV/Gs
+// 不同型号：TMR2652D ~3.3, TMR2651D ~1.5
+#define TMR_SENSITIVITY   10.89f
 
 // ==================== 按钮 ====================
 #define BTN_NOISE_TOGGLE  GPIO_NUM_4
@@ -53,17 +55,12 @@
 #define MOTOR_STEPS_PER_MM_X   52.88f
 #define MOTOR_STEPS_PER_MM_Y   501.6f
 #define MOTOR_STEPS_PER_MM_Z   52.88f
-#define MOTOR_STEPS_PER_MM     52.88f  // 兼容旧引用（减速区步数计算）
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
 #define MOTOR_ACCEL_START_HZ   200
 #define MOTOR_ACCEL_RAMP_MS    600   // 加速斜坡(ms)，高速下需足够长避免丢步
-#define MOTOR_DECEL_RAMP_MS    150
 #define MOTOR_DIR_SWITCH_DELAY_US  2000
-#define MOTOR_DECEL_ZONE_MM    3.0f
-#define MOTOR_DECEL_ZONE_STEPS ((long)(MOTOR_DECEL_ZONE_MM * MOTOR_STEPS_PER_MM))
-#define MOTOR_RETURN_FREQ_HZ   1000   // X轴扫描快速返回速度（≤1000避开补偿）
 
 // ==================== LEDC PWM ====================
 // 8-bit分辨率 = 80MHz ÷ 256级 = 312.5kHz基础频率
@@ -85,7 +82,7 @@
 
 // ==================== WiFi (STA 模式) ====================
 // ESP32 作为 STA 连入局域网路由器
-#define WIFI_STA_SSID       "POWRE-4060"
+#define WIFI_STA_SSID       "POWER-4060"
 #define WIFI_STA_PASSWORD   "17537723391"
 #define WIFI_TCP_PORT       8888
 #define OUTPUT_BUFFER_SIZE  64

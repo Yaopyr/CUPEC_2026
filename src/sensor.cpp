@@ -35,7 +35,7 @@ float Sensor::readRawDifferentialVoltage()
     // 差分读取AIN0-AIN1，对应TMR265x的VOUT3-VREF3
     int16_t raw = _ads->readADC_Differential_0_1();
 
-    // 转换成电压值，8x增益满量程±0.512V
+    // GAIN_FOUR 满量程 ±1.024V（config.h 中 ADC_GAIN 可调，需同步修改 FSR）
     float voltage = raw * (ADC_FSR_VOLTAGE / ADC_MAX_RAW);
     return voltage;
 }
