@@ -31,6 +31,7 @@ private:
     bool _enabled;
     bool _moving;
     bool _ramping;
+    bool _decelerating;            // 减速度斜坡进行中
     bool _dirInverted;             // 方向反转标志
     long _currentPos;
     long _targetPos;

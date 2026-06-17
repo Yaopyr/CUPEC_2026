@@ -167,8 +167,16 @@ void Scanner::update()
         // X轴快速返回零点，期间不采集数据
         if (!_x->isMoving())
         {
-            // 强制归零软件位置，消除浮点累积漂移
-            _x->setPosition(0);
+            // 等待机械稳定后再反转方向，避免未完全归零就开始正转记录数据
+            _settleStartMs = millis();
+            _phase = PHASE_X_RETURN_SETTLE;
+        }
+        break;
+
+    case PHASE_X_RETURN_SETTLE:
+        // X归零后等待机械振荡衰减再正转，避免带着残余动量开始扫描
+        if (millis() - _settleStartMs >= SETTLE_MS)
+        {
             _x->setSpeed(_speed);
             _xDirection = 1;
             if (_lineScanActive)

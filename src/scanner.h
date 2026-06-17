@@ -2,7 +2,7 @@
 //
 // 职责：
 //   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi）
-//   2. 扫描状态机驱动（9 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
+//   2. 扫描状态机驱动（10 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
 //   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
 //
 // 扫描模式：
@@ -18,7 +18,8 @@
 //     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
 //     → PHASE_STEP_Y   Y 轴前进一行
 //     → PHASE_SETTLE   等待 150ms 机械稳定
-//     → PHASE_X_RETURN X 轴快速返回零点（不采样）→ 循环
+//     → PHASE_X_RETURN X 轴快速返回零点（不采样）
+//     → PHASE_X_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
 //     → PHASE_COMPLETE 扫描完成，发送 "SCAN,DONE"，释放电机
 //
 // 输出缓冲：
@@ -39,10 +40,11 @@ enum ScanPhase
     PHASE_MOVE_X,      // X 轴点动到下一个网格点（仅点扫）
     PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
     PHASE_STEP_Y,      // Y 轴前进一行
-    PHASE_SETTLE,      // Y 走完后等待 150ms 机械振荡衰减
-    PHASE_X_RETURN,    // X 轴快速返回零点，不采集数据
-    PHASE_LINE_X,      // X 轴连续正向移动 + 位置追赶采样（仅线扫）
-    PHASE_COMPLETE     // 扫描完成
+    PHASE_SETTLE,           // Y 走完后等待 150ms 机械振荡衰减
+    PHASE_X_RETURN,         // X 轴快速返回零点，不采集数据
+    PHASE_X_RETURN_SETTLE,  // X 归零后等待 150ms 机械稳定再反转，避免未归零就正转
+    PHASE_LINE_X,           // X 轴连续正向移动 + 位置追赶采样（仅线扫）
+    PHASE_COMPLETE          // 扫描完成
 };
 
 class Scanner

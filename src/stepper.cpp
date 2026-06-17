@@ -8,6 +8,7 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _enabled(false)
     , _moving(false)
     , _ramping(false)
+    , _decelerating(false)
     , _dirInverted(false)
     , _currentPos(0)
     , _targetPos(0)
@@ -78,6 +79,8 @@ void Stepper::disable()
 {
     _stopPWM();
     _moving = false;
+    _ramping = false;
+    _decelerating = false;
     digitalWrite(_enPin, LOW);
     _enabled = false;
 }
@@ -110,6 +113,7 @@ void Stepper::stop()
     _stopPWM();
     _moving = false;
     _ramping = false;
+    _decelerating = false;
 }
 
 void Stepper::moveTo(long targetSteps)
@@ -140,6 +144,7 @@ void Stepper::moveTo(long targetSteps)
     _targetPos = targetSteps;
     _moving = true;
     _ramping = true;
+    _decelerating = false;
     _rampStartUs = micros();
 
     // 动态斜坡：高速自动延长，保持 ~5000 Hz/s 加速斜率
@@ -163,6 +168,10 @@ void Stepper::moveTo(long targetSteps)
         long compSteps = (long)((float)abs(_targetPos - _currentPos) * compFactor);
         if (compSteps > 0)
             _targetPos += _direction * compSteps;
+
+        // 补偿不允许越过零点（平台坐标不允许为负），否则行间返回时物理位置会偏出零位
+        if (targetSteps >= 0 && _targetPos < 0)
+            _targetPos = 0;
     }
 
     _lastLedcSetUs = 0;  // 新运动重置节流，确保首次频率设置立即生效
@@ -210,6 +219,7 @@ void Stepper::update()
         _stopPWM();
         _moving = false;
         _ramping = false;
+        _decelerating = false;
         return;
     }
     else if (_direction < 0 && _currentPos <= _targetPos)
@@ -218,6 +228,7 @@ void Stepper::update()
         _stopPWM();
         _moving = false;
         _ramping = false;
+        _decelerating = false;
         return;
     }
 
@@ -244,7 +255,42 @@ void Stepper::update()
         return;
     }
 
-    // === 巡航阶段：频率不变，不需要更新 LEDC ===
+    // === 减速阶段 ===
+    if (_decelerating)
+    {
+        unsigned long decelElapsed = nowUs - _rampStartUs;
+        unsigned long decelUs = (unsigned long)_rampDurationMs * 1000;
+
+        if (decelElapsed >= decelUs || _freqHz <= MOTOR_ACCEL_START_HZ)
+        {
+            // 减速斜坡结束后不退出 _decelerating，保持低速直到到达目标
+            // 否则巡航检查可能因 remaining ≤ decelDist 重新触发减速，导致频率跳回高速
+            _ledcSetFreq(MOTOR_ACCEL_START_HZ);
+        }
+        else
+        {
+            float ratio = (float)decelElapsed / (float)decelUs;
+            float s = _smoothstep(ratio);
+            // 反向 S-Curve：从巡航速度降到 ACCEL_START_HZ
+            float hz = _freqHz - (_freqHz - MOTOR_ACCEL_START_HZ) * s;
+            _ledcSetFreq(hz);
+        }
+        return;
+    }
+
+    // === 巡航阶段：检查是否需要开始减速 ===
+    {
+        long remaining = abs(_targetPos - _currentPos);
+        // 减速距离 = 斜坡时间 × 平均速度 = T × (f_high + f_low) / 2
+        float decelDist = ((float)_rampDurationMs / 1000.0f)
+                        * (_actualFreqHz + MOTOR_ACCEL_START_HZ) / 2.0f;
+        if (remaining <= (long)decelDist)
+        {
+            _decelerating = true;
+            _rampStartUs = nowUs;  // 复用 _rampStartUs 作为减速计时起点
+        }
+    }
+    // 频率不变，不需要更新 LEDC
 }
 
 // ==================== 位置 ====================
