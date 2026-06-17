@@ -47,6 +47,9 @@ enum ScanPhase
     PHASE_COMPLETE          // 扫描完成
 };
 
+// WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
+typedef void (*WifiReconfigureCb)(const char* ssid, const char* pass, uint16_t port);
+
 class Scanner
 {
 public:
@@ -120,8 +123,6 @@ private:
     int _overflowCount;         // 溢出丢弃条数（_completeScan 时报告并清零）
     void _pushOutput(const String& data);
 
-    // WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
-    typedef void (*WifiReconfigureCb)(const char* ssid, const char* pass, uint16_t port);
     WifiReconfigureCb _wifiReconfigureCb = nullptr;
 
     // 扫描总点数缓存（_startScanCommon 预计算，getProgress 直接使用）
