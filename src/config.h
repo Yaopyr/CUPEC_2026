@@ -64,7 +64,7 @@
 
 // ==================== LEDC PWM ====================
 // 8-bit分辨率 = 80MHz ÷ 256级 = 312.5kHz基础频率
-// 对比14-bit分辨率(4882.8Hz基础)，频率精度提升约16倍
+// 对比14-bit分辨率(4882.8Hz基础频率)，8-bit分辨率频率步进更细（312.5kHz基础 vs 4882.8Hz基础）
 #define MOTOR_LEDC_RESOLUTION  8
 #define MOTOR_LEDC_DUTY_50     (1 << (MOTOR_LEDC_RESOLUTION - 1))
 #define MOTOR_LEDC_CH_X        0

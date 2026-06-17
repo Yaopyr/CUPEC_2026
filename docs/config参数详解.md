@@ -73,14 +73,13 @@
 ## 三、TMR265x 传感器
 
 ```cpp
-#define TMR_SUPPLY_VOLTAGE 3.3f
-#define TMR_SENSITIVITY    (3.3f * TMR_SUPPLY_VOLTAGE)
-// 实际值 = 3.3 × 3.3 = 10.89 mV/Gs
+#define TMR_SENSITIVITY  10.89f
+// 计算过程: 3.3 mV/V/Gs (芯片原始灵敏度) × 3.3V (供电电压) = 10.89 mV/Gs
 ```
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `TMR_SENSITIVITY` | 3.3 | mV/Gs | TMR265x 芯片的编程灵敏度 |
+| `TMR_SENSITIVITY` | 10.89 | mV/Gs | 系统有效灵敏度（已计入供电电压） |
 
 **背景**：TMR265x 的灵敏度是**可编程**的（通过芯片出厂时烧录）。不同型号/灵敏度代码对应不同值：
 
@@ -96,7 +95,7 @@
 新 TMR_SENSITIVITY = 当前值 × (B_real / B_read)
 ```
 
-例如：当前 3.3，读数 95Gs，实际 100Gs → `3.3 × 100/95 ≈ 3.474`
+例如：当前 10.89，读数 95Gs，实际 100Gs → `10.89 × 100/95 ≈ 11.46`
 
 ---
 
@@ -228,16 +227,12 @@
 #define MOTOR_STEPS_PER_MM_X   52.88f
 #define MOTOR_STEPS_PER_MM_Y   501.6f
 #define MOTOR_STEPS_PER_MM_Z   52.88f
-#define MOTOR_STEPS_PER_MM     52.88f  // 兼容旧引用
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
 #define MOTOR_ACCEL_START_HZ   200
-#define MOTOR_ACCEL_RAMP_MS    600   // 加速斜坡(ms)，高速下需足够长避免丢步
-#define MOTOR_DECEL_RAMP_MS    150
+#define MOTOR_ACCEL_RAMP_MS    600   // S-Curve加速斜坡(ms)，高速自动延长~5000Hz/s
 #define MOTOR_DIR_SWITCH_DELAY_US  2000
-#define MOTOR_DECEL_ZONE_MM    3.0f
-#define MOTOR_DECEL_ZONE_STEPS ((long)(MOTOR_DECEL_ZONE_MM * MOTOR_STEPS_PER_MM))
 ```
 
 ### 8.1 每毫米步数（分开轴配置）
@@ -247,7 +242,6 @@
 | `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **X 轴**实际校准值 |
 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 步/mm | **Y 轴**实际校准值（高值因该轴使用了大减速比） |
 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **Z 轴**实际校准值 |
-| `MOTOR_STEPS_PER_MM` | 52.88 | 步/mm | **兼容旧引用**：被 `MOTOR_DECEL_ZONE_STEPS` 使用 |
 
 **公式**：
 
@@ -285,8 +279,7 @@ $$
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
 | `MOTOR_ACCEL_START_HZ` | 200 | Hz | **起始频率**：电机从静止可靠启动的最低频率。低于此值转矩不足可能丢步 |
-| `MOTOR_ACCEL_RAMP_MS` | 600 | ms | **加速斜坡最短时间**：从 200Hz 加速到目标频率的最短持续时间。高速下自动延长（~5000 Hz/s 斜率） |
-| `MOTOR_DECEL_RAMP_MS` | 150 | ms | **减速斜坡时间**：从目标频率减速到 200Hz 的持续时间 |
+| `MOTOR_ACCEL_RAMP_MS` | 600 | ms | **S-Curve 加速/减速最短时间**：高速下自动延长（~5000 Hz/s 斜率）。也作为减速斜坡基准 |
 
 **S-Curve 速度曲线**（在 `stepper.cpp` 中实现）：
 
@@ -300,44 +293,35 @@ $$
      │    ╱                                                          ╲
      │  ╱                                                              ╲
      └────────────────────────────────────────────────────────────────────▶ 时间
-          ←── 加速区(150ms) ──→  ←── 匀速区 ──→  ←── 减速区(150ms) ──→
+          ←── 加速区(≥600ms) ──→  ←── 匀速区 ──→  ←── S-Curve减速区 ──→
 ```
 
 **smoothstep 公式**：$f(t) = 3t^2 - 2t^3$
 
 其中 $t$ 是从 0 到 1 的归一化时间。该函数在 $t=0$ 和 $t=1$ 处的一阶导数为零，确保**加速度的起点和终点均为零**，消除加速度突变导致的机械冲击。
 
-### 8.4 方向切换与减速区
+### 8.4 方向切换与减速
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | μs | 方向切换后等待机械振荡衰减的延时 |
-| `MOTOR_DECEL_ZONE_MM` | 3.0 | mm | 减速区长度（距目标位置此距离开始减速） |
-| `MOTOR_DECEL_ZONE_STEPS` | 158 | 步 | 自动计算值（3.0 × 52.88），仅供参考 |
 
 **方向切换流程**（在 `stepper.cpp` 中）：
 
 ```
 收到反向位移命令
-  → S-Curve 减速至 200Hz
   → 停止 PWM
   → 等待 MOTOR_DIR_SWITCH_DELAY_US（2ms，让机械振荡衰减）
   → 切换 DIR 引脚
   → S-Curve 加速至目标频率
 ```
 
-**减速区流程**（距目标还剩 `MOTOR_DECEL_ZONE_MM` mm 时触发）：
+**减速触发**（在 `stepper.cpp` 的 update() 巡航阶段动态计算）：
 
 ```
-当前位置达到减速起始点
-  → 计算到目标点的距离比 = 剩余距离 / DECEL_ZONE
-  → 目标频率 = max(起始频率, 当前频率 × 距离比)
-  → 按 smoothstep 平滑降速
-  → 到达目标点时频率 = ACCEL_START_HZ
-  → 停止并释放电机
+减速距离 = (rampDurationMs / 1000.0) × (actualFreqHz + MOTOR_ACCEL_START_HZ) / 2.0
+当 remaining ≤ decelDist 时触发 S-Curve 反向平滑减速
 ```
-
-> **注意**：`MOTOR_DECEL_ZONE_STEPS` 使用 `MOTOR_STEPS_PER_MM`（兼容宏，值为 X 轴的 52.88）计算。当前代码中减速区步数对所有轴相同，若各轴 STEPS_PER_MM 差异很大且需要精确减速，应改为分轴计算。
 
 ---
 
@@ -355,8 +339,8 @@ $$
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
-| `MOTOR_LEDC_RESOLUTION` | 14 | 14-bit 分辨率（0 ~ 16383） |
-| `MOTOR_LEDC_DUTY_50` | 8192 | 50% 占空比（= 2^13） |
+| `MOTOR_LEDC_RESOLUTION` | 8 | 8-bit 分辨率（0 ~ 255） |
+| `MOTOR_LEDC_DUTY_50` | 128 | 50% 占空比（= 2^7） |
 | `MOTOR_LEDC_CH_X` | 0 | X 轴电机使用的 LEDC 硬件通道 |
 | `MOTOR_LEDC_CH_Y` | 1 | Y 轴电机使用的 LEDC 硬件通道 |
 | `MOTOR_LEDC_CH_Z` | 2 | Z 轴电机使用的 LEDC 硬件通道 |
@@ -374,7 +358,7 @@ $$
 
 ```cpp
 // 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.88) 步
-// X: 100 × 52.88 = 5267步 | Y: 100 × 52.88 = 5267步
+// X: 100 × 52.88 = 5288步 | Y: 100 × 501.6 = 50160步 | Z: 186 × 52.88 = 9836步
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
@@ -497,7 +481,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | ADC | `ADC_GAIN` | GAIN_FOUR | enum | 硬件 |
 | ADC | `ADC_FSR_VOLTAGE` | 1.024 | V | **随 GAIN 变** |
 | ADC | `ADC_MAX_RAW` | 32767 | count | 固定 |
-| 传感器 | `TMR_SENSITIVITY` | 3.3 | mV/Gs | **必校准** |
+| 传感器 | `TMR_SENSITIVITY` | 10.89 | mV/Gs | **必校准** |
 | 按钮 | `BTN_NOISE_TOGGLE` | GPIO 4 | — | 引脚 |
 | 滤波 | `FILTER_WINDOW_SIZE` | 8 | 样本 | 性能调优 |
 | 滤波 | `FILTER_SAMPLE_INTERVAL_MS` | 10 | ms | 性能调优 |
@@ -515,10 +499,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机参数 | `MOTOR_MAX_FREQ_HZ` | 20000 | Hz | **需校准** |
 | 电机参数 | `MOTOR_ACCEL_START_HZ` | 200 | Hz | **需校准** |
 | 电机参数 | `MOTOR_ACCEL_RAMP_MS` | 600 | ms | 性能调优 |
-| 电机参数 | `MOTOR_DECEL_RAMP_MS` | 150 | ms | 性能调优 |
-| 电机参数 | `MOTOR_RETURN_FREQ_HZ` | 1000 | Hz | 扫描行间返回速度 |
 | 电机参数 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | μs | 性能调优 |
-| 电机参数 | `MOTOR_DECEL_ZONE_MM` | 3.0 | mm | 性能调优 |
 | LEDC | `MOTOR_LEDC_RESOLUTION` | 8 | bit | 固定 |
 | LEDC | `MOTOR_LEDC_CH_X/Y/Z` | 0/1/2 | — | 固定 |
 | 平台 | `SCAN_PLATFORM_X_MM` | 100.0 | mm | **必校准** |

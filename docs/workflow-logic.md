@@ -33,7 +33,7 @@ flowchart LR
         I2C1 --> MCU[ESP32-S3]
         BTN[SW1 按钮] --> MCU
         UART_RX[UART0 RX] --> MCU
-        BLE_RX[BLE RX] --> MCU
+        WiFi_TX[WiFi TCP RX] --> MCU
     end
 
     subgraph 处理
@@ -47,7 +47,7 @@ flowchart LR
     subgraph 输出
         MCU --> OLED[OLED 128×64]
         MCU --> UART_TX[UART0 TX]
-        MCU --> BLE_TX[BLE Notify]
+        MCU --> WiFi_TX[WiFi TCP Send]
     end
 ```
 
@@ -96,17 +96,13 @@ ESP32-S3-WROOM-1-N16R8
     ▼
 ┌──────────────────────────────┐
 │ Serial.begin(115200)         │  初始化 USB CDC 串口
-│ delay(500)                   │  等待 USB 枚举稳定
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
-│ BLE_init("CUPEC-TMR-Meter")   │  初始化 BLE 服务端 + 开始广播
-│   ├─ createServer()          │
-│   ├─ createService(UUID)     │
-│   ├─ createCharacteristic    │
-│   │   (READ|WRITE|NOTIFY)    │
-│   ├─ addDescriptor(BLE2902)  │  CCCD 订阅检测
-│   └─ startAdvertising()      │
+│ wifi_server.begin()           │  初始化 WiFi AP + TCP 服务端
+│   ├─ WiFi.softAP(ssid)       │
+│   ├─ server.begin(port)      │
+│   └─ 开始监听 TCP 连接       │
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
@@ -165,7 +161,7 @@ ESP32-S3-WROOM-1-N16R8
 
 ## 4. 主循环架构
 
-`loop()` 以 **约 10kHz 帧率** 运行，每次迭代执行以下固定顺序的任务队列：
+`loop()` 以 **最大可行速率运行（无延迟轮询）**，每次迭代执行以下固定顺序的任务队列：
 
 ```
 loop() 单次迭代
@@ -180,8 +176,8 @@ loop() 单次迭代
 │   while (Serial.available())
 │       逐字符读取，遇 \n/\r 触发 processIncomingCommand()
 │
-├─ 3. BLE 命令接收
-│   BLE_getCommand()            // 读取回调中缓存的字符串
+├─ 3. WiFi 命令接收
+│   wifi_server.getCommand()    // 读取 TCP 缓冲区中缓存的字符串
 │   processIncomingCommand()    // 解析 JSON 命令
 │
 ├─ 4. 传感器采集 (条件触发)
@@ -195,7 +191,7 @@ loop() 单次迭代
 │
 ├─ 6. 扫描数据输出
 │   while (scanner.hasScanData())
-│       BLE_sendLine(scanner.popScanData())
+│       transmitData(scanner.popScanData())     // Serial + WiFi TCP
 │
 ├─ 7. 扫描模式专属逻辑
 │   if scanner.isScanning():
@@ -208,7 +204,7 @@ loop() 单次迭代
     if !scanner.isScanning():
         if 100ms 发送间隔:
             transmitData(B=..., F=1/0, T=runtimeSec)
-            输出到 Serial + BLE
+            输出到 Serial + Serial0 + WiFi TCP
         if 200ms 显示间隔:
             display.update(运行时间, 磁场, 滤波状态)
 ```
@@ -221,7 +217,7 @@ loop() 单次迭代
 | 普通模式数据发送 | 100ms | `now - lastTransmitTime >= 100` |
 | 普通模式显示刷新 | 200ms | `now - lastDisplayTime >= 200` |
 | 扫描模式显示刷新 | 200ms | 同上 |
-| 扫描线采样 | 100ms | `now - _lastLineSampleMs >= 100` |
+| 扫描线采样 | 每个网格点 | 位置追赶采样：当前位置到达下一个整数网格点 |
 | 电机 LEDC 频率更新 | ≥20ms 节流 | `now - _lastLedcSetUs >= 20000` |
 | 按钮消抖 | 50ms | `now - _lastDebounceTime > 50` |
 
@@ -234,8 +230,8 @@ loop() 单次迭代
 ```
 TMR265x                  ADS1115                    Sensor                   Filter
 ┌──────────┐            ┌──────────┐              ┌──────────┐             ┌──────────┐
-│ VOUT3    ├──AIN0──────►│ PGA=8x   │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►currentField
-│ VREF3    ├──AIN1──────►│ ±0.512V  │   raw       │ raw→mag  │  fieldGs   │ 均值     │
+│ VOUT3    ├──AIN0──────►│ PGA=4x (GAIN_FOUR) │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►currentField
+│ VREF3    ├──AIN1──────►│ ±1.024V            │   raw       │ raw→mag  │  fieldGs   │ 均值     │
 └──────────┘  差分      └──────────┘              └──────────┘             └──────────┘
 ```
 
@@ -243,7 +239,7 @@ TMR265x                  ADS1115                    Sensor                   Fil
 
 ```
 差分电压:  V_diff = raw × (1.024V / 32767)          // raw ∈ [-32768, 32767]
-磁场强度:  B_Gs   = V_diff × 1000 / TMR_SENSITIVITY  // TMR_SENSITIVITY = 3.3 mV/Gs
+磁场强度:  B_Gs   = V_diff × 1000 / TMR_SENSITIVITY  // TMR_SENSITIVITY = 10.89 mV/Gs
 ```
 
 ### 5.3 Sensor::begin() 异常路径
@@ -345,7 +341,7 @@ LEDC 频率更新有 **20ms 最小间隔节流**，避免频繁调用 `ledcChang
 ### 7.4 运动状态机（Stepper::update）
 
 ```
-update() 被 main loop 每帧调用 (~10kHz)
+update() 被 main loop 每帧调用（最大可行速率）
 │
 ├─ 步数积分
 │   dt = (nowUs - _lastUpdateUs) / 1e6
@@ -356,10 +352,11 @@ update() 被 main loop 每帧调用 (~10kHz)
 │   if _currentPos >= _targetPos (正转) 或 <= (反转)
 │       → 停止 PWM, _moving = false, 状态机归零
 │
-├─ 方向切换缓冲（如果 _decelEnabled）
-│   ├─ RAMP_DOWN: S-Curve 降速至 MOTOR_ACCEL_START_HZ
-│   ├─ WAIT:      停止 PWM, 等待 MOTOR_DIR_SWITCH_DELAY_US (2000µs)
-│   └─ RAMP_UP:   切换 DIR, 重启 PWM, S-Curve 加速至目标频率
+├─ 方向切换
+│   ├─ 停止 PWM
+│   ├─ 等待 MOTOR_DIR_SWITCH_DELAY_US (2000µs)
+│   ├─ 切换 DIR
+│   └─ 重启 PWM, S-Curve 加速至目标频率
 │
 ├─ 加速阶段
 │   smoothstep(t) t=0→1 从 MOTOR_ACCEL_START_HZ 到 _freqHz
@@ -368,8 +365,8 @@ update() 被 main loop 每帧调用 (~10kHz)
 ├─ 巡航阶段
 │   保持 _freqHz 不变
 │
-└─ 减速阶段（仅 _decelEnabled 时）
-    距离目标 ≤ _decelZoneSteps (3mm 等效步数) 时触发
+└─ 减速阶段
+    距离目标 ≤ decelDist（动态计算）时触发
     smoothstep(ratio) ratio=1→0 从 _freqHz 降至 MOTOR_ACCEL_START_HZ
 ```
 
@@ -381,12 +378,7 @@ moveTo(targetSteps)
 ├─ 同向? → 直接设置 _targetPos, 开始运动
 │
 ├─ 反向? (target > pos 但当前 dir < 0, 或反之)
-│   ├─ _decelEnabled = true
-│   │   └─ 进入 DIR_SWITCH_RAMP_DOWN 缓冲状态机
-│   │       (先平滑降速 → 等待机械振荡衰减 → 切换方向 → 重新加速)
-│   │
-│   └─ _decelEnabled = false
-│       └─ 立即停止 PWM, delayMicroseconds(2000), 切换 DIR, 启动新运动
+│   └─ 停止 PWM, 等待 MOTOR_DIR_SWITCH_DELAY_US, 切换 DIR, 启动新运动
 │
 └─ 相同位置? → 直接返回 (不动作)
 ```
@@ -407,9 +399,7 @@ moveTo(targetSteps)
 |------|-----|------|
 | MOTOR_ACCEL_START_HZ | 200 | S-Curve 启停最低频率 |
 | MOTOR_ACCEL_RAMP_MS | 600 | 加速斜坡最小耗时 |
-| MOTOR_DECEL_RAMP_MS | 150 | 方向切换降速耗时 |
 | MOTOR_DIR_SWITCH_DELAY_US | 2000 | 换向后机械振荡等待 |
-| MOTOR_DECEL_ZONE_MM | 3.0 | 末端减速区长度 |
 | MOTOR_LEDC_RESOLUTION | 8 | LEDC PWM 位数 |
 
 ---
@@ -426,8 +416,7 @@ processIncomingCommand(cmd)
     ├─ cmd == "home"        → _cmdHome()
     ├─ cmd == "move"        → _cmdMove()
     ├─ cmd == "stop"        → _cmdStop()
-    ├─ cmd == "config"      → _cmdConfig()
-    └─ cmd == "decel"       → _cmdDecel()
+    └─ cmd == "config"      → _cmdConfig()
 ```
 
 ### 8.2 两种扫描模式对比
@@ -435,7 +424,7 @@ processIncomingCommand(cmd)
 | 特性 | scan_point (点扫描) | scan_line (线扫描) |
 |------|---------------------|---------------------|
 | X 轴移动方式 | 步进→停止→采集→步进 | 连续移动→定时采集 |
-| 数据采集时机 | 每个点停留 200ms 后 | 每 100ms 定时采样 |
+| 数据采集时机 | 每个点停留 200ms 后 | 位置追赶采样——每经过一个网格点采样一次 |
 | X 轴返回方式 | 降速后走完 (反向步进) | 反转方向连续扫描 |
 | 采样密度 | 由 resolution 决定 | 由 resolution + 速度决定 |
 | 适用场景 | 精确磁场分布测量 | 快速大面积巡扫 |
@@ -511,7 +500,6 @@ processIncomingCommand(cmd)
 | `z` | 0 | Z 轴高度 (mm) |
 | `res` / `resx` / `resy` | 1.0 | 分辨率 (mm) |
 | `speed` | 1000 Hz | 扫描步进频率 |
-| `returnspeed` | 5000 Hz | X 轴返回速度 (仅点扫) |
 
 参数容错：
 - 超出平台范围自动钳位到 `[0, platformSize]`
@@ -529,22 +517,22 @@ processIncomingCommand(cmd)
 
 ## 9. 通信子系统
 
-### 9.1 双通道输出
+### 9.1 三通道输出
 
 ```
                      ┌──────────────┐
          main.cpp    │  transmitData │
-         loop() ────►│  scanner      │──► BLE_sendStr / BLE_sendLine
+         loop() ────►│  scanner      │──► WiFi TCP send
                      │  _emitData    │
                      └──────┬───────┘
                             │
                      ┌──────▼───────┐
                      │ Serial.println│  ← USB CDC (UART0)
-                     │ Serial0.println│ ← 物理 UART0 TX/RX (额外串口)
+                     │ Serial0.println│ ← 物理 UART0 TX/RX (GPIO43/44)
                      └──────────────┘
 ```
 
-BLE 发送前检查 `BLE_isSubscribed()`（通过 BLE2902 CCCD 描述符），**仅当客户端订阅了 Notify 时才实际发送**。
+数据通过 Serial (USB CDC) + Serial0 (UART0, GPIO43/44) + WiFi TCP 三通道发送，**WiFi TCP 仅当客户端已连接时才发送**。
 
 ### 9.2 数据格式
 
@@ -557,7 +545,7 @@ B=+125.300Gs F=1 T=000:05:30
 └───────────────── 磁场值 (高斯, 3位小数)
 ```
 
-**扫描模式**（点扫: 每点一次; 线扫: 每 100ms）：
+**扫描模式**（点扫: 每点一次; 线扫: 每个网格点）：
 ```
 SCAN,X=10.0,Y=5.0,Z=2.0,B=125.300
      │      │      │      │
@@ -574,11 +562,12 @@ SCAN,DONE
 
 ### 9.3 命令接收
 
-两个通道并行接收命令：
+三个通道并行接收命令：
 
-- **串口**：逐字符缓冲，遇 `\n` 或 `\r` 触发解析
-- **BLE**：通过 `BLECharacteristicCallbacks::onWrite()` 回调缓存完整字符串
-- 每个 `loop()` 迭代中，`BLE_getCommand()` 读取并清空回调缓冲区
+- **Serial (USB CDC)**：逐字符缓冲，遇 `\n` 或 `\r` 触发解析
+- **Serial0 (UART0, GPIO43/44)**：逐字符缓冲，遇 `\n` 或 `\r` 触发解析
+- **WiFi TCP**：通过 TCP socket 接收字符串，存入接收缓冲区
+- 每个 `loop()` 迭代中，`wifi_server.getCommand()` 读取并清空 TCP 接收缓冲区
 
 命令统一由 `scanner.processCommand()` 解析——简单的字符串匹配（非完整 JSON 解析），以 `"cmd"` 字段路由到对应处理函数。
 
@@ -598,7 +587,7 @@ SCAN,DONE
 │                              │
 │ Filter: ON                   │  ← 滤波器状态
 │──────────────────────────────│
-│ BLE+UART  S:10ms             │  ← 输出通道 + 采样间隔
+│ UART     S:10ms             │  ← 输出通道 + 采样间隔
 └──────────────────────────────┘
 ```
 
@@ -631,10 +620,9 @@ SCAN,DONE
 | `home` | — | 所有轴移动到软件零点 |
 | `stop` | — | 立即停止所有电机并释放使能 |
 | `move` | x, y, z, speed | 相对位移（mm），speed 可选 |
-| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed,returnspeed | S形点扫 |
+| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed | S形点扫 |
 | `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed | S形线扫 |
 | `config` | x, y, z | 运行时修改平台尺寸限位 |
-| `decel` | on (0/1) | 运行时开关末端减速功能 |
 
 ### 11.2 JSON 简易解析器
 
@@ -668,7 +656,6 @@ _parseStr(json, key)
        ...       (并行移动，最快到达的轴等待)
 帧N:  MOVE_Z完成
        ├─ setPosition(0,0,0) ← 到达后归零位置计数器
-       ├─ setDecelEnabled(true)
        │
 帧N+1: MOVE_X  → 移动到 x0 + 0×resX (即 x0，第一个点)
        ...
@@ -685,7 +672,7 @@ _parseStr(json, key)
            └─ 非最后行:
                ├─ STEP_Y → Y 轴前进一步
                ├─ SETTLE → 等待 150ms (Y 轴机械稳定)
-               ├─ X_RETURN → X 轴以 returnSpeed 快速返回
+               ├─ X_RETURN → X 轴快速返回
                │             (不采集数据)
                └─ MOVE_X → 开始新一行
 ```
@@ -697,10 +684,9 @@ _parseStr(json, key)
        ...
 帧N:  MOVE_Z完成
        ├─ setPosition(0,0,0)
-       ├─ setDecelEnabled(true)
        │
 帧N+1: LINE_X  → X 轴连续移动到 totalXSteps
-       ├─ 每 100ms: _emitData() (在移动中持续采样)
+       ├─ 位置追赶采样: _emitData() (每经过一个网格点采样一次)
        ...
 帧M:  LINE_X完成 (X 到达终点)
        ├─ _emitData() → 最后一次采样
@@ -747,10 +733,11 @@ _cmdHome():
            DWELL完成          DWELL完成          DWELL完成
 
 扫描模式(线):
-  发送:    |──100ms──|──100ms──|──100ms──|──100ms──|──100ms──|
+  发送:    |─网格点─|─网格点─|─网格点─|─网格点─|─网格点─|
            采样1      采样2      采样3      采样4      采样5
+           (位置追赶采样，每个整数网格点采样一次)
 
-电机:     每帧 update (~0.1ms)
+电机:     每帧 update（最大可行速率轮询）
            └─ dt积分步数 → 更新位置 → 更新频率状态机
 ```
 
@@ -790,8 +777,7 @@ _cmdHome():
 
 | 场景 | 处理方式 |
 |------|---------|
-| BLE 未订阅 | `BLE_isSubscribed()` 检查，跳过发送 |
-| BLE 断开 | `onDisconnect()` 回调自动重新广播 |
+| WiFi TCP 客户端断开 | `disconnectCount` 递增，自动等待重连 |
 | 串口缓冲区溢出 | `while(Serial.available())` 循环消费 |
 | USB 未连接 | `Serial.println()` 写入缓冲区但不阻塞 |
 
@@ -810,19 +796,16 @@ _cmdHome():
 |----|-----|-----------|
 | `FILTER_WINDOW_SIZE` | 8 | 滤波 |
 | `FILTER_SAMPLE_INTERVAL_MS` | 10 | 滤波 |
-| `TMR_SENSITIVITY` | 3.3 | 传感器 |
+| `TMR_SENSITIVITY` | 10.89 | 传感器 |
 | `ADC_USED_ADDR` | 0x49 | 传感器 |
 | `ADC_GAIN` | GAIN_FOUR (±1.024V) | 传感器 |
-| `MOTOR_STEPS_PER_MM_X` | 52.67 | 电机 |
+| `MOTOR_STEPS_PER_MM_X` | 52.88 | 电机 |
 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 电机 |
-| `MOTOR_STEPS_PER_MM_Z` | 52.67 | 电机 |
+| `MOTOR_STEPS_PER_MM_Z` | 52.88 | 电机 |
 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | 电机 |
 | `MOTOR_ACCEL_START_HZ` | 200 | 电机 |
 | `MOTOR_ACCEL_RAMP_MS` | 600 | 电机 |
-| `MOTOR_DECEL_RAMP_MS` | 150 | 电机 |
-| `MOTOR_DECEL_ZONE_MM` | 3.0 | 电机 |
 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | 电机 |
-| `MOTOR_RETURN_FREQ_HZ` | 5000 | 电机 |
 | `SCAN_PLATFORM_X_MM` | 100.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MM` | 100.0 | 扫描 |
 | `SCAN_PLATFORM_Z_MM` | 186.0 | 扫描 |
@@ -843,8 +826,7 @@ main.cpp
 ├── button.h/cpp       → config.h
 ├── stepper.h/cpp      → config.h (LEDC)
 ├── scanner.h/cpp      → config.h, stepper.h
-└── BLE.h/cpp          → BLEDevice, BLEServer, BLE2902
-    (位于 lib/BLE/)
+└── wifi_server.h/cpp  → WiFi, WiFiServer, WiFiClient
 ```
 
-编译入口：`main.cpp` → `setup()` → `loop()`。每个 `.cpp` 文件内实例化一个全局单例（`sensor`, `filter`, `display`, `noiseButton`, `motorX/Y/Z`, `scanner`），无动态内存管理（除 OLED/ADC/BLE 对象在 `begin()` 中 `new` 分配）。
+编译入口：`main.cpp` → `setup()` → `loop()`。每个 `.cpp` 文件内实例化一个全局单例（`sensor`, `filter`, `display`, `noiseButton`, `motorX/Y/Z`, `scanner`, `wifi_server`），无动态内存管理（除 OLED/ADC/WiFi 对象在 `begin()` 中 `new` 分配）。
