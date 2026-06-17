@@ -66,9 +66,15 @@ void setup()
     {
         Serial.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
         Serial0.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
-        Serial.println(F("System halted."));
-        Serial0.println(F("System halted."));
-        while (1) { delay(500); }
+        Serial.println(F("Retrying every 30s..."));
+        Serial0.println(F("Retrying every 30s..."));
+        while (!sensor.isConnected())
+        {
+            delay(30000);
+            sensor.begin();
+        }
+        Serial.println(F("ADS1115 recovered — continuing"));
+        Serial0.println(F("ADS1115 recovered — continuing"));
     }
 
     filter.begin();
@@ -84,6 +90,9 @@ void setup()
 
     scanner.begin(&motorX, &motorY, &motorZ);
     scanner.setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    scanner.setWifiReconfigureCb([](const char* ssid, const char* pass, uint16_t port) {
+        wifiServer.reconfigure(ssid, pass, port);
+    });
 
     systemStartTime = millis();
 
@@ -116,7 +125,7 @@ void loop()
                 serialCmdBuf = "";
             }
         }
-        else
+        else if (serialCmdBuf.length() < 512)
         {
             serialCmdBuf += c;
         }
@@ -134,7 +143,7 @@ void loop()
                 serial0CmdBuf = "";
             }
         }
-        else
+        else if (serial0CmdBuf.length() < 512)
         {
             serial0CmdBuf += c;
         }

@@ -62,7 +62,7 @@ void Stepper::_ledcSetFreq(float hz)
     {
         _lastLedcSetUs = nowUs;
         _actualFreqHz = _ledcFreq(hz);
-        ledcChangeFrequency(_ledcChannel, (uint32_t)hz, MOTOR_LEDC_RESOLUTION);
+        ledcChangeFrequency(_ledcChannel, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
     }
     // 节流跳过时：_actualFreqHz 保持不变，步数追踪仍对应 LEDC 实际输出
 }

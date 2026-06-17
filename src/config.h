@@ -72,8 +72,7 @@
 #define MOTOR_LEDC_CH_Z        2
 
 // ==================== 扫描平台 ====================
-// 单程距离(mm) = 平台尺寸 × 对应 STEPS_PER_MM 步
-// X: 100 × 52.88 = 5288步 | Y: 100 × 52.88 = 5288步
+// X: 100 × 52.88 = 5288步 | Y: 100 × 501.6 = 50160步 | Z: 186 × 52.88 = 9836步
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
@@ -82,8 +81,14 @@
 
 // ==================== WiFi (STA 模式) ====================
 // ESP32 作为 STA 连入局域网路由器
+// 实际凭据放在 src/config_secrets.h（已 .gitignore，不会提交）
+// 首次使用请复制 config_secrets.h.example → config_secrets.h 并填入你的凭据
+#if __has_include("config_secrets.h")
+#include "config_secrets.h"
+#else
 #define WIFI_STA_SSID       "POWER-4060"
 #define WIFI_STA_PASSWORD   "17537723391"
+#endif
 #define WIFI_TCP_PORT       8888
 #define OUTPUT_BUFFER_SIZE  64
 

@@ -9,7 +9,6 @@
 //   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，≤1000Hz不补偿，高速自动追加步数
 
 #include "scanner.h"
-#include "wifi_server.h"
 
 Scanner::Scanner()
     : _x(nullptr)
@@ -39,6 +38,8 @@ Scanner::Scanner()
     , _outputHead(0)
     , _outputTail(0)
     , _outputCount(0)
+    , _overflowCount(0)
+    , _totalPoints(0)
     , _homeOffsetX(0)
     , _homeOffsetY(0)
     , _homeOffsetZ(0)
@@ -104,7 +105,8 @@ void Scanner::update()
 
             _targetXStep += _xDirection * _xStepSize;
 
-            if (_xDirection > 0 && _targetXStep > _totalXSteps)
+            // X 轴回零单向扫描：始终正向移动，_xDirection 恒为 1
+            if (_targetXStep > _totalXSteps)
             {
                 _phase = PHASE_STEP_Y;
                 _currentYLine++;
@@ -116,23 +118,6 @@ void Scanner::update()
                 {
                     _targetYStep += _yStepSize;
                     _y->moveTo(_targetYStep);
-                    // X单向扫描：方向保持正向，待快速返回零点
-                }
-            }
-            else if (_xDirection < 0 && _targetXStep < 0)
-            {
-                _phase = PHASE_STEP_Y;
-                _currentYLine++;
-                if (_currentYLine >= _totalYLines)
-                {
-                    _completeScan();
-                }
-                else
-                {
-                    _targetYStep += _yStepSize;
-                    _y->moveTo(_targetYStep);
-                    _xDirection = 1;
-                    _targetXStep = 0;
                 }
             }
             else
@@ -273,6 +258,11 @@ void Scanner::processCommand(const String& cmd)
     {
         _cmdWifi(cmd);
     }
+    else
+    {
+        Serial.println("ERROR: Unknown command: " + cmdType);
+        Serial0.println("ERROR: Unknown command: " + cmdType);
+    }
 }
 
 bool Scanner::isScanning() const
@@ -284,12 +274,12 @@ float Scanner::getProgress() const
 {
     if (_phase == PHASE_IDLE) return 0.0f;
     if (_phase == PHASE_COMPLETE) return 1.0f;
+    if (_totalPoints <= 0) return 0.0f;
 
-    long totalPoints = _totalYLines * ((_totalXSteps / _xStepSize) + 1);
     long completedPoints = _currentYLine * ((_totalXSteps / _xStepSize) + 1)
-                         + ((_targetXStep >= 0 ? _targetXStep : 0) / _xStepSize);
-    if (completedPoints > totalPoints) completedPoints = totalPoints;
-    return (float)completedPoints / (float)totalPoints;
+                         + (_targetXStep >= 0 ? _targetXStep : 0) / _xStepSize;
+    if (completedPoints > _totalPoints) completedPoints = _totalPoints;
+    return (float)completedPoints / (float)_totalPoints;
 }
 
 void Scanner::setPlatformSize(float x, float y, float z)
@@ -352,7 +342,17 @@ String Scanner::popOutputData()
 
 void Scanner::_pushOutput(const String& data)
 {
-    if (_outputCount >= _bufSize) return;  // 缓冲区满则丢弃
+    if (_outputCount >= _bufSize)
+    {
+        _overflowCount++;
+        return;
+    }
+    if (_overflowCount == 1)
+    {
+        // 首次溢出：即时警告（通过环形缓冲区发送，但缓冲区已满时直接写串口）
+        Serial.println("WARNING: Ring buffer overflow — data loss");
+        Serial0.println("WARNING: Ring buffer overflow — data loss");
+    }
     _outputBuffer[_outputHead] = data;
     _outputHead = (_outputHead + 1) % _bufSize;
     _outputCount++;
@@ -360,6 +360,8 @@ void Scanner::_pushOutput(const String& data)
 
 void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
 {
+    if (!_x || !_y || !_z) return;  // begin() 未调用则忽略
+
     // Parse scan range with backward compat (old "x"/"y" = end range from 0)
     float x0 = _parseFloat(cmd, "x0", 0);
     float x1 = _parseFloat(cmd, "x1", -1);
@@ -399,6 +401,7 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     }
 
     _totalYLines = (_totalYSteps / _yStepSize) + 1;
+    _totalPoints = _totalYLines * ((_totalXSteps / _xStepSize) + 1);
 
     _targetXStep = 0;
     _targetYStep = 0;
@@ -520,12 +523,13 @@ void Scanner::_cmdStop()
 
 void Scanner::_cmdConfig(const String& cmd)
 {
+    static const float MAX_PLATFORM_MM = 9999.0f;
     float px = _parseFloat(cmd, "x", -1);
     float py = _parseFloat(cmd, "y", -1);
     float pz = _parseFloat(cmd, "z", -1);
-    if (px > 0) _platformX = px;
-    if (py > 0) _platformY = py;
-    if (pz > 0) _platformZ = pz;
+    if (px > 0) _platformX = (px > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : px;
+    if (py > 0) _platformY = (py > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : py;
+    if (pz > 0) _platformZ = (pz > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : pz;
 }
 
 void Scanner::_cmdWifi(const String& cmd)
@@ -538,7 +542,13 @@ void Scanner::_cmdWifi(const String& cmd)
         Serial0.println("ERROR: WiFi SSID required");
         return;
     }
-    wifiServer.reconfigure(ssid.c_str(), pass.c_str(), WIFI_TCP_PORT);
+    if (_wifiReconfigureCb)
+        _wifiReconfigureCb(ssid.c_str(), pass.c_str(), WIFI_TCP_PORT);
+    else
+    {
+        Serial.println("ERROR: WiFi reconfigure unavailable (no callback)");
+        Serial0.println("ERROR: WiFi reconfigure unavailable (no callback)");
+    }
 }
 
 void Scanner::_emitData(long xStepsOverride)
@@ -590,6 +600,15 @@ void Scanner::_completeScan()
     _phase = PHASE_COMPLETE;
     _pointScan = false;
     _lineScanActive = false;
+
+    // 报告缓冲区溢出（如果有）
+    if (_overflowCount > 0)
+    {
+        char warn[32];
+        snprintf(warn, sizeof(warn), "SCAN,OVERFLOW=%d", _overflowCount);
+        _pushOutput(warn);
+        _overflowCount = 0;
+    }
 
     _pushOutput("SCAN,DONE");
 }

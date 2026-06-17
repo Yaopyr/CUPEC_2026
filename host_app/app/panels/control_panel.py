@@ -313,13 +313,28 @@ class ControlPanel(QWidget):
         self.command_send.emit(CommandBuilder.move(**args))
 
     def _on_start_scan(self) -> None:
+        x0 = self._scan_spins["x0"].value()
+        x1 = self._scan_spins["x1"].value()
+        y0 = self._scan_spins["y0"].value()
+        y1 = self._scan_spins["y1"].value()
+
+        # 客户端参数验证，避免发送非法命令到固件
+        errors = []
+        if x0 >= x1:
+            errors.append("X 起点必须小于终点")
+        if y0 >= y1:
+            errors.append("Y 起点必须小于终点")
+        if errors:
+            QMessageBox.warning(self, "扫描参数错误", "\n".join(errors))
+            return
+
         scan_type = "scan_point" if self._point_radio.isChecked() else "scan_line"
         cfg = ScanConfig(
             cmd=scan_type,
-            x0_mm=self._scan_spins["x0"].value(),
-            x1_mm=self._scan_spins["x1"].value(),
-            y0_mm=self._scan_spins["y0"].value(),
-            y1_mm=self._scan_spins["y1"].value(),
+            x0_mm=x0,
+            x1_mm=x1,
+            y0_mm=y0,
+            y1_mm=y1,
             z_mm=self._scan_spins["z"].value(),
             res_x_mm=self._scan_spins["resx"].value(),
             res_y_mm=self._scan_spins["resy"].value(),

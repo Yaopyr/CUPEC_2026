@@ -26,7 +26,7 @@ class WifiComm(BaseComm):
         self._host: str = ""
         self._port: int = self.DEFAULT_PORT
         self._reconnect_count: int = 0
-        self._send_lock = threading.Lock()
+        self._io_lock = threading.Lock()  # 保护 _sock 访问 + I/O，防止 TOCTOU 竞态
 
     def connect(self, **kwargs) -> None:
         host = kwargs.get("host", "")
@@ -54,14 +54,28 @@ class WifiComm(BaseComm):
         except (socket.timeout, ConnectionRefusedError, OSError) as e:
             logger.error(f"WiFi connect failed: {e}")
             self.error_occurred.emit(f"WiFi 连接失败: {e}")
+            if self._sock:
+                try:
+                    self._sock.close()
+                except Exception:
+                    pass
+                self._sock = None
             self._try_reconnect()
         except Exception as e:
             logger.error(f"WiFi unexpected error: {e}")
             self.error_occurred.emit(f"WiFi 异常: {e}")
+            if self._sock:
+                try:
+                    self._sock.close()
+                except Exception:
+                    pass
+                self._sock = None
 
     def _try_reconnect(self) -> None:
         if self._reconnect_count >= self.MAX_RECONNECT_ATTEMPTS:
-            logger.error("Max WiFi reconnect attempts reached")
+            logger.error("Max WiFi reconnect attempts reached, giving up")
+            self._running = False
+            self.error_occurred.emit("WiFi 重连失败，已达最大尝试次数")
             return
         self._reconnect_count += 1
         logger.info(f"WiFi reconnect {self._reconnect_count}/{self.MAX_RECONNECT_ATTEMPTS}")
@@ -97,12 +111,13 @@ class WifiComm(BaseComm):
         was_connected = self._connected
         self._running = False
         self._set_connected(False)
-        if self._sock:
-            try:
-                self._sock.close()
-            except Exception:
-                pass
-            self._sock = None
+        with self._io_lock:
+            if self._sock:
+                try:
+                    self._sock.close()
+                except Exception:
+                    pass
+                self._sock = None
         if was_connected:
             logger.warning("WiFi disconnected")
             self.error_occurred.emit("WiFi 连接已断开")
@@ -111,20 +126,21 @@ class WifiComm(BaseComm):
         self._running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
-        if self._sock:
-            try:
-                self._sock.close()
-            except Exception:
-                pass
-            self._sock = None
+        with self._io_lock:
+            if self._sock:
+                try:
+                    self._sock.close()
+                except Exception:
+                    pass
+                self._sock = None
         self._set_connected(False)
         logger.info("WiFi disconnected by user")
 
     def send(self, data: str) -> None:
-        if not self._sock:
-            raise CommunicationError("WiFi not connected")
         try:
-            with self._send_lock:
+            with self._io_lock:
+                if not self._sock:
+                    raise CommunicationError("WiFi not connected")
                 self._sock.sendall((data + "\n").encode("utf-8"))
             logger.debug(f"WiFi sent: {data}")
         except (OSError, ConnectionError) as e:

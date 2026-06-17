@@ -24,7 +24,7 @@ class SerialComm(BaseComm):
         self._running: bool = False
         self._port: str = ""
         self._reconnect_count: int = 0
-        self._read_lock = threading.Lock()
+        self._io_lock = threading.Lock()  # 保护 _serial 访问 + I/O，防止 TOCTOU 竞态
 
     def connect(self, **kwargs) -> None:
         port = kwargs.get("port", "")
@@ -62,7 +62,9 @@ class SerialComm(BaseComm):
 
     def _try_reconnect(self, port: str, baud: int) -> None:
         if self._reconnect_count >= self.MAX_RECONNECT_ATTEMPTS:
-            logger.error("Max reconnect attempts reached")
+            logger.error("Max reconnect attempts reached, giving up")
+            self._running = False
+            self.error_occurred.emit("串口重连失败，已达最大尝试次数")
             return
         self._reconnect_count += 1
         logger.info(f"Reconnect attempt {self._reconnect_count}/{self.MAX_RECONNECT_ATTEMPTS}")
@@ -74,7 +76,7 @@ class SerialComm(BaseComm):
         pending_lines: list[str] = []
         while self._running and self._serial and self._serial.is_open:
             try:
-                with self._read_lock:
+                with self._io_lock:
                     if self._serial.in_waiting:
                         data = self._serial.read(self._serial.in_waiting).decode(
                             "utf-8", errors="replace"
@@ -100,6 +102,8 @@ class SerialComm(BaseComm):
     def _handle_disconnect(self) -> None:
         was_connected = self._connected
         self._running = False
+        with self._io_lock:
+            self._serial = None
         self._set_connected(False)
         if was_connected:
             logger.warning("Serial disconnected")
@@ -109,20 +113,21 @@ class SerialComm(BaseComm):
         self._running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
-        if self._serial and self._serial.is_open:
-            try:
-                self._serial.close()
-            except Exception:
-                pass
-        self._serial = None
+        with self._io_lock:
+            if self._serial and self._serial.is_open:
+                try:
+                    self._serial.close()
+                except Exception:
+                    pass
+            self._serial = None
         self._set_connected(False)
         logger.info("Serial disconnected by user")
 
     def send(self, data: str) -> None:
-        if not self._serial or not self._serial.is_open:
-            raise CommunicationError("Serial not connected")
         try:
-            with self._read_lock:
+            with self._io_lock:
+                if not self._serial or not self._serial.is_open:
+                    raise CommunicationError("Serial not connected")
                 self._serial.write((data + "\n").encode("utf-8"))
                 self._serial.flush()
             logger.debug(f"Serial sent: {data}")

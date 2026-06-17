@@ -5,6 +5,7 @@ Display display;
 
 void Display::begin()
 {
+    if (_oled) return;  // 防止重复初始化泄漏内存
     _oled = new Adafruit_SSD1306(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
     // OLED使用独立I2C总线：GPIO14=SDA, GPIO13=SCL

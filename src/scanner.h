@@ -70,6 +70,7 @@ public:
     float getCurrentZ() const;
 
     void setFieldValue(float field);   // 主循环注入当前磁场值供 _emitData 使用
+    void setWifiReconfigureCb(WifiReconfigureCb cb) { _wifiReconfigureCb = cb; }
 
     // 环形输出缓冲区接口（由 main.cpp::loop() 消费）
     bool hasOutputData() const;
@@ -116,7 +117,15 @@ private:
     int _outputHead;
     int _outputTail;
     int _outputCount;
+    int _overflowCount;         // 溢出丢弃条数（_completeScan 时报告并清零）
     void _pushOutput(const String& data);
+
+    // WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
+    typedef void (*WifiReconfigureCb)(const char* ssid, const char* pass, uint16_t port);
+    WifiReconfigureCb _wifiReconfigureCb = nullptr;
+
+    // 扫描总点数缓存（_startScanCommon 预计算，getProgress 直接使用）
+    long _totalPoints;
 
     // 坐标系统
     // 软件零点由 home 命令设定。扫描时记录 _homeOffset 供 home 恢复

@@ -4,7 +4,7 @@ Sensor sensor;
 
 void Sensor::begin()
 {
-    _initialized = false;
+    if (_initialized) return;  // 防止重复初始化泄漏内存
 
     // ADS1115使用独立的I2C总线（Wire1）：GPIO9=SDA, GPIO10=SCL
     // 与OLED的I2C总线（Wire）分开，避免冲突

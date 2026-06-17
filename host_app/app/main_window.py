@@ -289,6 +289,10 @@ class MainWindow(QMainWindow):
         else:
             self._status_label.setText("未连接")
             self._status_bar.showMessage("设备已断开", 3000)
+            # 断连时若正在扫描，立即通过其他可用通道发送 stop
+            if self._data_store.is_scanning:
+                self._on_stop_scan()
+                logger.warning("Auto-stopped scan due to disconnect")
 
     def _on_comm_error(self, msg: str) -> None:
         self._status_bar.showMessage(f"错误: {msg}", 5000)

@@ -14,6 +14,9 @@ host_app/dist/
 host_app/build/
 host_app/*.spec
 
+# WiFi credentials (REQUIRED: copy config_secrets.h.example → config_secrets.h and fill in)
+src/config_secrets.h
+
 # Session artifacts
 .claude/
 *.md.tmp

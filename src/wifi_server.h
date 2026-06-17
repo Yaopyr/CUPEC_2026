@@ -15,6 +15,7 @@ public:
     String readCommand();
     bool isClientConnected();
     bool isWiFiConnected() const;
+    int getDisconnectCount() const { return _disconnectCount; }
 
 private:
     WiFiServer* _server = nullptr;
@@ -22,6 +23,7 @@ private:
     String _rxBuffer;
     bool _connected = false;
     bool _wifiOk = false;
+    int _disconnectCount = 0;  // 累计断连次数，供 scanner 查询
     unsigned long _lastAcceptAttempt = 0;
     static const unsigned long ACCEPT_INTERVAL_MS = 1000;
 

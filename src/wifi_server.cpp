@@ -7,9 +7,12 @@ void WifiServer::begin(const char* ssid, const char* password, uint16_t port)
     _connected = false;
     _wifiOk = false;
     _lastAcceptAttempt = 0;
+    _disconnectCount = 0;
 
-    delete _server;
-    _server = new WiFiServer(port);
+    if (!_server)  // 仅在首次分配，避免重复 new 泄漏 WiFIServer 堆内存
+    {
+        _server = new WiFiServer(port);
+    }
 
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid, password);
@@ -71,6 +74,7 @@ void WifiServer::_readCommands()
     {
         _client.stop();
         _connected = false;
+        _disconnectCount++;
         Serial.println("TCP client disconnected");
         Serial0.println("TCP client disconnected");
         return;
