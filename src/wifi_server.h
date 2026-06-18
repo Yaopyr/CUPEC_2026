@@ -38,6 +38,4 @@ private:
     void _readCommands();
 };
 
-extern WifiServer wifiServer;
-
 #endif

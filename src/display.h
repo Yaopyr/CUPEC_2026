@@ -9,9 +9,12 @@
 class Display
 {
 public:
+    Display() : _oled(nullptr) {}
     void begin();
-    void update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled);
-    void updateScan(float progress, float x, float y, float field);
+    void update(unsigned long runtimeSec, float b1, float b2, float b3,
+                bool filterOn, float screwMm, float rotaryDeg);
+    void updateScan(float progress, float screwMm, float rotaryDeg,
+                    float b1, float b2, float b3);
 
 private:
     Adafruit_SSD1306 *_oled;

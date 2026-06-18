@@ -1,30 +1,26 @@
-// 扫描控制器 — 三轴自动扫描平台核心
+// 扫描控制器 — 双电机螺旋扫描核心
 //
 // 职责：
-//   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi）
-//   2. 扫描状态机驱动（10 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
-//   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
+//   1. JSON 命令路由（scan / scan_home / home / move / move_to / rotate / rotate_to /
+//      stop / config / speed / wifi / filter）
+//   2. 扫描状态机驱动（5 阶段：IDLE → HOMING → SCREW_MOVING → ROTATING → COMPLETE）
+//   3. 环形输出缓冲区（解耦采集与发送，Serial + WiFi 双通道同步）
 //
-// 扫描模式：
-//   点扫描 (scan_point)：X 轴逐网格点移动，每点驻留 200ms 采集一次
-//   线扫描 (scan_line)：X 轴连续移动，基于位置追赶采样（每经过一个网格点采集一次）
-//   两种模式均采用 X 轴回零单向扫描（每行从零点正向扫描，行间快速返回零不采集）
+// 扫描模式（螺旋扫描）：
+//   丝杆前进指定步距 → 旋转电机转一圈 (360°) → 每 10° 发射一行采样数据
+//   → 丝杆再前进 → 重复至平台限位自动停止
 //
 // 状态机流程：
 //   PHASE_IDLE
-//     → PHASE_MOVE_Z  三轴同时移动到扫描原点
-//     → PHASE_LINE_X  线扫描：X 连续正向移动，追赶采样（线扫）
-//       或 PHASE_MOVE_X  点扫描：X 逐点移动（点扫）
-//     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
-//     → PHASE_STEP_Y   Y 轴前进一行
-//     → PHASE_SETTLE   等待 150ms 机械稳定
-//     → PHASE_X_RETURN X 轴快速返回零点（不采样）
-//     → PHASE_X_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
-//     → PHASE_COMPLETE 扫描完成，发送 "SCAN,DONE"，释放电机
+//     → PHASE_HOMING      双电机物理归零（丝杆移到0mm，旋转台移到最近0°）
+//     → PHASE_SCREW_MOVING 丝杆移动到下一个采样位置 → 到位后启动旋转
+//     → PHASE_ROTATING     旋转电机转360°，按采样间隔发射数据
+//     → 循环 SCREW_MOVING/ROTATING 直到完成
+//     → PHASE_COMPLETE     扫描完成，发送 "SCAN,DONE"，释放电机
 //
 // 输出缓冲：
 //   _emitData() → _pushOutput() 入队（采样线程，无阻塞）
-//   main.cpp::loop() → hasOutputData()/popOutputData() 出队 → 三通道发送
+//   main.cpp::loop() → hasOutputData()/popOutputData() 出队 → 双通道发送
 
 #ifndef SCANNER_H
 #define SCANNER_H
@@ -35,127 +31,110 @@
 // 扫描状态机阶段
 enum ScanPhase
 {
-    PHASE_IDLE,        // 空闲，等待命令
-    PHASE_MOVE_Z,      // 三轴同时移动到扫描原点 (x0, y0, z)
-    PHASE_MOVE_X,      // X 轴点动到下一个网格点（仅点扫）
-    PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
-    PHASE_STEP_Y,      // Y 轴前进一行
-    PHASE_SETTLE,           // Y 走完后等待 150ms 机械振荡衰减
-    PHASE_X_RETURN,         // X 轴快速返回零点，不采集数据
-    PHASE_X_RETURN_SETTLE,  // X 归零后等待 150ms 机械稳定再反转，避免未归零就正转
-    PHASE_LINE_X,           // X 轴连续正向移动 + 位置追赶采样（仅线扫）
-    PHASE_COMPLETE          // 扫描完成
+    PHASE_IDLE,          // 空闲，等待命令
+    PHASE_HOMING,        // 归零中：双电机动到物理零点（丝杆→0mm，旋转→最近0°）
+    PHASE_SCREW_MOVING,  // 丝杆移动中：前进到下一个采样位置
+    PHASE_ROTATING,      // 旋转采样中：旋转电机转360°，每N°发射数据
+    PHASE_COMPLETE       // 扫描完成
 };
 
 // WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
 typedef void (*WifiReconfigureCb)(const char* ssid, const char* pass, uint16_t port);
+
+// 滤波切换回调
+typedef void (*FilterToggleCb)(bool enable);
 
 class Scanner
 {
 public:
     Scanner();
 
-    void begin(Stepper* xMotor, Stepper* yMotor, Stepper* zMotor);
+    void begin(Stepper* screw, Stepper* rotary);
     void update();      // 每帧由主循环调用，驱动状态机 + 电机 step
 
     void processCommand(const String& cmd);
     bool isScanning() const;
     float getProgress() const;
 
-    // 运行时配置（可通过命令动态修改）
-    void setPlatformSize(float x, float y, float z);
-    void setResolution(float mm);
-    void setSpeed(float freqHz);
+    // 当前位置查询（mm / deg，用于 OLED 显示 + 空闲数据）
+    float getCurrentScrewMm() const;
+    float getCurrentRotaryDeg() const;
 
-    // 当前位置查询（mm，用于 OLED 显示）
-    float getCurrentX() const;
-    float getCurrentY() const;
-    float getCurrentZ() const;
+    // 主循环注入当前 3 通道磁场值供 _emitData 使用
+    void setFieldValues(float b1, float b2, float b3);
 
-    void setFieldValue(float field);   // 主循环注入当前磁场值供 _emitData 使用
     void setWifiReconfigureCb(WifiReconfigureCb cb) { _wifiReconfigureCb = cb; }
+    void setFilterToggleCb(FilterToggleCb cb) { _filterToggleCb = cb; }
 
     // 环形输出缓冲区接口（由 main.cpp::loop() 消费）
     bool hasOutputData() const;
     String popOutputData();
 
 private:
-    Stepper *_x, *_y, *_z;
+    Stepper *_screw, *_rotary;
     ScanPhase _phase;
 
-    // 平台参数
-    float _platformX, _platformY, _platformZ;
-    float _resolution;
-    float _speed;           // 扫描移动速度（Hz），同时也是返回速度
+    // 扫描参数
+    float _stepMm;             // 丝杆步距 (mm)
+    float _rotarySpeedHz;      // 旋转电机频率 (Hz)
+    float _maxTravelMm;        // 丝杆最大行程
+    float _sampleIntervalDeg;  // 采样角度间隔 (°)
 
     // 扫描步数规划
-    long _totalXSteps, _totalYSteps;   // X/Y 轴总扫描步数
-    long _xStepSize, _yStepSize;       // 网格步长（steps）
-    long _targetXStep;                 // 当前目标 X 网格位置（点扫）
-    long _targetYStep;                 // 当前 Y 行位置（用于 _emitData 同行动态 Y）
-    long _currentYLine;                // 当前行号（0 起始）
-    long _totalYLines;                 // 总行数
+    long _totalSteps;          // 总丝杆步数 (不含第0位置)
+    long _currentStep;         // 当前丝杆步进序号（-1=归零后的第0位置）
+    long _stepsPerSample;      // 旋转采样间隔（步数）
+    long _nextSampleStep;      // 下一个采样位置（旋转步数）
+    long _rotaryStartPos;      // 本轮旋转起始位置
 
-    // 扫描方向与模式标志
-    int _xDirection;         // X 移动方向：+1=正向，-1=反向
-    bool _pointScan;         // 点扫描进行中
-    bool _lineScanActive;    // 线扫描进行中
+    // 点数统计
+    long _totalPoints;         // 预计总采样点数（_cmdScan 预计算）
+    long _emittedPoints;       // 已发射点数
 
-    // 时序相关
-    unsigned long _dwellStartMs;
-    static const unsigned long DWELL_MS = 200;
-
-    unsigned long _settleStartMs;
-    static const unsigned long SETTLE_MS = 150;
-
-    long _nextLineSampleX;   // 线扫中下一个采样的网格 X 位置（步数），纯软件计数器
-
-    float _lastFieldValue;   // 主循环注入的最新磁场滤波值
+    // 磁场值缓存（主循环注入）
+    float _b1, _b2, _b3;
 
     // 环形输出缓冲区
-    // 采样时 _emitData() 推入 → 主循环 popOutputData() 取出 → 三通道发送
-    // 缓冲区满时丢弃并计数，首次溢出 + 扫描结束时告警
     static const int _bufSize = OUTPUT_BUFFER_SIZE;
     String _outputBuffer[OUTPUT_BUFFER_SIZE];
     int _outputHead;
     int _outputTail;
     int _outputCount;
-    int _overflowCount;         // 溢出丢弃条数（_completeScan 时报告并清零）
-    void _pushOutput(const String& data);
+    int _overflowCount;        // 溢出丢弃条数
 
     WifiReconfigureCb _wifiReconfigureCb = nullptr;
-
-    // 扫描总点数缓存（_startScanCommon 预计算，getProgress 直接使用）
-    long _totalPoints;
-
-    // 坐标系统
-    // 软件零点由 home 命令设定。扫描时记录 _homeOffset 供 home 恢复
-    long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
-    float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
+    FilterToggleCb _filterToggleCb = nullptr;
+    bool _homePending = false;   // 非扫描归零中，等待双电机到位后设软件零点
 
     // 命令处理
-    void _startPointScan(const String& cmd);
-    void _startLineScan(const String& cmd);
-    void _startScanCommon(const String& cmd, bool isLineScan);
+    void _cmdScan(const String& cmd, bool homeFirst);
     void _cmdHome();
     void _cmdMove(const String& cmd);
+    void _cmdMoveTo(const String& cmd);
+    void _cmdRotate(const String& cmd);
+    void _cmdRotateTo(const String& cmd);
     void _cmdStop();
     void _cmdConfig(const String& cmd);
+    void _cmdSpeed(const String& cmd);
     void _cmdWifi(const String& cmd);
+    void _cmdFilter(const String& cmd);
     void _completeScan();
 
     // 数据发射
-    // xStepsOverride >= 0：线扫使用网格对齐位置
-    // xStepsOverride < 0（默认）：点扫使用电机当前位置并对齐到 _xStepSize 网格
-    void _emitData(long xStepsOverride = -1);
+    void _emitData();
 
-    // 轻量级 JSON 解析（避免依赖完整 JSON 库）
+    // 环形缓冲
+    void _pushOutput(const String& data);
+
+    // 轻量级 JSON 解析
     static float _parseFloat(const String& json, const char* key, float defVal);
     static String _parseStr(const String& json, const char* key);
 
     // 坐标转换
-    static long _mmToSteps(float mm, float spm);
-    static float _stepsToMm(long steps, float spm);
+    long _mmToSteps(float mm) const;
+    float _stepsToMm(long steps) const;
+    long _degToSteps(float deg) const;
+    float _stepsToDeg(long steps) const;
 };
 
 #endif

@@ -24,6 +24,7 @@
 
 // ==================== 按钮 ====================
 #define BTN_NOISE_TOGGLE  GPIO_NUM_4
+#define BUTTON_NOISE_PIN  GPIO_NUM_4
 
 // ==================== 采样与滤波 ====================
 #define FILTER_WINDOW_SIZE      8
@@ -36,48 +37,41 @@
 
 // ==================== 步进电机引脚 ====================
 // EN=HIGH使能, LOW休眠; STEP上升沿触发; DIR=HIGH正转
-// X轴
-#define MOTOR_X_STEP  GPIO_NUM_11
-#define MOTOR_X_DIR   GPIO_NUM_12
-#define MOTOR_X_EN    GPIO_NUM_8
-// Y轴
-#define MOTOR_Y_STEP  GPIO_NUM_16
-#define MOTOR_Y_DIR   GPIO_NUM_17
-#define MOTOR_Y_EN    GPIO_NUM_15
-// Z轴
-#define MOTOR_Z_EN    GPIO_NUM_18
-#define MOTOR_Z_STEP  GPIO_NUM_21
-#define MOTOR_Z_DIR   GPIO_NUM_38
+// 丝杆电机 (D36A CH1)
+#define MOTOR_SCREW_EN    GPIO_NUM_8
+#define MOTOR_SCREW_STEP  GPIO_NUM_11
+#define MOTOR_SCREW_DIR   GPIO_NUM_12
+// 旋转电机 (D36A CH2)
+#define MOTOR_ROTARY_EN   GPIO_NUM_15
+#define MOTOR_ROTARY_STEP GPIO_NUM_16
+#define MOTOR_ROTARY_DIR  GPIO_NUM_17
 
 // ==================== 步进电机参数 ====================
-// STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// X/Z 经500Hz实测校准: 50mm命令→49.8mm实际, 52.67×50/49.8≈52.88步/mm
-#define MOTOR_STEPS_PER_MM_X   52.88f
-#define MOTOR_STEPS_PER_MM_Y   501.6f
-#define MOTOR_STEPS_PER_MM_Z   52.88f
-#define MOTOR_DEFAULT_FREQ_HZ  1000
-#define MOTOR_MIN_FREQ_HZ      10
-#define MOTOR_MAX_FREQ_HZ      20000
-#define MOTOR_ACCEL_START_HZ   200
-#define MOTOR_ACCEL_RAMP_MS    600   // 加速斜坡(ms)，高速下需足够长避免丢步
+// 丝杆: STEPS_PER_MM = (200步/圈 × 4细分) ÷ 导程(mm)
+// 经500Hz实测校准: 50mm命令→49.8mm实际, 52.67×50/49.8≈52.88步/mm
+#define MOTOR_STEPS_PER_MM      52.88f
+#define MOTOR_STEPS_PER_REV     800     // 旋转电机每圈步数 = 200步/圈 × 4细分
+#define MOTOR_STEPS_PER_DEGREE  2.222f  // 每度步数 = 800 ÷ 360
+#define MOTOR_DEFAULT_FREQ_HZ   1000
+#define MOTOR_MIN_FREQ_HZ       10
+#define MOTOR_MAX_FREQ_HZ       20000
+#define MOTOR_ACCEL_START_HZ    200
+#define MOTOR_ACCEL_RAMP_MS     600    // 加速斜坡(ms)，高速下需足够长避免丢步
 #define MOTOR_DIR_SWITCH_DELAY_US  2000
 
 // ==================== LEDC PWM ====================
 // 8-bit分辨率 = 80MHz ÷ 256级 = 312.5kHz基础频率
-// 对比14-bit分辨率(4882.8Hz基础频率)，8-bit分辨率频率步进更细（312.5kHz基础 vs 4882.8Hz基础）
 #define MOTOR_LEDC_RESOLUTION  8
 #define MOTOR_LEDC_DUTY_50     (1 << (MOTOR_LEDC_RESOLUTION - 1))
-#define MOTOR_LEDC_CH_X        0
-#define MOTOR_LEDC_CH_Y        1
-#define MOTOR_LEDC_CH_Z        2
+#define MOTOR_LEDC_CH_SCREW    0
+#define MOTOR_LEDC_CH_ROTARY   1
 
 // ==================== 扫描平台 ====================
-// X: 100 × 52.88 = 5288步 | Y: 100 × 501.6 = 50160步 | Z: 186 × 52.88 = 9836步
-#define SCAN_PLATFORM_X_MM     100.0f
-#define SCAN_PLATFORM_Y_MM     100.0f
-#define SCAN_PLATFORM_Z_MM     186.0f
-#define SCAN_DEFAULT_RESOLUTION_MM 1.0f
-#define SCAN_MAX_RESOLUTION_MM     10.0f
+// 螺旋扫描：丝杆最大行程 180mm，默认步距 10mm，旋转采样间隔 10°
+#define SCAN_PLATFORM_MAX_MM      180.0f
+#define SCAN_DEFAULT_STEP_MM      10.0f
+#define SCAN_DEFAULT_ROTARY_HZ    400.0f
+#define SCAN_SAMPLE_INTERVAL_DEG  10.0f
 
 // ==================== WiFi (STA 模式) ====================
 // ESP32 作为 STA 连入局域网路由器
@@ -85,14 +79,18 @@
 // 首次使用请复制 config_secrets.h.example → config_secrets.h 并填入你的凭据
 #if __has_include("config_secrets.h")
 #include "config_secrets.h"
-#else
-#define WIFI_STA_SSID       "POWER-4060"
-#define WIFI_STA_PASSWORD   "17537723391"
+#endif
+#ifndef WIFI_FALLBACK_SSID
+#define WIFI_FALLBACK_SSID      ""
+#endif
+#ifndef WIFI_FALLBACK_PASSWORD
+#define WIFI_FALLBACK_PASSWORD  ""
 #endif
 #define WIFI_TCP_PORT       8888
 #define OUTPUT_BUFFER_SIZE  64
 
 // ==================== 系统定时 ====================
+#define SERIAL_BAUDRATE          115200
 #define DISPLAY_REFRESH_MS       200
 #define DATA_SEND_INTERVAL_MS    100
 

@@ -1,210 +1,188 @@
-// CUPEC 2026 — 高精度磁场测量系统主程序
-//
-// 单线程协作式调度器（无 RTOS），loop() 以 ~10kHz 帧率轮询所有子系统：
-//   按钮 → 串口/WiFi 命令 → 传感器采样(10ms) → 电机更新(每帧) → 扫描数据出队 → 显示(200ms)
-//
-// 扫描期间 vs 非扫描期间有不同的控制路径：
-//   扫描：scanner.update() 驱动状态机 + 电机，主循环仅消费输出缓冲并刷新显示
-//   非扫描：主循环驱动电机更新 + 传感器采样 + 数据发送
-//
-// 输出通道：USB CDC (Serial) + UART0 COM口 (Serial0, GPIO43/44) + WiFi TCP
-// 扫描数据通过环形缓冲区（64条）解耦采样与发送
-
 #include <Arduino.h>
 #include "config.h"
+#include "stepper.h"
 #include "sensor.h"
 #include "filter.h"
 #include "display.h"
 #include "button.h"
-#include "stepper.h"
 #include "scanner.h"
 #include "wifi_server.h"
 
-static Stepper motorX(MOTOR_X_EN, MOTOR_X_STEP, MOTOR_X_DIR, MOTOR_LEDC_CH_X);
-static Stepper motorY(MOTOR_Y_EN, MOTOR_Y_STEP, MOTOR_Y_DIR, MOTOR_LEDC_CH_Y);
-static Stepper motorZ(MOTOR_Z_EN, MOTOR_Z_STEP, MOTOR_Z_DIR, MOTOR_LEDC_CH_Z);
+// ── 硬件 ──
+static Stepper motorScrew(MOTOR_SCREW_EN, MOTOR_SCREW_STEP,
+                          MOTOR_SCREW_DIR, MOTOR_LEDC_CH_SCREW);
+static Stepper motorRotary(MOTOR_ROTARY_EN, MOTOR_ROTARY_STEP,
+                           MOTOR_ROTARY_DIR, MOTOR_LEDC_CH_ROTARY);
+
+// ── 3 通道滤波 ──
+static Filter filter1, filter2, filter3;
+static bool noiseEnabled = true;
+static Button noiseButton(BUTTON_NOISE_PIN);
+
+// ── WiFi / Scanner ──
+static WifiServer wifiServer;
 static Scanner scanner;
 
-static bool           noiseEnabled = true;
-static float          currentField = 0.0f;
-static unsigned long  systemStartTime = 0;
-static unsigned long  lastSampleTime = 0;
-static unsigned long  lastDisplayTime = 0;
-static unsigned long  lastTransmitTime = 0;
-static String         serialCmdBuf;
-static String         serial0CmdBuf;
-
-static void transmitData(float fieldValue, bool filterStatus, unsigned long runtime)
+// 滤波切换回调
+static void onFilterToggle(bool enable)
 {
-    char dataStr[64];
-    snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d T=%lus",
-             fieldValue, filterStatus ? 1 : 0, runtime);
-    Serial.println(dataStr);
-    Serial0.println(dataStr);
-    wifiServer.send(dataStr);
-}
-
-static void processIncomingCommand(const String& cmd)
-{
-    if (cmd.length() > 0)
-        scanner.processCommand(cmd);
+    noiseEnabled = enable;
+    filter1.setEnabled(enable);
+    filter2.setEnabled(enable);
+    filter3.setEnabled(enable);
 }
 
 void setup()
 {
-    Serial.begin(115200);
-    Serial0.begin(115200, SERIAL_8N1, 44, 43);  // UART0 硬件串口 (COM口)
-    delay(500);  // USB CDC 枚举等待
+    // 1. 串口
+    Serial.begin(SERIAL_BAUDRATE);
+    delay(500);
+    Serial.println();
+    Serial.println(F("BOOT: Serial OK"));
+    Serial.println();
+    Serial.println(F("=== CUPEC 2026 3-Channel TMR Scanner ==="));
 
-    // 先初始化 OLED 显示启动画面；WiFi 连接可能耗时 10+ 秒
-    display.begin();
+    // 2. 电机
+    Serial.print(F("BOOT: Init motors...\n  "));
+    motorScrew.begin();
+    motorRotary.begin();
+    Serial.println(F("motors OK"));
 
-    wifiServer.begin(WIFI_STA_SSID, WIFI_STA_PASSWORD, WIFI_TCP_PORT);
-
+    // 3. 传感器
+    Serial.print(F("BOOT: Init components...\n  sensor..."));
     sensor.begin();
-    if (!sensor.isConnected())
-    {
-        Serial.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
-        Serial0.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
-        Serial.println(F("Retrying every 30s..."));
-        Serial0.println(F("Retrying every 30s..."));
-        while (!sensor.isConnected())
-        {
-            delay(30000);
-            sensor.begin();
-        }
-        Serial.println(F("ADS1115 recovered — continuing"));
-        Serial0.println(F("ADS1115 recovered — continuing"));
-    }
+    Serial.println(sensor.isConnected() ? F("OK") : F("FAIL"));
 
-    filter.begin();
-    filter.setEnabled(true);
-    noiseEnabled = true;
+    // 4. 显示
+    Serial.print(F("  display..."));
+    display.begin();
+    Serial.println(F("OK"));
 
+    // 5. 滤波
+    filter1.begin();
+    filter2.begin();
+    filter3.begin();
+
+    // 6. 按键
     noiseButton.begin();
 
-    motorX.begin();
-    motorY.begin();
-    motorY.invertDirection(true);
-    motorZ.begin();
+    // 7. 扫描器
+    scanner.begin(&motorScrew, &motorRotary);
+    scanner.setFilterToggleCb(onFilterToggle);
 
-    scanner.begin(&motorX, &motorY, &motorZ);
-    scanner.setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    // 8. WiFi (凭据非空才启动)
     scanner.setWifiReconfigureCb([](const char* ssid, const char* pass, uint16_t port) {
         wifiServer.reconfigure(ssid, pass, port);
     });
+    if (strlen(WIFI_FALLBACK_SSID) > 0)
+    {
+        Serial.print(F("BOOT: Init WiFi...\n  "));
+        wifiServer.begin(WIFI_FALLBACK_SSID, WIFI_FALLBACK_PASSWORD,
+                         WIFI_TCP_PORT);
+    }
 
-    systemStartTime = millis();
-
-    Serial.println(F("CUPEC 2026 TMR Magnetometer Ready"));
-    Serial0.println(F("CUPEC 2026 TMR Magnetometer Ready"));
-    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
-    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
+    Serial.println(F("System ready."));
 }
 
 void loop()
 {
-    wifiServer.update();
-
-    noiseButton.update();
-    if (noiseButton.consumeToggle())
-    {
-        noiseEnabled = !noiseEnabled;
-        filter.setEnabled(noiseEnabled);
-    }
-
-    // 串口命令 (USB CDC)
-    while (Serial.available() > 0)
-    {
-        char c = Serial.read();
-        if (c == '\n' || c == '\r')
-        {
-            if (serialCmdBuf.length() > 0)
-            {
-                processIncomingCommand(serialCmdBuf);
-                serialCmdBuf = "";
-            }
-        }
-        else if (serialCmdBuf.length() < 512)
-        {
-            serialCmdBuf += c;
-        }
-    }
-
-    // 串口命令 (UART0 COM口)
-    while (Serial0.available() > 0)
-    {
-        char c = Serial0.read();
-        if (c == '\n' || c == '\r')
-        {
-            if (serial0CmdBuf.length() > 0)
-            {
-                processIncomingCommand(serial0CmdBuf);
-                serial0CmdBuf = "";
-            }
-        }
-        else if (serial0CmdBuf.length() < 512)
-        {
-            serial0CmdBuf += c;
-        }
-    }
-
-    // WiFi 命令
-    String wifiCmd = wifiServer.readCommand();
-    processIncomingCommand(wifiCmd);
-
-    // 传感器采集
+    static unsigned long lastSampleMs = 0;
     unsigned long now = millis();
-    if (now - lastSampleTime >= FILTER_SAMPLE_INTERVAL_MS)
+    static unsigned long startMs = now;
+
+    motorScrew.update();
+    motorRotary.update();
+
+    // ── 传感器采样 ──
+    if (now - lastSampleMs >= FILTER_SAMPLE_INTERVAL_MS)
     {
-        lastSampleTime = now;
-        currentField = filter.update(sensor.readMagneticField());
+        lastSampleMs = now;
+
+        float raw[3];
+        sensor.readAllFields(raw);
+
+        float b1 = filter1.update(raw[0]);
+        float b2 = filter2.update(raw[1]);
+        float b3 = filter3.update(raw[2]);
+
+        scanner.setFieldValues(b1, b2, b3);
     }
 
-    // 电机更新
-    motorX.update();
-    motorY.update();
-    motorZ.update();
+    // ── 扫描器更新 ──
+    scanner.update();
 
-    // 扫描数据发送（环形缓冲区 → Serial + Serial0 + WiFi）
-    while (scanner.hasOutputData())
-    {
-        String data = scanner.popOutputData();
-        Serial.println(data);
-        Serial0.println(data);
-        wifiServer.send(data.c_str());
-    }
+    unsigned long runtimeSec = (now - startMs) / 1000;
+    float screwMm = scanner.getCurrentScrewMm();
+    float rotaryDeg = scanner.getCurrentRotaryDeg();
 
-    // 扫描模式
+    // ── 显示更新 ──
     if (scanner.isScanning())
     {
-        scanner.setFieldValue(currentField);
-        scanner.update();
-
-        if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
-        {
-            lastDisplayTime = now;
-            display.updateScan(scanner.getProgress(),
-                             scanner.getCurrentX(),
-                             scanner.getCurrentY(),
-                             currentField);
-        }
+        display.updateScan(scanner.getProgress(), screwMm, rotaryDeg,
+                           filter1.getFilteredValue(),
+                           filter2.getFilteredValue(),
+                           filter3.getFilteredValue());
     }
     else
     {
-        // 普通模式
-        unsigned long runtimeSec = (now - systemStartTime) / 1000;
+        display.update(runtimeSec,
+                       filter1.getFilteredValue(),
+                       filter2.getFilteredValue(),
+                       filter3.getFilteredValue(),
+                       noiseEnabled, screwMm, rotaryDeg);
+    }
 
-        if (now - lastTransmitTime >= DATA_SEND_INTERVAL_MS)
-        {
-            lastTransmitTime = now;
-            transmitData(currentField, noiseEnabled, runtimeSec);
-        }
+    // ── 扫描数据输出（由 scanner 缓冲区产出） ──
+    while (scanner.hasOutputData())
+    {
+        String line = scanner.popOutputData();
+        Serial.println(line);
+        wifiServer.send(line.c_str());
+    }
 
-        if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
+    // ── 空闲数据输出 ──
+    if (!scanner.isScanning())
+    {
+        static unsigned long lastIdleMs = 0;
+        if (now - lastIdleMs >= 100)
         {
-            lastDisplayTime = now;
-            display.update(runtimeSec, currentField, noiseEnabled);
+            lastIdleMs = now;
+            char buf[128];
+            snprintf(buf, sizeof(buf),
+                     "B1=%.3f B2=%.3f B3=%.3f F=%d T=%lus L=%.1fmm R=%.1fdeg",
+                     filter1.getFilteredValue(),
+                     filter2.getFilteredValue(),
+                     filter3.getFilteredValue(),
+                     noiseEnabled ? 1 : 0,
+                     runtimeSec, screwMm, rotaryDeg);
+            Serial.println(buf);
+            wifiServer.send(buf);
         }
+    }
+
+    // ── 按键 ──
+    noiseButton.update();
+    if (noiseButton.wasPressed())
+    {
+        noiseEnabled = !noiseEnabled;
+        filter1.setEnabled(noiseEnabled);
+        filter2.setEnabled(noiseEnabled);
+        filter3.setEnabled(noiseEnabled);
+    }
+
+    // ── TCP 命令 ──
+    String cmd = wifiServer.readCommand();
+    if (cmd.length() > 0)
+    {
+        scanner.processCommand(cmd);
+    }
+
+    // ── 串口命令 ──
+    while (Serial.available())
+    {
+        String line = Serial.readStringUntil('\n');
+        line.trim();
+        if (line.length() > 0)
+            scanner.processCommand(line);
     }
 }

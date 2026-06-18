@@ -1,330 +1,445 @@
-// 扫描控制器实现
-// 核心状态机驱动三轴自动扫描平台，支持点扫描和线扫描两种模式
-//
-// 关键设计：
-//   1. X 轴回零单向扫描 — 每行从零点正向扫描，行间快速返回不采样，消除蛇形锯齿
-//   2. 线扫描位置追赶采样 — 用纯软件计数器 _nextLineSampleX 决定采样时机，
-//      不依赖电机位置反馈或定时器，确保每个网格点都有数据且坐标精确
-//   3. 环形输出缓冲 — 解耦采样线程和发送线程，避免串口阻塞导致丢步
-//   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，≤1000Hz不补偿，高速自动追加步数
-
 #include "scanner.h"
 
 Scanner::Scanner()
-    : _x(nullptr)
-    , _y(nullptr)
-    , _z(nullptr)
+    : _screw(nullptr)
+    , _rotary(nullptr)
     , _phase(PHASE_IDLE)
-    , _platformX(SCAN_PLATFORM_X_MM)
-    , _platformY(SCAN_PLATFORM_Y_MM)
-    , _platformZ(SCAN_PLATFORM_Z_MM)
-    , _resolution(SCAN_DEFAULT_RESOLUTION_MM)
-    , _speed(MOTOR_DEFAULT_FREQ_HZ)
-    , _totalXSteps(0)
-    , _totalYSteps(0)
-    , _xStepSize(1)
-    , _yStepSize(1)
-    , _targetXStep(0)
-    , _targetYStep(0)
-    , _currentYLine(0)
-    , _totalYLines(0)
-    , _xDirection(1)
-    , _pointScan(false)
-    , _lineScanActive(false)
-    , _dwellStartMs(0)
-    , _settleStartMs(0)
-    , _lastFieldValue(0)
-    , _nextLineSampleX(0)
-    , _outputHead(0)
-    , _outputTail(0)
-    , _outputCount(0)
-    , _overflowCount(0)
+    , _stepMm(SCAN_DEFAULT_STEP_MM)
+    , _rotarySpeedHz(SCAN_DEFAULT_ROTARY_HZ)
+    , _maxTravelMm(SCAN_PLATFORM_MAX_MM)
+    , _sampleIntervalDeg(SCAN_SAMPLE_INTERVAL_DEG)
+    , _totalSteps(0)
+    , _currentStep(0)
+    , _stepsPerSample(0)
+    , _nextSampleStep(0)
+    , _rotaryStartPos(0)
     , _totalPoints(0)
-    , _homeOffsetX(0)
-    , _homeOffsetY(0)
-    , _homeOffsetZ(0)
-    , _stepsPerMmX(MOTOR_STEPS_PER_MM_X)
-    , _stepsPerMmY(MOTOR_STEPS_PER_MM_Y)
-    , _stepsPerMmZ(MOTOR_STEPS_PER_MM_Z)
+    , _emittedPoints(0)
+    , _b1(0), _b2(0), _b3(0)
+    , _outputHead(0), _outputTail(0), _outputCount(0)
+    , _overflowCount(0)
 {
 }
 
-void Scanner::begin(Stepper* xMotor, Stepper* yMotor, Stepper* zMotor)
+void Scanner::begin(Stepper* screw, Stepper* rotary)
 {
-    _x = xMotor;
-    _y = yMotor;
-    _z = zMotor;
+    _screw = screw;
+    _rotary = rotary;
 }
+
+// ==================== 主状态机 ====================
 
 void Scanner::update()
 {
+    // 非扫描归零（home 命令）：等待双电机到位后设软件零点
+    if (_homePending && _phase == PHASE_IDLE)
+    {
+        if (!_screw->isMoving() && !_rotary->isMoving())
+        {
+            _screw->setPosition(0);
+            _rotary->setPosition(0);
+            _homePending = false;
+        }
+        return;
+    }
+
     if (_phase == PHASE_IDLE || _phase == PHASE_COMPLETE) return;
 
-    _x->update();
-    _y->update();
-    _z->update();
-
-    switch (_phase)
+    // 归零中：等待双电机到达物理零点
+    if (_phase == PHASE_HOMING)
     {
-    // PHASE_MOVE_Z: 三轴并行移动到扫描原点 (x0,y0,z)
-    // 到位后 setPosition(0) 归零软件坐标，然后分发到线扫/点扫入口
-    case PHASE_MOVE_Z:
-        if (!_z->isMoving() && !_x->isMoving() && !_y->isMoving())
+        if (!_screw->isMoving() && !_rotary->isMoving())
         {
-            _x->setPosition(0);
-            _y->setPosition(0);
-            _z->setPosition(0);
-            _x->setSpeed(_speed);
-            _y->setSpeed(_speed);
-            if (_lineScanActive)
-            {
-                _phase = PHASE_LINE_X;
-                _x->moveTo(_totalXSteps);
-                _nextLineSampleX = 0;  // 从原点开始采样
-            }
-            else
-            {
-                _phase = PHASE_MOVE_X;
-                _x->moveTo(0);
-            }
+            // 双电机均到位，设定软件零点，开始扫描
+            _screw->setPosition(0);
+            _rotary->setPosition(0);
+            _currentStep = -1;
+            _phase = PHASE_SCREW_MOVING;
         }
-        break;
+        return;
+    }
 
-    case PHASE_MOVE_X:
-        if (!_x->isMoving())
+    // 丝杆移动中 → 等待到位
+    if (_phase == PHASE_SCREW_MOVING)
+    {
+        if (!_screw->isMoving())
         {
-            _dwellStartMs = millis();
-            _phase = PHASE_DWELL;
+            // 丝杆到位，启动旋转360°
+            _rotary->enable();
+            _rotary->setSpeed(_rotarySpeedHz);
+            _rotaryStartPos = _rotary->getPosition();
+            _rotary->moveTo(_rotaryStartPos + MOTOR_STEPS_PER_REV);
+            _nextSampleStep = _rotaryStartPos + _stepsPerSample;
+            _phase = PHASE_ROTATING;
         }
-        break;
+        return;
+    }
 
-    case PHASE_DWELL:
-        if (millis() - _dwellStartMs >= DWELL_MS)
+    // 旋转采样中
+    if (_phase == PHASE_ROTATING)
+    {
+        long rpos = _rotary->getPosition();
+
+        // 追赶采样：每经过一个采样间隔发射一次
+        while (rpos >= _nextSampleStep)
         {
             _emitData();
+            _nextSampleStep += _stepsPerSample;
+        }
 
-            _targetXStep += _xDirection * _xStepSize;
-
-            // X 轴回零单向扫描：始终正向移动，_xDirection 恒为 1
-            if (_targetXStep > _totalXSteps)
+        // 旋转完成 → 下一步
+        if (!_rotary->isMoving())
+        {
+            _currentStep++;
+            if (_currentStep < _totalSteps)
             {
-                _phase = PHASE_STEP_Y;
-                _currentYLine++;
-                if (_currentYLine >= _totalYLines)
-                {
-                    _completeScan();
-                }
-                else
-                {
-                    _targetYStep += _yStepSize;
-                    _y->moveTo(_targetYStep);
-                }
+                // 丝杆前进到下一个位置
+                _screw->enable();
+                _screw->setSpeed(_rotarySpeedHz);  // 丝杆用旋转速度
+                long screwTarget = _mmToSteps((_currentStep + 1) * _stepMm);
+                if (screwTarget > _mmToSteps(_maxTravelMm))
+                    screwTarget = _mmToSteps(_maxTravelMm);
+                _screw->moveTo(screwTarget);
+                _phase = PHASE_SCREW_MOVING;
             }
             else
             {
-                _phase = PHASE_MOVE_X;
-                _x->moveTo(_targetXStep);
+                _completeScan();
             }
         }
-        break;
-
-    case PHASE_STEP_Y:
-        if (!_y->isMoving())
-        {
-            _settleStartMs = millis();
-            _phase = PHASE_SETTLE;
-        }
-        break;
-
-    case PHASE_SETTLE:
-        // Y走完后等150ms让X电机机械振荡衰减再反转，避免三声连续冲击
-        if (millis() - _settleStartMs >= SETTLE_MS)
-        {
-            // 线扫描与点扫描统一：X轴快速返回零点，下一行重新正向扫描
-            // 单向扫描消除蛇形锯齿，且返回期间不采集数据
-            _phase = PHASE_X_RETURN;
-            _x->setSpeed(_speed);
-            _x->moveTo(0);
-        }
-        break;
-
-    case PHASE_X_RETURN:
-        // X轴快速返回零点，期间不采集数据
-        if (!_x->isMoving())
-        {
-            // 等待机械稳定后再反转方向，避免未完全归零就开始正转记录数据
-            _settleStartMs = millis();
-            _phase = PHASE_X_RETURN_SETTLE;
-        }
-        break;
-
-    case PHASE_X_RETURN_SETTLE:
-        // X归零后等待机械振荡衰减再正转，避免带着残余动量开始扫描
-        if (millis() - _settleStartMs >= SETTLE_MS)
-        {
-            _x->setSpeed(_speed);
-            _xDirection = 1;
-            if (_lineScanActive)
-            {
-                // 线扫描：返回零点后开始下一行正向扫描
-                _phase = PHASE_LINE_X;
-                _x->moveTo(_totalXSteps);
-                _nextLineSampleX = 0;
-            }
-            else
-            {
-                // 点扫描：返回零点后进入逐点移动
-                _targetXStep = 0;
-                _phase = PHASE_MOVE_X;
-                _x->moveTo(0);
-            }
-        }
-        break;
-
-    case PHASE_LINE_X:
-        {
-            // X轴回零单向扫描：始终正向采集，行间由 PHASE_X_RETURN 快速返回
-            // 基于位置的追赶采样：每帧 while(true) 追赶所有已被电机越过的网格位置，
-            // 确保每个 _xStepSize 网格点都有数据，不依赖定时器也不遗漏
-            long curX = _x->getPosition();
-            while (true)
-            {
-                if (curX < _nextLineSampleX) break;
-
-                _emitData(_nextLineSampleX);
-                _nextLineSampleX += _xStepSize;
-
-                if (_nextLineSampleX > _totalXSteps)
-                {
-                    _nextLineSampleX = _totalXSteps + 1;
-                    break;
-                }
-            }
-
-            if (!_x->isMoving())
-            {
-                _phase = PHASE_STEP_Y;
-                _currentYLine++;
-                if (_currentYLine >= _totalYLines)
-                {
-                    _completeScan();
-                }
-                else
-                {
-                    if (_currentYLine == _totalYLines - 1)
-                        _targetYStep = _totalYSteps;
-                    else
-                        _targetYStep += _yStepSize;
-                    _y->moveTo(_targetYStep);
-                }
-            }
-        }
-        break;
-
-    default:
-        break;
     }
 }
+
+// ==================== 命令路由 ====================
 
 void Scanner::processCommand(const String& cmd)
 {
     String cmdType = _parseStr(cmd, "cmd");
 
-    if (cmdType == "scan_point")
-    {
-        _startPointScan(cmd);
-    }
-    else if (cmdType == "scan_line")
-    {
-        _startLineScan(cmd);
-    }
+    if (cmdType == "scan")
+        _cmdScan(cmd, false);
+    else if (cmdType == "scan_home")
+        _cmdScan(cmd, true);
     else if (cmdType == "home")
-    {
         _cmdHome();
-    }
     else if (cmdType == "move")
-    {
         _cmdMove(cmd);
-    }
-    else if (cmdType == "stop")
-    {
+    else if (cmdType == "move_to")
+        _cmdMoveTo(cmd);
+    else if (cmdType == "rotate")
+        _cmdRotate(cmd);
+    else if (cmdType == "rotate_to")
+        _cmdRotateTo(cmd);
+    else if (cmdType == "stop" || cmdType == "cancel")
         _cmdStop();
-    }
     else if (cmdType == "config")
-    {
         _cmdConfig(cmd);
-    }
+    else if (cmdType == "speed")
+        _cmdSpeed(cmd);
     else if (cmdType == "wifi")
-    {
         _cmdWifi(cmd);
-    }
-    else
+    else if (cmdType == "filter")
+        _cmdFilter(cmd);
+    else if (cmdType.length() > 0)
     {
         Serial.println("ERROR: Unknown command: " + cmdType);
-        Serial0.println("ERROR: Unknown command: " + cmdType);
     }
 }
 
+// ==================== 状态查询 ====================
+
 bool Scanner::isScanning() const
 {
-    return _phase != PHASE_IDLE && _phase != PHASE_COMPLETE;
+    return _homePending || (_phase != PHASE_IDLE && _phase != PHASE_COMPLETE);
 }
 
 float Scanner::getProgress() const
 {
-    if (_phase == PHASE_IDLE) return 0.0f;
-    if (_phase == PHASE_COMPLETE) return 1.0f;
     if (_totalPoints <= 0) return 0.0f;
-
-    long completedPoints = _currentYLine * ((_totalXSteps / _xStepSize) + 1)
-                         + (_targetXStep >= 0 ? _targetXStep : 0) / _xStepSize;
-    if (completedPoints > _totalPoints) completedPoints = _totalPoints;
-    return (float)completedPoints / (float)_totalPoints;
+    if (_phase == PHASE_COMPLETE) return 1.0f;
+    return (float)_emittedPoints / (float)_totalPoints;
 }
 
-void Scanner::setPlatformSize(float x, float y, float z)
+float Scanner::getCurrentScrewMm() const
 {
-    _platformX = x;
-    _platformY = y;
-    _platformZ = z;
+    return _screw ? _stepsToMm(_screw->getPosition()) : 0.0f;
 }
 
-void Scanner::setResolution(float mm)
+float Scanner::getCurrentRotaryDeg() const
 {
-    if (mm < 0.01f) mm = 0.01f;
-    if (mm > SCAN_MAX_RESOLUTION_MM) mm = SCAN_MAX_RESOLUTION_MM;
-    _resolution = mm;
+    return _rotary ? _stepsToDeg(_rotary->getPosition()) : 0.0f;
 }
 
-void Scanner::setSpeed(float freqHz)
+void Scanner::setFieldValues(float b1, float b2, float b3)
 {
-    if (freqHz < MOTOR_MIN_FREQ_HZ) freqHz = MOTOR_MIN_FREQ_HZ;
-    if (freqHz > MOTOR_MAX_FREQ_HZ) freqHz = MOTOR_MAX_FREQ_HZ;
-    _speed = freqHz;
-    if (_x) _x->setSpeed(_speed);
-    if (_y) _y->setSpeed(_speed);
-    if (_z) _z->setSpeed(_speed);
+    _b1 = b1;
+    _b2 = b2;
+    _b3 = b3;
 }
 
-float Scanner::getCurrentX() const
+// ==================== 命令实现 ====================
+
+void Scanner::_cmdScan(const String& cmd, bool homeFirst)
 {
-    return _x ? _stepsToMm(_x->getPosition(), _stepsPerMmX) : 0;
+    if (!_screw || !_rotary) return;
+
+    float step = _parseFloat(cmd, "step", SCAN_DEFAULT_STEP_MM);
+    float speed = _parseFloat(cmd, "speed", SCAN_DEFAULT_ROTARY_HZ);
+
+    if (step < 0.1f) step = SCAN_DEFAULT_STEP_MM;
+    if (speed < MOTOR_MIN_FREQ_HZ) speed = SCAN_DEFAULT_ROTARY_HZ;
+    if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
+
+    _stepMm = step;
+    _rotarySpeedHz = speed;
+    _sampleIntervalDeg = SCAN_SAMPLE_INTERVAL_DEG;
+
+    // 计算总步数
+    long maxSteps = _mmToSteps(_maxTravelMm);
+    long stepSteps = _mmToSteps(_stepMm);
+    _totalSteps = maxSteps / stepSteps;
+    if (_totalSteps < 1) _totalSteps = 1;
+
+    // 预计采样点数
+    long samplesPerRev = (long)(360.0f / _sampleIntervalDeg);
+    _emittedPoints = 0;
+
+    _stepsPerSample = _degToSteps(_sampleIntervalDeg);
+    if (_stepsPerSample < 1) _stepsPerSample = 1;
+
+    // 清除缓冲
+    _outputHead = _outputTail = _outputCount = 0;
+    _overflowCount = 0;
+
+    if (homeFirst)
+    {
+        // 先物理归零 → 进入 PHASE_HOMING 状态等待双电机到位
+        _screw->stop(); _screw->disable();
+        _rotary->stop(); _rotary->disable();
+
+        // 丝杆：移到物理零点 0mm（当前位置→0）
+        _screw->enable();
+        _screw->setSpeed(speed);
+        _screw->moveTo(0);
+
+        // 旋转台：移到最近 0°（≤1 圈，避免多圈倒转）
+        _rotary->enable();
+        _rotary->setSpeed(speed);
+        long rotaryPos = _rotary->getPosition();
+        long stepsPastZero = rotaryPos % MOTOR_STEPS_PER_REV;
+        if (stepsPastZero < 0) stepsPastZero += MOTOR_STEPS_PER_REV;
+        _rotary->moveTo(rotaryPos - stepsPastZero);
+
+        // 归零完成后从第0位置开始扫描
+        _totalPoints = (int)((_totalSteps + 1) * samplesPerRev);
+        _phase = PHASE_HOMING;
+    }
+    else
+    {
+        // 从当前位置开始
+        _totalPoints = (int)(_totalSteps * samplesPerRev);
+        _currentStep = 0;
+        _screw->enable();
+        _screw->setSpeed(speed);
+        long screwTarget = _mmToSteps(_stepMm);  // 第一步：移动到 stepMm 位置
+        if (screwTarget > _mmToSteps(_maxTravelMm))
+            screwTarget = _mmToSteps(_maxTravelMm);
+        _screw->moveTo(screwTarget);
+        _phase = PHASE_SCREW_MOVING;
+    }
+
+    Serial.print("SCAN START: step="); Serial.print(_stepMm);
+    Serial.print("mm speed="); Serial.print(_rotarySpeedHz);
+    Serial.print("Hz total="); Serial.print(_totalSteps);
+    Serial.println(" steps");
 }
 
-float Scanner::getCurrentY() const
+void Scanner::_cmdHome()
 {
-    return _y ? _stepsToMm(_y->getPosition(), _stepsPerMmY) : 0;
+    _cmdStop();  // 先停止
+
+    // 丝杆：移到 0mm（当前位置→0）
+    _screw->enable();
+    _screw->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    _screw->moveTo(0);
+
+    // 旋转台：移到最近 0°（≤1 圈）
+    _rotary->enable();
+    _rotary->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    long rotaryPos = _rotary->getPosition();
+    long stepsPastZero = rotaryPos % MOTOR_STEPS_PER_REV;
+    if (stepsPastZero < 0) stepsPastZero += MOTOR_STEPS_PER_REV;
+    _rotary->moveTo(rotaryPos - stepsPastZero);
+
+    _homePending = true;  // 通知 update() 到位后设零点
 }
 
-float Scanner::getCurrentZ() const
+void Scanner::_cmdMove(const String& cmd)
 {
-    return _z ? _stepsToMm(_z->getPosition(), _stepsPerMmZ) : 0;
+    if (!_screw) return;
+    float dist = _parseFloat(cmd, "x", 0);
+    float speed = _parseFloat(cmd, "speed", MOTOR_DEFAULT_FREQ_HZ);
+    if (dist == 0) return;
+
+    if (speed < MOTOR_MIN_FREQ_HZ) speed = MOTOR_DEFAULT_FREQ_HZ;
+    if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
+
+    long target = _screw->getPosition() + _mmToSteps(dist);
+    long maxPos = _mmToSteps(_maxTravelMm);
+    if (target < 0) target = 0;
+    if (target > maxPos) target = maxPos;
+
+    _screw->enable();
+    _screw->setSpeed(speed);
+    _screw->moveTo(target);
 }
 
-void Scanner::setFieldValue(float field)
+void Scanner::_cmdMoveTo(const String& cmd)
 {
-    _lastFieldValue = field;
+    if (!_screw) return;
+    float pos = _parseFloat(cmd, "x", -1);
+    float speed = _parseFloat(cmd, "speed", MOTOR_DEFAULT_FREQ_HZ);
+    if (pos < 0) return;
+
+    if (speed < MOTOR_MIN_FREQ_HZ) speed = MOTOR_DEFAULT_FREQ_HZ;
+    if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
+
+    long target = _mmToSteps(pos);
+    long maxPos = _mmToSteps(_maxTravelMm);
+    if (target > maxPos) target = maxPos;
+
+    _screw->enable();
+    _screw->setSpeed(speed);
+    _screw->moveTo(target);
 }
+
+void Scanner::_cmdRotate(const String& cmd)
+{
+    if (!_rotary) return;
+    float angle = _parseFloat(cmd, "angle", 0);
+    float speed = _parseFloat(cmd, "speed", MOTOR_DEFAULT_FREQ_HZ);
+    if (angle == 0) return;
+
+    // 单次相对旋转最多 36000°（100 圈），防止异常值
+    if (angle > 36000.0f) angle = 36000.0f;
+    if (angle < -36000.0f) angle = -36000.0f;
+
+    if (speed < MOTOR_MIN_FREQ_HZ) speed = MOTOR_DEFAULT_FREQ_HZ;
+    if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
+
+    long target = _rotary->getPosition() + _degToSteps(angle);
+
+    _rotary->enable();
+    _rotary->setSpeed(speed);
+    _rotary->moveTo(target);
+}
+
+void Scanner::_cmdRotateTo(const String& cmd)
+{
+    if (!_rotary) return;
+    float angle = _parseFloat(cmd, "angle", 0);
+    float speed = _parseFloat(cmd, "speed", MOTOR_DEFAULT_FREQ_HZ);
+
+    // 绝对角度钳位到 [0°, 360°]
+    if (angle < 0.0f) angle = 0.0f;
+    if (angle > 360.0f) angle = 360.0f;
+
+    if (speed < MOTOR_MIN_FREQ_HZ) speed = MOTOR_DEFAULT_FREQ_HZ;
+    if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
+
+    long target = _degToSteps(angle);
+
+    _rotary->enable();
+    _rotary->setSpeed(speed);
+    _rotary->moveTo(target);
+}
+
+void Scanner::_cmdStop()
+{
+    _phase = PHASE_IDLE;
+    if (_screw) { _screw->stop(); _screw->disable(); }
+    if (_rotary) { _rotary->stop(); _rotary->disable(); }
+}
+
+void Scanner::_cmdConfig(const String& cmd)
+{
+    float x = _parseFloat(cmd, "x", -1);
+    if (x >= SCAN_DEFAULT_STEP_MM && x <= 9999.0f)
+        _maxTravelMm = x;
+}
+
+void Scanner::_cmdSpeed(const String& cmd)
+{
+    float linear = _parseFloat(cmd, "linear", -1);
+    float rotary = _parseFloat(cmd, "rotary", -1);
+    if (linear > 0)
+    {
+        if (linear < MOTOR_MIN_FREQ_HZ) linear = MOTOR_MIN_FREQ_HZ;
+        if (linear > MOTOR_MAX_FREQ_HZ) linear = MOTOR_MAX_FREQ_HZ;
+        if (_screw) _screw->setSpeed(linear);
+    }
+    if (rotary > 0)
+    {
+        if (rotary < MOTOR_MIN_FREQ_HZ) rotary = MOTOR_MIN_FREQ_HZ;
+        if (rotary > MOTOR_MAX_FREQ_HZ) rotary = MOTOR_MAX_FREQ_HZ;
+        _rotarySpeedHz = rotary;
+        if (_rotary && !isScanning()) _rotary->setSpeed(rotary);
+    }
+}
+
+void Scanner::_cmdWifi(const String& cmd)
+{
+    String ssid = _parseStr(cmd, "ssid");
+    String pass = _parseStr(cmd, "password");
+    if (ssid.length() == 0)
+    {
+        Serial.println("ERROR: WiFi SSID required");
+        return;
+    }
+    if (_wifiReconfigureCb)
+        _wifiReconfigureCb(ssid.c_str(), pass.c_str(), WIFI_TCP_PORT);
+}
+
+void Scanner::_cmdFilter(const String& cmd)
+{
+    String val = _parseStr(cmd, "val");
+    bool enable = (val == "1" || val.equalsIgnoreCase("true"));
+    if (_filterToggleCb) _filterToggleCb(enable);
+}
+
+// ==================== 数据发射 ====================
+
+void Scanner::_emitData()
+{
+    float angle = _stepsToDeg(_rotary->getPosition() - _rotaryStartPos);
+    if (angle > 360.0f) angle = 360.0f;
+    float screwMm = _stepsToMm(_screw->getPosition());
+
+    char buf[80];
+    snprintf(buf, sizeof(buf), "%.1f,%.3f,%.3f,%.3f,%.1f",
+             angle, _b1, _b2, _b3, screwMm);
+    _pushOutput(String(buf));
+    _emittedPoints++;
+}
+
+void Scanner::_completeScan()
+{
+    _screw->disable();
+    _rotary->disable();
+    _phase = PHASE_COMPLETE;
+
+    if (_overflowCount > 0)
+    {
+        char warn[32];
+        snprintf(warn, sizeof(warn), "SCAN,OVERFLOW=%d", _overflowCount);
+        _pushOutput(warn);
+        _overflowCount = 0;
+    }
+
+    _pushOutput("SCAN,DONE");
+}
+
+// ==================== 环形缓冲 ====================
 
 bool Scanner::hasOutputData() const
 {
@@ -347,281 +462,34 @@ void Scanner::_pushOutput(const String& data)
         _overflowCount++;
         return;
     }
-    if (_overflowCount == 1)
-    {
-        // 首次溢出：即时警告（通过环形缓冲区发送，但缓冲区已满时直接写串口）
-        Serial.println("WARNING: Ring buffer overflow — data loss");
-        Serial0.println("WARNING: Ring buffer overflow — data loss");
-    }
     _outputBuffer[_outputHead] = data;
     _outputHead = (_outputHead + 1) % _bufSize;
     _outputCount++;
 }
 
-void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
+// ==================== 坐标转换 ====================
+
+long Scanner::_mmToSteps(float mm) const
 {
-    if (!_x || !_y || !_z) return;  // begin() 未调用则忽略
-
-    // Parse scan range with backward compat (old "x"/"y" = end range from 0)
-    float x0 = _parseFloat(cmd, "x0", 0);
-    float x1 = _parseFloat(cmd, "x1", -1);
-    float y0 = _parseFloat(cmd, "y0", 0);
-    float y1 = _parseFloat(cmd, "y1", -1);
-    float pz = _parseFloat(cmd, "z", 0);
-    float resX = _parseFloat(cmd, "resx", _parseFloat(cmd, "res", _resolution));
-    float resY = _parseFloat(cmd, "resy", _parseFloat(cmd, "res", _resolution));
-    float spd = _parseFloat(cmd, "speed", _speed);
-
-    if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
-    if (y1 < 0) y1 = _parseFloat(cmd, "y", _platformY);
-
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > _platformX) x1 = _platformX;
-    if (y1 > _platformY) y1 = _platformY;
-    if (x0 > x1) x0 = x1;
-    if (y0 > y1) y0 = y1;
-    if (pz > _platformZ) pz = _platformZ;
-
-    setSpeed(spd);
-
-    _totalXSteps = _mmToSteps(x1 - x0, _stepsPerMmX);
-    _totalYSteps = _mmToSteps(y1 - y0, _stepsPerMmY);
-    _xStepSize = _mmToSteps(resX, _stepsPerMmX);
-    _yStepSize = _mmToSteps(resY, _stepsPerMmY);
-
-    if (_xStepSize < 1) _xStepSize = 1;
-    if (_yStepSize < 1) _yStepSize = 1;
-
-    // 线扫特定：X 总步数截断到步进网格，消除锯齿状错位
-    if (isLineScan)
-    {
-        _totalXSteps = (_totalXSteps / _xStepSize) * _xStepSize;
-        if (_totalXSteps == 0) _totalXSteps = _xStepSize;
-    }
-
-    _totalYLines = (_totalYSteps / _yStepSize) + 1;
-    _totalPoints = _totalYLines * ((_totalXSteps / _xStepSize) + 1);
-
-    _targetXStep = 0;
-    _targetYStep = 0;
-    _currentYLine = 0;
-    _xDirection = 1;
-    _pointScan = !isLineScan;
-    _lineScanActive = isLineScan;
-
-    long zSteps = _mmToSteps(pz, _stepsPerMmZ);
-    long xStartSteps = _mmToSteps(x0, _stepsPerMmX);
-    long yStartSteps = _mmToSteps(y0, _stepsPerMmY);
-
-    _homeOffsetX = _x->getPosition();
-    _homeOffsetY = _y->getPosition();
-    _homeOffsetZ = _z->getPosition();
-
-    // 三轴同时移动到扫描原点
-    _x->setSpeed(spd);
-    _y->setSpeed(spd);
-    _z->setSpeed(spd);
-    _x->enable();
-    _y->enable();
-    _z->enable();
-    _x->moveTo(_homeOffsetX + xStartSteps);
-    _y->moveTo(_homeOffsetY + yStartSteps);
-    _z->moveTo(_homeOffsetZ + zSteps);
-    _phase = PHASE_MOVE_Z;
+    return (long)(mm * MOTOR_STEPS_PER_MM);
 }
 
-void Scanner::_startPointScan(const String& cmd)
+float Scanner::_stepsToMm(long steps) const
 {
-    _startScanCommon(cmd, false);
+    return (float)steps / MOTOR_STEPS_PER_MM;
 }
 
-void Scanner::_startLineScan(const String& cmd)
+long Scanner::_degToSteps(float deg) const
 {
-    _startScanCommon(cmd, true);
+    return (long)(deg * MOTOR_STEPS_PER_DEGREE);
 }
 
-void Scanner::_cmdHome()
+float Scanner::_stepsToDeg(long steps) const
 {
-    _x->stop();
-    _y->stop();
-    _z->stop();
-
-    _pointScan = false;
-    _lineScanActive = false;
-    _phase = PHASE_IDLE;
-
-    _x->setPosition(_x->getPosition() + _homeOffsetX);
-    _y->setPosition(_y->getPosition() + _homeOffsetY);
-
-    _x->enable();
-    _y->enable();
-    _z->enable();
-    _x->moveTo(0);
-    _y->moveTo(0);
-    _z->moveTo(0);
-
-    _homeOffsetX = 0;
-    _homeOffsetY = 0;
-    _homeOffsetZ = 0;
+    return (float)steps / MOTOR_STEPS_PER_DEGREE;
 }
 
-void Scanner::_cmdMove(const String& cmd)
-{
-    static const float AXIS_NOT_SET = -999.0f;
-
-    _x->stop();
-    _y->stop();
-    _z->stop();
-
-    float mx = _parseFloat(cmd, "x", AXIS_NOT_SET);
-    float my = _parseFloat(cmd, "y", AXIS_NOT_SET);
-    float mz = _parseFloat(cmd, "z", AXIS_NOT_SET);
-    float spd = _parseFloat(cmd, "speed", _speed);
-
-    if (spd > 0) setSpeed(spd);
-
-    long platformStepsX = _mmToSteps(_platformX, _stepsPerMmX);
-    long platformStepsY = _mmToSteps(_platformY, _stepsPerMmY);
-    long platformStepsZ = _mmToSteps(_platformZ, _stepsPerMmZ);
-
-    if (mx > AXIS_NOT_SET)
-    {
-        long targetX = _x->getPosition() + _mmToSteps(mx, _stepsPerMmX);
-        if (targetX < 0) targetX = 0;
-        if (targetX > platformStepsX) targetX = platformStepsX;
-        _x->enable();
-        _x->moveTo(targetX);
-    }
-    if (my > AXIS_NOT_SET)
-    {
-        long targetY = _y->getPosition() + _mmToSteps(my, _stepsPerMmY);
-        if (targetY < 0) targetY = 0;
-        if (targetY > platformStepsY) targetY = platformStepsY;
-        _y->enable();
-        _y->moveTo(targetY);
-    }
-    if (mz > AXIS_NOT_SET)
-    {
-        long targetZ = _z->getPosition() + _mmToSteps(mz, _stepsPerMmZ);
-        if (targetZ < 0) targetZ = 0;
-        if (targetZ > platformStepsZ) targetZ = platformStepsZ;
-        _z->enable();
-        _z->moveTo(targetZ);
-    }
-}
-
-void Scanner::_cmdStop()
-{
-    if (_x) { _x->stop(); _x->disable(); }
-    if (_y) { _y->stop(); _y->disable(); }
-    if (_z) { _z->stop(); _z->disable(); }
-    _phase = PHASE_IDLE;
-    _pointScan = false;
-    _lineScanActive = false;
-}
-
-void Scanner::_cmdConfig(const String& cmd)
-{
-    static const float MAX_PLATFORM_MM = 9999.0f;
-    float px = _parseFloat(cmd, "x", -1);
-    float py = _parseFloat(cmd, "y", -1);
-    float pz = _parseFloat(cmd, "z", -1);
-    if (px > 0) _platformX = (px > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : px;
-    if (py > 0) _platformY = (py > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : py;
-    if (pz > 0) _platformZ = (pz > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : pz;
-}
-
-void Scanner::_cmdWifi(const String& cmd)
-{
-    String ssid = _parseStr(cmd, "ssid");
-    String pass = _parseStr(cmd, "password");
-    if (ssid.length() == 0)
-    {
-        Serial.println("ERROR: WiFi SSID required");
-        Serial0.println("ERROR: WiFi SSID required");
-        return;
-    }
-    if (_wifiReconfigureCb)
-        _wifiReconfigureCb(ssid.c_str(), pass.c_str(), WIFI_TCP_PORT);
-    else
-    {
-        Serial.println("ERROR: WiFi reconfigure unavailable (no callback)");
-        Serial0.println("ERROR: WiFi reconfigure unavailable (no callback)");
-    }
-}
-
-void Scanner::_emitData(long xStepsOverride)
-{
-    // 优先使用调用者传入的目标网格位置（PHASE_LINE_X 追赶采样），
-    // 否则读取电机当前位置并对齐到分辨率网格
-    long xSteps;
-    if (xStepsOverride >= 0)
-    {
-        xSteps = xStepsOverride;  // 已经是网格对齐的位置
-    }
-    else
-    {
-        xSteps = _x->getPosition();
-        // 将位置对齐到分辨率网格，确保采样点坐标落在预定网格上
-        if (_xStepSize > 0)
-        {
-            long half = _xStepSize / 2;
-            if (xSteps >= 0)
-                xSteps = ((xSteps + half) / _xStepSize) * _xStepSize;
-            else
-                xSteps = -(((-xSteps + half) / _xStepSize) * _xStepSize);
-        }
-    }
-
-    float x = _stepsToMm(xSteps, _stepsPerMmX);
-
-    // 线扫描时 Y 电机静止，直接用目标位置避免 getPosition() 的 ±1 步抖动
-    // 保证同行所有点 Y 坐标完全一致，热力图连续无隙
-    float y;
-    if (_lineScanActive)
-        y = _stepsToMm(_targetYStep, _stepsPerMmY);
-    else
-        y = _stepsToMm(_y->getPosition(), _stepsPerMmY);
-
-    float z = _stepsToMm(_z->getPosition(), _stepsPerMmZ);
-
-    char buf[64];
-    snprintf(buf, sizeof(buf), "SCAN,X=%.3f,Y=%.3f,Z=%.3f,B=%.3f",
-             x, y, z, _lastFieldValue);
-    _pushOutput(String(buf));
-}
-
-void Scanner::_completeScan()
-{
-    if (_x) { _x->disable(); }
-    if (_y) _y->disable();
-    if (_z) _z->disable();
-    _phase = PHASE_COMPLETE;
-    _pointScan = false;
-    _lineScanActive = false;
-
-    // 报告缓冲区溢出（如果有）
-    if (_overflowCount > 0)
-    {
-        char warn[32];
-        snprintf(warn, sizeof(warn), "SCAN,OVERFLOW=%d", _overflowCount);
-        _pushOutput(warn);
-        _overflowCount = 0;
-    }
-
-    _pushOutput("SCAN,DONE");
-}
-
-long Scanner::_mmToSteps(float mm, float spm)
-{
-    return (long)(mm * spm);
-}
-
-float Scanner::_stepsToMm(long steps, float spm)
-{
-    return (float)steps / spm;
-}
+// ==================== JSON 轻量解析 ====================
 
 float Scanner::_parseFloat(const String& json, const char* key, float defVal)
 {

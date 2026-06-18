@@ -3,24 +3,26 @@
 
 #include "config.h"
 
+// O(1) 滑动窗口均值滤波
+// 维护环形缓冲 + 累加和，每样本仅一次减法、一次加法、一次除法
 class Filter
 {
 public:
+    Filter();
+
     void begin();
-    float update(float rawValue);
+    float update(float raw);
+    float getFilteredValue() const;
     void setEnabled(bool enabled);
     bool isEnabled() const;
-    float getFilteredValue() const;
 
 private:
-    float _window[FILTER_WINDOW_SIZE];
-    uint8_t _index;
-    uint8_t _count;
+    float _buffer[FILTER_WINDOW_SIZE];
+    int _index;
+    int _count;
     float _sum;
-    float _filteredValue;
+    float _filtered;
     bool _enabled;
 };
-
-extern Filter filter;
 
 #endif

@@ -23,13 +23,13 @@ void Display::begin()
     _oled->setTextColor(SSD1306_WHITE);
     _oled->setCursor(0, 0);
     _oled->println(F("CUPEC 2026"));
-    _oled->println(F("TMR Magnetometer"));
+    _oled->println(F("3CH TMR Scanner"));
     _oled->println(F("Initializing..."));
     _oled->display();
-    // 启动画面保持显示直到 loop() 首次刷新主界面
 }
 
-void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled)
+void Display::update(unsigned long runtimeSec, float b1, float b2, float b3,
+                     bool filterOn, float screwMm, float rotaryDeg)
 {
     if (!_oled) return;
 
@@ -37,52 +37,50 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
     _oled->setTextSize(1);
     _oled->setTextColor(SSD1306_WHITE);
 
+    // Line 0: Runtime
     char timeStr[20];
     _formatRuntime(runtimeSec, timeStr, sizeof(timeStr));
     _oled->setCursor(0, 0);
-    _oled->print(F("Runtime: "));
-    _oled->println(timeStr);
+    _oled->print(F("T:"));
+    _oled->print(timeStr);
 
-    _oled->drawFastHLine(0, 10, SCREEN_WIDTH, SSD1306_WHITE);
+    // Filter status
+    _oled->setCursor(72, 0);
+    _oled->print(filterOn ? F("F:ON") : F("F:OFF"));
 
-    _oled->setTextSize(2);
-    _oled->setCursor(0, 18);
-    if (fieldValue >= 0) _oled->print(F(" "));
-    _oled->print(fieldValue, 2);
-    _oled->setTextSize(1);
-    _oled->setCursor(82, 24);
-    _oled->print(F(" Gs"));
+    // Positions
+    _oled->setCursor(0, 10);
+    _oled->print(F("L:"));
+    _oled->print(screwMm, 1);
+    _oled->print(F("mm R:"));
+    _oled->print(rotaryDeg, 1);
+    _oled->print(F("d"));
 
-    _oled->setTextSize(1);
-    _oled->setCursor(0, 42);
-    _oled->print(F("Filter: "));
-    if (noiseEnabled)
-    {
-        _oled->print(F("ON "));
-    }
-    else
-    {
-        _oled->print(F("OFF"));
-    }
+    _oled->drawFastHLine(0, 21, SCREEN_WIDTH, SSD1306_WHITE);
 
-    _oled->drawFastHLine(0, 54, SCREEN_WIDTH, SSD1306_WHITE);
+    // 3-channel field values
+    _oled->setCursor(0, 25);
+    _oled->print(F("B1:"));
+    _oled->print(b1, 2);
+
+    _oled->setCursor(0, 37);
+    _oled->print(F("B2:"));
+    _oled->print(b2, 2);
+
+    _oled->setCursor(0, 49);
+    _oled->print(F("B3:"));
+    _oled->print(b3, 2);
+
     _oled->setCursor(0, 56);
-    _oled->print(F("UART  S:"));
+    _oled->print(F("S:"));
     _oled->print(FILTER_SAMPLE_INTERVAL_MS);
     _oled->print(F("ms"));
 
     _oled->display();
 }
 
-void Display::_formatRuntime(unsigned long totalSec, char* buffer, size_t bufSize)
-{
-    unsigned long hours = totalSec / 3600;
-    unsigned long minutes = (totalSec % 3600) / 60;
-    unsigned long seconds = totalSec % 60;
-    snprintf(buffer, bufSize, "%02lu:%02lu:%02lu", hours, minutes, seconds);
-}
-
-void Display::updateScan(float progress, float x, float y, float field)
+void Display::updateScan(float progress, float screwMm, float rotaryDeg,
+                         float b1, float b2, float b3)
 {
     if (!_oled) return;
 
@@ -96,22 +94,29 @@ void Display::updateScan(float progress, float x, float y, float field)
     _oled->print(pct);
     _oled->print(F("%"));
 
-    _oled->drawFastHLine(0, 10, SCREEN_WIDTH, SSD1306_WHITE);
+    _oled->setCursor(0, 10);
+    _oled->print(F("L:"));
+    _oled->print(screwMm, 1);
+    _oled->print(F("mm R:"));
+    _oled->print(rotaryDeg, 1);
+    _oled->print(F("d"));
 
-    _oled->setCursor(0, 16);
-    _oled->print(F("X="));
-    _oled->print(x, 1);
-    _oled->print(F(" Y="));
-    _oled->print(y, 1);
+    _oled->drawFastHLine(0, 21, SCREEN_WIDTH, SSD1306_WHITE);
 
-    _oled->setTextSize(2);
-    _oled->setCursor(0, 32);
-    if (field >= 0) _oled->print(F(" "));
-    _oled->print(field, 2);
-    _oled->setTextSize(1);
-    _oled->setCursor(82, 38);
-    _oled->print(F(" Gs"));
+    // 3-channel field values (compact)
+    _oled->setCursor(0, 25);
+    _oled->print(F("B1="));
+    _oled->print(b1, 2);
 
+    _oled->setCursor(64, 25);
+    _oled->print(F("B2="));
+    _oled->print(b2, 2);
+
+    _oled->setCursor(0, 37);
+    _oled->print(F("B3="));
+    _oled->print(b3, 2);
+
+    // Progress bar at bottom
     int barWidth = (int)(progress * SCREEN_WIDTH);
     _oled->drawRect(0, 54, SCREEN_WIDTH, 10, SSD1306_WHITE);
     if (barWidth > 0)
@@ -120,4 +125,12 @@ void Display::updateScan(float progress, float x, float y, float field)
     }
 
     _oled->display();
+}
+
+void Display::_formatRuntime(unsigned long totalSec, char* buffer, size_t bufSize)
+{
+    unsigned long hours = totalSec / 3600;
+    unsigned long minutes = (totalSec % 3600) / 60;
+    unsigned long seconds = totalSec % 60;
+    snprintf(buffer, bufSize, "%02lu:%02lu:%02lu", hours, minutes, seconds);
 }

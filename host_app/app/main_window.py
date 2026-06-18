@@ -1,347 +1,356 @@
-from typing import Optional
-import csv
-from datetime import datetime
-from pathlib import Path
+"""主窗口：布局 + 数据路由"""
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QSplitter, QMessageBox,
-    QStatusBar, QLabel, QFileDialog,
+    QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
+    QTabWidget, QSplitter, QMenuBar, QMenu, QFileDialog,
+    QStatusBar, QMessageBox
 )
 from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QAction, QColor
 
+from app.panels.control_panel import ControlPanel
+from app.panels.waveform_panel import WaveformPanel
+from app.panels.heatmap_panel import HeatmapPanel
+from app.panels.polar_panel import PolarPanel
+from app.panels.analysis_panel import AnalysisPanel
 from app.communication.serial_comm import SerialComm
 from app.communication.wifi_comm import WifiComm
 from app.communication.base import BaseComm, CommunicationError
 from app.models.data_store import DataStore
-from app.panels.control_panel import ControlPanel
-from app.panels.heatmap_panel import HeatmapPanel
-from app.panels.analysis_panel import AnalysisPanel
-from app.utils.protocol import DataParser, CommandBuilder, ScanConfig, PlatformConfig, IdleData
-from app.utils.logger import logger
+from app.utils.protocol import DataParser
 
 
 class MainWindow(QMainWindow):
-    TITLE = "CUPEC 2026 — 磁场测量控制台"
 
-    def __init__(self) -> None:
+    WINDOW_TITLE = "CUPEC 2026 - 3通道 TMR 磁场扫描上位机"
+
+    # 深色 QSS
+    QSS_DARK = """
+    QMainWindow, QWidget { background-color: #1a1a2e; color: #e0e0e0; }
+    QGroupBox { border: 1px solid #3a3a5c; border-radius: 4px; margin-top: 8px; padding-top: 12px; font-weight: bold; }
+    QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #a0a0c0; }
+    QPushButton { background-color: #2a2a4a; border: 1px solid #4a4a6a; border-radius: 3px; padding: 4px 12px; min-height: 22px; }
+    QPushButton:hover { background-color: #3a3a5a; }
+    QPushButton:pressed { background-color: #1a1a3a; }
+    QComboBox, QSpinBox, QDoubleSpinBox { background-color: #2a2a4a; border: 1px solid #4a4a6a; border-radius: 3px; padding: 2px 6px; min-height: 20px; }
+    QComboBox::drop-down { border: none; }
+    QComboBox QAbstractItemView { background-color: #2a2a4a; selection-background-color: #4a4a7a; }
+    QCheckBox { spacing: 4px; }
+    QTabWidget::pane { border: 1px solid #3a3a5c; background-color: #1a1a2e; }
+    QTabBar::tab { background-color: #2a2a4a; border: 1px solid #3a3a5c; padding: 4px 12px; margin-right: 2px; border-top-left-radius: 3px; border-top-right-radius: 3px; }
+    QTabBar::tab:selected { background-color: #1a1a2e; border-bottom-color: #1a1a2e; }
+    QStatusBar { background-color: #2a2a4a; color: #a0a0c0; }
+    QMenuBar { background-color: #2a2a4a; color: #e0e0e0; }
+    QMenuBar::item:selected { background-color: #4a4a7a; }
+    QMenu { background-color: #2a2a4a; color: #e0e0e0; border: 1px solid #4a4a6a; }
+    QMenu::item:selected { background-color: #4a4a7a; }
+    QScrollBar:vertical { background: #2a2a4a; width: 10px; }
+    QScrollBar::handle:vertical { background: #4a4a6a; border-radius: 4px; min-height: 20px; }
+    QLabel { color: #e0e0e0; }
+    """
+
+    # 浅色 QSS
+    QSS_LIGHT = """
+    QMainWindow, QWidget { background-color: #f5f5f5; color: #2a2a2a; }
+    QGroupBox { border: 1px solid #c0c0c0; border-radius: 4px; margin-top: 8px; padding-top: 12px; font-weight: bold; }
+    QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #505050; }
+    QPushButton { background-color: #e0e0e0; border: 1px solid #b0b0b0; border-radius: 3px; padding: 4px 12px; min-height: 22px; }
+    QPushButton:hover { background-color: #d0d0d0; }
+    QPushButton:pressed { background-color: #c0c0c0; }
+    QComboBox, QSpinBox, QDoubleSpinBox { background-color: #ffffff; border: 1px solid #b0b0b0; border-radius: 3px; padding: 2px 6px; min-height: 20px; }
+    QComboBox::drop-down { border: none; }
+    QComboBox QAbstractItemView { background-color: #ffffff; selection-background-color: #c0d0ff; }
+    QCheckBox { spacing: 4px; }
+    QTabWidget::pane { border: 1px solid #c0c0c0; background-color: #f5f5f5; }
+    QTabBar::tab { background-color: #e0e0e0; border: 1px solid #c0c0c0; padding: 4px 12px; margin-right: 2px; border-top-left-radius: 3px; border-top-right-radius: 3px; }
+    QTabBar::tab:selected { background-color: #f5f5f5; border-bottom-color: #f5f5f5; }
+    QStatusBar { background-color: #e0e0e0; color: #505050; }
+    QMenuBar { background-color: #e0e0e0; color: #2a2a2a; }
+    QMenuBar::item:selected { background-color: #c0d0ff; }
+    QMenu { background-color: #ffffff; color: #2a2a2a; border: 1px solid #c0c0c0; }
+    QMenu::item:selected { background-color: #c0d0ff; }
+    QScrollBar:vertical { background: #e0e0e0; width: 10px; }
+    QScrollBar::handle:vertical { background: #b0b0b0; border-radius: 4px; min-height: 20px; }
+    QLabel { color: #2a2a2a; }
+    """
+
+    def __init__(self):
         super().__init__()
-        self._comm: Optional[BaseComm] = None
-        self._data_store = DataStore(self)
-        self._setup_ui()
-        self._connect_signals()
-        self._init_comm()
+        self.setWindowTitle(self.WINDOW_TITLE)
+        self.resize(1600, 900)
+        self._theme_dark = True  # 默认深色
 
-        self._last_idle_values: list[float] = []
-        self._max_trend_points = 200
+        # 核心组件
+        self._store = DataStore()
+        self._parser = DataParser()
 
-        logger.info("Application started")
-        self._status_bar.showMessage("就绪 — 请选择连接方式并连接设备", 5000)
+        # 通信模块
+        self._serial = SerialComm(self)
+        self._wifi = WifiComm(self)
+        self._active_comm: BaseComm | None = None
 
-    def _setup_ui(self) -> None:
-        self.setWindowTitle(self.TITLE)
-        self.setMinimumSize(1200, 750)
-        self.resize(1400, 850)
+        # 扫描状态
+        self._scanning = False
 
-        self.setStyleSheet("""
-            QMainWindow { background: #f5f5f5; }
-            QGroupBox {
-                border: 1px solid #ddd; border-radius: 6px;
-                margin-top: 12px; padding-top: 8px;
-                background: white;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                subcontrol-position: top left;
-                padding: 2px 8px;
-            }
-            QComboBox, QDoubleSpinBox, QSpinBox {
-                padding: 3px 6px; border: 1px solid #ccc;
-                border-radius: 3px; background: white;
-            }
-            QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus {
-                border-color: #2196F3;
-            }
-            QPushButton {
-                padding: 5px 12px; border: 1px solid #ccc;
-                border-radius: 4px; background: #fafafa;
-            }
-            QPushButton:hover {
-                background: #e3e3e3;
-            }
-            QPushButton:disabled {
-                background: #f0f0f0; color: #aaa;
-            }
-            QTabWidget::pane {
-                border: 1px solid #ddd; border-radius: 4px;
-                background: white;
-            }
-            QTabBar::tab {
-                padding: 6px 16px;
-                border: 1px solid #ddd;
-                border-bottom: none;
-                border-top-left-radius: 4px;
-                border-top-right-radius: 4px;
-                background: #f0f0f0;
-            }
-            QTabBar::tab:selected {
-                background: white; font-weight: bold;
-            }
-            QSplitter::handle {
-                background: #ddd; width: 2px;
-            }
-        """)
+        # 热力图刷新定时器 (扫描中每 500ms)
+        self._hm_timer = QTimer(self)
+        self._hm_timer.setInterval(500)
+        self._hm_timer.timeout.connect(self._on_hm_tick)
 
-        self._splitter = QSplitter(Qt.Orientation.Horizontal)
-        self._splitter.setHandleWidth(2)
+        self._build_ui()
+        self._build_menu()
+        self._wire_signals()
 
-        self._control_panel = ControlPanel()
-        self._heatmap_panel = HeatmapPanel()
-        self._analysis_panel = AnalysisPanel()
+    # ── UI ──
 
-        self._splitter.addWidget(self._control_panel)
-        self._splitter.addWidget(self._heatmap_panel)
-        self._splitter.addWidget(self._analysis_panel)
+    def _build_ui(self):
+        cw = QWidget()
+        self.setCentralWidget(cw)
+        root = QHBoxLayout(cw)
+        root.setContentsMargins(4, 4, 4, 4)
 
-        self._splitter.setStretchFactor(0, 25)
-        self._splitter.setStretchFactor(1, 45)
-        self._splitter.setStretchFactor(2, 30)
+        # 左侧：控制面板
+        self._ctrl = ControlPanel()
+        root.addWidget(self._ctrl)
 
-        self.setCentralWidget(self._splitter)
+        # 中间：波形 + (热力图/极坐标 Tab)
+        mid = QVBoxLayout()
 
-        self._status_bar = QStatusBar()
-        self._status_label = QLabel("未连接")
-        self._status_bar.addPermanentWidget(self._status_label)
-        self.setStatusBar(self._status_bar)
+        self._waveform = WaveformPanel()
+        mid.addWidget(self._waveform, 2)
 
-    def _connect_signals(self) -> None:
-        cp = self._control_panel
-        cp.connect_requested.connect(self._on_connect_requested)
-        cp.disconnect_requested.connect(self._on_disconnect)
-        cp.refresh_devices.connect(self._on_refresh_devices)
-        cp.command_send.connect(self._on_send_command)
-        cp.scan_start.connect(self._on_start_scan)
-        cp.scan_stop.connect(self._on_stop_scan)
-        cp.config_apply.connect(self._on_apply_config)
-        cp.export_requested.connect(self._on_export_csv)
+        self._tab_plots = QTabWidget()
+        self._heatmap = HeatmapPanel()
+        self._polar = PolarPanel()
+        self._tab_plots.addTab(self._heatmap, "热力图")
+        self._tab_plots.addTab(self._polar, "极坐标")
+        mid.addWidget(self._tab_plots, 3)
 
-        ds = self._data_store
-        ds.scan_data_added.connect(self._on_scan_point_added)
-        ds.scan_cleared.connect(self._heatmap_panel.clear)
-        ds.scan_cleared.connect(self._analysis_panel.clear)
-        ds.scan_completed.connect(self._on_scan_completed)
-        ds.idle_data_updated.connect(self._on_idle_data)
+        root.addLayout(mid, 3)
 
-    def _init_comm(self) -> None:
-        self._serial_comm = SerialComm()
-        self._wifi_comm = WifiComm()
-        for c in (self._serial_comm, self._wifi_comm):
-            c.data_received.connect(self._on_data_received)
-            c.connection_changed.connect(self._on_connection_changed)
-            c.error_occurred.connect(self._on_comm_error)
+        # 右侧：分析面板
+        splitter_right = QSplitter(Qt.Orientation.Vertical)
+        self._analysis = AnalysisPanel()
+        self._analysis.set_request_callback(self._on_section_request)
+        splitter_right.addWidget(self._analysis)
+        root.addWidget(splitter_right, 1)
 
-        QTimer.singleShot(300, lambda: self._on_refresh_devices("serial"))
+        # 状态栏
+        self._status = QStatusBar()
+        self.setStatusBar(self._status)
+        self._status.showMessage("就绪 - 请连接设备")
 
-    def _on_connect_requested(self, conn_type: str, params: dict) -> None:
+    def _build_menu(self):
+        mb = self.menuBar()
+
+        # 文件
+        fm = mb.addMenu("文件")
+        act_export = QAction("导出 CSV", self)
+        act_export.triggered.connect(self._on_export)
+        fm.addAction(act_export)
+        fm.addSeparator()
+        act_exit = QAction("退出", self)
+        act_exit.triggered.connect(self.close)
+        fm.addAction(act_exit)
+
+        # 视图
+        vm = mb.addMenu("视图")
+        self._act_theme = QAction("浅色模式", self)
+        self._act_theme.triggered.connect(self._on_toggle_theme)
+        vm.addAction(self._act_theme)
+        vm.addSeparator()
+        act_clear = QAction("清除图表", self)
+        act_clear.triggered.connect(self._on_clear)
+        vm.addAction(act_clear)
+
+    # ── 信号 ──
+
+    def _wire_signals(self):
+        # 控制面板
+        self._ctrl.sig_serial_connect.connect(self._on_serial_connect)
+        self._ctrl.sig_serial_disconnect.connect(self._on_serial_disconnect)
+        self._ctrl.sig_wifi_connect.connect(self._on_wifi_connect)
+        self._ctrl.sig_wifi_disconnect.connect(self._on_wifi_disconnect)
+        self._ctrl.sig_send_command.connect(self._on_send_command)
+
+        # 串口
+        self._serial.data_received.connect(self._on_data)
+        self._serial.connection_changed.connect(lambda v: self._on_conn_changed('serial', v))
+        self._serial.error_occurred.connect(self._on_error)
+
+        # WiFi
+        self._wifi.data_received.connect(self._on_data)
+        self._wifi.connection_changed.connect(lambda v: self._on_conn_changed('wifi', v))
+        self._wifi.error_occurred.connect(self._on_error)
+
+    # ── 连接处理 ──
+
+    def _on_serial_connect(self, port):
         try:
-            if self._comm is not None and self._comm.is_connected:
-                self._comm.disconnect()
-
-            if conn_type == "serial":
-                self._comm = self._serial_comm
-            else:
-                self._comm = self._wifi_comm
-
-            self._comm.connect(**params)
-            self._status_bar.showMessage(f"正在连接 {conn_type}...")
+            self._serial.connect(port=port)
+            self._active_comm = self._serial
         except CommunicationError as e:
-            QMessageBox.critical(self, "连接失败", str(e))
-            logger.error(f"Connect failed: {e}")
+            QMessageBox.warning(self, "串口连接失败", str(e))
 
-    def _on_disconnect(self) -> None:
-        if self._comm:
-            self._comm.disconnect()
-            self._comm = None
-        self._control_panel.set_connection_status(False)
-        self._status_label.setText("未连接")
-        self._status_bar.showMessage("已断开连接")
+    def _on_serial_disconnect(self):
+        self._serial.disconnect()
+        self._active_comm = None
+        self._ctrl.set_connection_state('serial', False)
 
-    def _on_refresh_devices(self, conn_type: str) -> None:
+    def _on_wifi_connect(self, host, port):
         try:
-            ports = SerialComm.list_devices()
-            self._control_panel.update_serial_ports(ports)
-            if ports:
-                self._status_bar.showMessage(f"发现 {len(ports)} 个串口", 3000)
-            else:
-                self._status_bar.showMessage("未发现串口设备", 3000)
-        except Exception as e:
-            logger.error(f"List serial ports failed: {e}")
+            self._wifi.connect(host=host, port=port)
+            self._active_comm = self._wifi
+        except CommunicationError as e:
+            QMessageBox.warning(self, "WiFi连接失败", str(e))
 
-    def _on_send_command(self, cmd: str) -> None:
-        if not self._comm or not self._comm.is_connected:
-            QMessageBox.warning(self, "未连接", "请先连接设备")
+    def _on_wifi_disconnect(self):
+        self._wifi.disconnect()
+        self._active_comm = None
+        self._ctrl.set_connection_state('wifi', False)
+
+    def _on_conn_changed(self, conn_type, connected):
+        self._ctrl.set_connection_state(conn_type, connected)
+        if connected and conn_type == 'serial':
+            self._status.showMessage(f"串口已连接 - 等待设备启动...")
+        elif connected and conn_type == 'wifi':
+            self._status.showMessage(f"WiFi已连接")
+        else:
+            self._status.showMessage("已断开")
+
+    def _on_refresh_ports(self):
+        ports = SerialComm.list_devices()
+        self._ctrl.set_ports(ports)
+
+    def _on_send_command(self, cmd):
+        if not self._active_comm:
+            QMessageBox.warning(self, "未连接", "请先连接串口或WiFi")
             return
         try:
-            self._comm.send(cmd)
-            self._status_bar.showMessage(f"已发送: {cmd}", 2000)
+            self._active_comm.send(cmd)
         except CommunicationError as e:
-            QMessageBox.critical(self, "发送失败", str(e))
+            self._status.showMessage(f"发送失败: {e}")
+            QMessageBox.warning(self, "发送失败", str(e))
 
-    def _on_start_scan(self, cfg: ScanConfig) -> None:
-        if not self._comm or not self._comm.is_connected:
-            QMessageBox.warning(self, "未连接", "请先连接设备")
+    def _on_error(self, msg):
+        self._status.showMessage(f"错误: {msg}")
+
+    # ── 数据解析与路由 ──
+
+    def _on_data(self, line: str):
+        result = self._parser.parse_line(line)
+        if result is None:
             return
-        try:
-            self._data_store.start_scan()
-            self._control_panel.set_scanning(True)
-            cmd = CommandBuilder.scan(cfg)
-            self._comm.send(cmd)
-            self._status_bar.showMessage(
-                f"扫描已启动: X={cfg.x0_mm:.0f}-{cfg.x1_mm:.0f} Y={cfg.y0_mm:.0f}-{cfg.y1_mm:.0f}mm"
+
+        typ, data = result
+
+        if typ == 'boot_ready':
+            self._status.showMessage("设备就绪 - System ready")
+            self._store.clear_scan()
+            self._on_clear()
+            return
+
+        elif typ == 'idle':
+            self._store.add_idle(data)
+            self._waveform.append(data.b1, data.b2, data.b3, data.filter_on, data.uptime_s)
+            self._ctrl.set_filter_state(data.filter_on)
+
+            if self._scanning:
+                self._scanning = False
+                self._hm_timer.stop()
+                self._scan_complete()
+
+        elif typ == 'scan':
+            self._scanning = True
+            self._store.add_scan_point(data)
+            self._polar.add_point(data)
+            if not self._hm_timer.isActive():
+                self._hm_timer.start()
+
+        elif typ == 'status':
+            self._ctrl.set_scan_progress(data.scan_progress_pct, data.running)
+            self._status.showMessage(
+                f"{'扫描中' if data.running else '空闲'} "
+                f"L={data.screw_mm:.1f}mm R={data.rotary_deg:.1f}deg "
+                f"进度={data.scan_progress_pct}%"
             )
-            logger.info(f"Scan started: {cfg}")
-        except CommunicationError as e:
-            QMessageBox.critical(self, "启动失败", str(e))
 
-    def _on_stop_scan(self) -> None:
-        if self._comm:
-            try:
-                self._comm.send(CommandBuilder.stop())
-            except CommunicationError:
-                pass
-        self._data_store.stop_scan()
-        self._control_panel.set_scanning(False)
-        self._status_bar.showMessage("扫描已终止")
-
-    def _on_apply_config(self, cfg: PlatformConfig) -> None:
-        self._data_store.update_platform_config(cfg)
-        if self._comm and self._comm.is_connected:
-            try:
-                self._comm.send(CommandBuilder.config(cfg))
-                self._status_bar.showMessage(f"平台配置已应用: X={cfg.x_mm} Y={cfg.y_mm} Z={cfg.z_mm}", 3000)
-            except CommunicationError as e:
-                QMessageBox.critical(self, "配置失败", str(e))
-        else:
-            self._status_bar.showMessage("未连接设备，配置仅保存在本地", 3000)
-
-    def _on_data_received(self, line: str) -> None:
-        logger.debug(f"RX: {line}")
-
-        if DataParser.is_scan_done(line):
-            self._data_store.complete_scan()
-            self._control_panel.set_scanning(False)
-            self._status_bar.showMessage(
-                f"扫描完成 — 共 {self._data_store.scan_count} 个数据点", 5000
-            )
-            self._refresh_heatmap()
-            self._refresh_analysis()
+    def _on_hm_tick(self):
+        """热力图定时刷新"""
+        if not self._scanning:
             return
+        sidx = self._heatmap.current_sensor
+        b_mean, ang_vals, screw_vals, _, _ = self._store.get_heatmap_grid(sidx)
+        if b_mean is not None:
+            self._heatmap.update_heatmap(screw_vals, ang_vals, b_mean)
 
-        parsed = DataParser.parse_line(line)
-        if parsed is None:
+    def _scan_complete(self):
+        """扫描结束"""
+        self._hm_timer.stop()
+        self._status.showMessage(f"扫描完成 - 共 {len(self._store._scan_data)} 个采样点")
+
+        # 更新热力图
+        sidx = self._heatmap.current_sensor
+        b_mean, ang_vals, screw_vals, _, _ = self._store.get_heatmap_grid(sidx)
+        if b_mean is not None:
+            self._heatmap.update_heatmap(screw_vals, ang_vals, b_mean)
+
+        # 更新极坐标图 (完整数据)
+        self._polar.set_scan_data(self._store._scan_data)
+
+        # 更新统计（分析面板根据传感器选择器自行切换）
+        self._analysis.update_scan_data(self._store._scan_data)
+
+        self._ctrl.set_scan_progress(100, False)
+
+    # ── 分析请求 ──
+
+    def _on_section_request(self, sensor_idx, screw_target):
+        """用户选择截面丝杆位置 → 发送 move_to 命令"""
+        self._on_send_command({"cmd": "move_to", "x": screw_target})
+
+    # ── 菜单操作 ──
+
+    def _on_export(self):
+        arr = self._store.get_scan_numpy()
+        if arr.size == 0:
+            QMessageBox.information(self, "无数据", "暂无扫描数据可导出")
             return
-
-        if isinstance(parsed, IdleData):
-            self._data_store.update_idle_data(parsed)
-        else:
-            self._data_store.add_scan_point(parsed)
-
-    def _on_scan_point_added(self, point) -> None:
-        total = self._data_store.scan_count
-        if total % 20 == 0:
-            self._refresh_heatmap()
-            self._refresh_analysis()
-            self._status_bar.showMessage(f"扫描中... {total} 点")
-
-    def _refresh_heatmap(self) -> None:
-        x, y, grid = self._data_store.get_heatmap_data()
-        if grid.size > 0:
-            self._heatmap_panel.update_heatmap(x, y, grid)
-
-    def _refresh_analysis(self) -> None:
-        stats = self._data_store.get_statistics()
-        self._analysis_panel.update_stats(stats)
-
-        x, y, grid = self._data_store.get_heatmap_data()
-        if grid.size > 0:
-            self._analysis_panel.update_scan_data(x, y, grid)
-
-        bs = [p.b for p in self._data_store.scan_points[-self._max_trend_points:]]
-        if bs:
-            self._analysis_panel.update_trend(bs)
-
-    def _on_scan_completed(self) -> None:
-        self._refresh_heatmap()
-        self._refresh_analysis()
-
-    def _on_idle_data(self, data: IdleData) -> None:
-        self._last_idle_values.append(data.field_gs)
-        if len(self._last_idle_values) > self._max_trend_points:
-            self._last_idle_values = self._last_idle_values[-self._max_trend_points:]
-        self._status_label.setText(
-            f"磁场: {data.field_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'}"
-        )
-
-    def _on_connection_changed(self, connected: bool) -> None:
-        self._control_panel.set_connection_status(connected)
-        if connected:
-            self._status_label.setText("已连接")
-            self._status_bar.showMessage("设备已连接", 3000)
-        else:
-            self._status_label.setText("未连接")
-            self._status_bar.showMessage("设备已断开", 3000)
-            # 断连时若正在扫描，立即通过其他可用通道发送 stop
-            if self._data_store.is_scanning:
-                self._on_stop_scan()
-                logger.warning("Auto-stopped scan due to disconnect")
-
-    def _on_comm_error(self, msg: str) -> None:
-        self._status_bar.showMessage(f"错误: {msg}", 5000)
-        logger.error(f"Communication error: {msg}")
-
-    def _on_export_csv(self) -> None:
-        points = self._data_store.scan_points
-        if not points:
-            QMessageBox.information(self, "提示", "没有可导出的数据")
-            return
-
-        save_dir = Path.home() / "磁场数据"
-        save_dir.mkdir(parents=True, exist_ok=True)
-        t = datetime.now()
-        default_name = f"{t.year}.{t.month}.{t.day}.{t.hour:02d}.{t.minute:02d}.csv"
-        default_path = str(save_dir / default_name)
-
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出CSV", default_path,
-            "CSV文件 (*.csv);;所有文件 (*)",
-        )
+            self, "导出CSV", "scan_data.csv", "CSV (*.csv)")
         if not path:
-            if not QMessageBox.question(
-                self, "使用默认路径",
-                "未选择保存路径，是否使用默认路径自动保存？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            ) == QMessageBox.StandardButton.Yes:
-                return
-            path = default_path
+            return
+        import numpy as np
+        hdr = "angle,b1(Gs),b2(Gs),b3(Gs),screw_mm"
+        np.savetxt(path, arr, delimiter=",", header=hdr, comments="", fmt="%.3f")
+        self._status.showMessage(f"已导出: {path}")
 
-        try:
-            with open(path, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "B(Gs)"])
-                for p in points:
-                    writer.writerow([f"{p.x:.1f}", f"{p.y:.1f}", f"{p.z:.1f}", f"{p.b:.3f}"])
-            self._status_bar.showMessage(f"数据已导出: {path}", 5000)
-            logger.info(f"Data exported: {path} ({len(points)} points)")
-        except Exception as e:
-            QMessageBox.critical(self, "导出失败", str(e))
-            logger.error(f"Export failed: {e}")
+    def _on_clear(self):
+        self._store.clear_scan()
+        self._scanning = False
+        self._hm_timer.stop()
+        self._waveform.clear()
+        self._heatmap.clear()
+        self._polar.clear()
+        self._analysis.clear()
+        self._ctrl.set_scan_progress(0, False)
+        self._status.showMessage("已清除")
 
-    def closeEvent(self, event) -> None:
-        if self._comm and self._comm.is_connected:
-            try:
-                self._comm.send(CommandBuilder.stop())
-            except Exception:
-                pass
-            self._comm.disconnect()
-        logger.info("Application closed")
+    def _on_toggle_theme(self):
+        """切换深浅色主题"""
+        self._theme_dark = not self._theme_dark
+        if self._theme_dark:
+            self.setStyleSheet(self.QSS_DARK)
+            self._act_theme.setText("浅色模式")
+        else:
+            self.setStyleSheet(self.QSS_LIGHT)
+            self._act_theme.setText("深色模式")
+        self._polar.set_dark_theme(self._theme_dark)
+
+    # ── 生命周期 ──
+
+    def closeEvent(self, event):
+        self._serial.disconnect()
+        self._wifi.disconnect()
+        self._hm_timer.stop()
         event.accept()

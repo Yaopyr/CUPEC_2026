@@ -76,16 +76,19 @@ class SerialComm(BaseComm):
         pending_lines: list[str] = []
         while self._running and self._serial and self._serial.is_open:
             try:
+                raw = ""
                 with self._io_lock:
                     if self._serial.in_waiting:
-                        data = self._serial.read(self._serial.in_waiting).decode(
+                        raw = self._serial.read(self._serial.in_waiting).decode(
                             "utf-8", errors="replace"
                         )
-                        buf += data
-                        while "\n" in buf or "\r" in buf:
-                            line, buf = BaseComm.split_line(buf)
-                            if line:
-                                pending_lines.append(line)
+                # 锁外解析 + 分线，避免长时间持锁阻塞 send()
+                if raw:
+                    buf += raw
+                    while "\n" in buf or "\r" in buf:
+                        line, buf = BaseComm.split_line(buf)
+                        if line:
+                            pending_lines.append(line)
             except serial.SerialException as e:
                 logger.error(f"Serial read error: {e}")
                 self._handle_disconnect()

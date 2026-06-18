@@ -33,8 +33,8 @@ class HeatmapPanel(QWidget):
         self._plot_widget.setBackground("w")
 
         self._plot_item = self._plot_widget.addPlot()
-        self._plot_item.setLabel("left", "Y (mm)")
-        self._plot_item.setLabel("bottom", "X (mm)")
+        self._plot_item.setLabel("left", "角度 (°)")
+        self._plot_item.setLabel("bottom", "丝杆位置 (mm)")
         self._plot_item.showGrid(x=True, y=True, alpha=0.3)
         self._plot_item.setAspectLocked(True)
 
@@ -116,7 +116,7 @@ class HeatmapPanel(QWidget):
             val = grid[py, px]
             x_val = x_arr[px] if px < len(x_arr) else 0
             y_val = y_arr[py] if py < len(y_arr) else 0
-            txt = f"X={x_val:.1f} Y={y_val:.1f}  磁场={val:.3f} Gs" if not np.isnan(val) else ""
+            txt = f"L={x_val:.1f}mm A={y_val:.1f}°  磁场={val:.3f} Gs" if not np.isnan(val) else ""
             if txt:
                 self._info_label.setText(txt)
 

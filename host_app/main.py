@@ -19,6 +19,7 @@ def main() -> None:
     app.setOrganizationName("CUPEC")
 
     window = MainWindow()
+    window.setStyleSheet(MainWindow.QSS_DARK)  # 启动时应用深色主题
     window.show()
 
     sys.exit(app.exec())

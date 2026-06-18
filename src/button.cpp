@@ -1,12 +1,10 @@
 #include "button.h"
 
-Button noiseButton;
-
 static const unsigned long DEBOUNCE_DELAY_MS = 50;
 
 void Button::begin()
 {
-    pinMode(BTN_NOISE_TOGGLE, INPUT_PULLUP);
+    pinMode(_pin, INPUT_PULLUP);
     _lastState = HIGH;
     _currentState = HIGH;
     _toggleFlag = false;
@@ -15,7 +13,7 @@ void Button::begin()
 
 void Button::update()
 {
-    bool reading = digitalRead(BTN_NOISE_TOGGLE);
+    bool reading = digitalRead(_pin);
 
     if (reading != _lastState)
     {
@@ -27,8 +25,7 @@ void Button::update()
         if (reading != _currentState)
         {
             _currentState = reading;
-            // 下降沿：按钮按下
-            if (_currentState == LOW)
+            if (_currentState == LOW)  // 下降沿
             {
                 _toggleFlag = true;
             }
@@ -38,7 +35,6 @@ void Button::update()
     _lastState = reading;
 }
 
-// 读取并清除toggle标志，确保每次按下只触发一次切换
 bool Button::consumeToggle()
 {
     if (_toggleFlag)

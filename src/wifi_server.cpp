@@ -1,7 +1,5 @@
 #include "wifi_server.h"
 
-WifiServer wifiServer;
-
 void WifiServer::begin(const char* ssid, const char* password, uint16_t port)
 {
     _connected = false;
@@ -37,8 +35,6 @@ void WifiServer::update()
         _server->begin();
         Serial.print("WiFi connected. IP: ");
         Serial.println(WiFi.localIP());
-        Serial0.print("WiFi connected. IP: ");
-        Serial0.println(WiFi.localIP());
     }
 
     _acceptClient();
@@ -59,8 +55,6 @@ void WifiServer::_acceptClient()
             _connected = true;
             Serial.print("TCP client connected: ");
             Serial.println(_client.remoteIP());
-            Serial0.print("TCP client connected: ");
-            Serial0.println(_client.remoteIP());
             _client.println("CUPEC 2026 TMR Magnetometer Ready");
         }
     }
@@ -76,7 +70,6 @@ void WifiServer::_readCommands()
         _connected = false;
         _disconnectCount++;
         Serial.println("TCP client disconnected");
-        Serial0.println("TCP client disconnected");
         return;
     }
 
