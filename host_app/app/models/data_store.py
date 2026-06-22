@@ -5,6 +5,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from app.utils.protocol import ScanPoint, IdleData, PlatformConfig
 from app.utils.logger import logger
+from app.models.baseline import BaselineCorrector
 
 
 class DataStore(QObject):
@@ -22,6 +23,8 @@ class DataStore(QObject):
         self._is_scanning: bool = False
         self._platform_config = PlatformConfig()
         self._scan_count: int = 0
+        self._baseline_corrector = BaselineCorrector(order=3)
+        self._baseline_enabled: bool = False
 
     @property
     def is_scanning(self) -> bool:
@@ -42,6 +45,22 @@ class DataStore(QObject):
     @property
     def platform_config(self) -> PlatformConfig:
         return self._platform_config
+
+    @property
+    def baseline_enabled(self) -> bool:
+        return self._baseline_enabled
+
+    @baseline_enabled.setter
+    def baseline_enabled(self, value: bool) -> None:
+        self._baseline_enabled = value
+
+    @property
+    def baseline_order(self) -> int:
+        return self._baseline_corrector.order
+
+    @baseline_order.setter
+    def baseline_order(self, value: int) -> None:
+        self._baseline_corrector.order = value
 
     def start_scan(self) -> None:
         self._scan_points.clear()
@@ -113,6 +132,45 @@ class DataStore(QObject):
             "std": float(np.nanstd(bs)),
             "p2p": float(np.nanmax(bs) - np.nanmin(bs)),
             "median": float(np.nanmedian(bs)),
+        }
+
+    def get_corrected_heatmap_data(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """获取经过多项式基线校正后的热力图数据。
+
+        先构建原始网格，再逐行减去多项式拟合基线。
+
+        Returns
+        -------
+        (x, y, grid_corrected) : 坐标和校正后的网格。
+        """
+        x, y, grid = self.get_heatmap_data()
+        if grid.size == 0:
+            return x, y, grid
+        corrected = self._baseline_corrector.correct_grid(x, y, grid)
+        return x, y, corrected
+
+    def get_corrected_statistics(self) -> dict:
+        """获取校正后数据的统计指标。"""
+        _, _, grid = self.get_corrected_heatmap_data()
+        if grid.size == 0:
+            return {
+                "count": 0, "min": 0, "max": 0, "mean": 0,
+                "std": 0, "p2p": 0, "median": 0,
+            }
+        valid = grid[~np.isnan(grid)]
+        if valid.size == 0:
+            return {
+                "count": 0, "min": 0, "max": 0, "mean": 0,
+                "std": 0, "p2p": 0, "median": 0,
+            }
+        return {
+            "count": len(valid),
+            "min": float(np.nanmin(valid)),
+            "max": float(np.nanmax(valid)),
+            "mean": float(np.nanmean(valid)),
+            "std": float(np.nanstd(valid)),
+            "p2p": float(np.nanmax(valid) - np.nanmin(valid)),
+            "median": float(np.nanmedian(valid)),
         }
 
     def clear(self) -> None:

@@ -11,10 +11,22 @@ PyInstaller.__main__.run(
         "--windowed",
         "--clean",
         "--noconfirm",
+        # 包数据
         "--add-data",
         f"{PROJECT_ROOT / 'app'};app",
+        # 隐式导入 — PyInstaller 无法自动检测的模块
         "--hidden-import=serial.tools.list_ports",
+        "--hidden-import=numpy",
+        "--hidden-import=numpy._core.multiarray",
+        "--hidden-import=numpy.linalg._linalg",
+        "--hidden-import=app.models.baseline",
+        # pyqtgraph 的配色表数据和子模块
         "--collect-data=pyqtgraph",
         "--collect-submodules=pyqtgraph",
+        # 排除不需要的大型模块，减小体积
+        "--exclude-module=matplotlib",
+        "--exclude-module=PIL",
+        "--exclude-module=scipy",
+        "--exclude-module=pandas",
     ]
 )

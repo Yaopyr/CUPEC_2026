@@ -1,8 +1,8 @@
 from typing import Optional
 import numpy as np
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
-from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 
 import pyqtgraph as pg
@@ -11,6 +11,8 @@ from app.utils.logger import logger
 
 
 class HeatmapPanel(QWidget):
+    baseline_toggled = pyqtSignal(bool)
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._current_data: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
@@ -21,13 +23,26 @@ class HeatmapPanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+
         title = QLabel("磁场热力图")
         f = QFont()
         f.setBold(True)
         f.setPointSize(10)
         title.setFont(f)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(title)
+        title_row.addWidget(title)
+
+        self._baseline_cb = QCheckBox("基线校正")
+        self._baseline_cb.setToolTip(
+            "逐行多项式拟合消除金属块残余磁性导致的基准漂移"
+        )
+        self._baseline_cb.toggled.connect(self.baseline_toggled.emit)
+        title_row.addWidget(self._baseline_cb)
+        title_row.addStretch()
+
+        layout.addLayout(title_row)
 
         self._plot_widget = pg.GraphicsLayoutWidget()
         self._plot_widget.setBackground("w")

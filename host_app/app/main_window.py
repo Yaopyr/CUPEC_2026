@@ -131,6 +131,8 @@ class MainWindow(QMainWindow):
         ds.scan_completed.connect(self._on_scan_completed)
         ds.idle_data_updated.connect(self._on_idle_data)
 
+        self._heatmap_panel.baseline_toggled.connect(self._on_baseline_toggled)
+
     def _init_comm(self) -> None:
         self._serial_comm = SerialComm()
         self._wifi_comm = WifiComm()
@@ -253,17 +255,29 @@ class MainWindow(QMainWindow):
             self._status_bar.showMessage(f"扫描中... {total} 点")
 
     def _refresh_heatmap(self) -> None:
-        x, y, grid = self._data_store.get_heatmap_data()
+        if self._data_store.baseline_enabled:
+            x, y, grid = self._data_store.get_corrected_heatmap_data()
+        else:
+            x, y, grid = self._data_store.get_heatmap_data()
         if grid.size > 0:
             self._heatmap_panel.update_heatmap(x, y, grid)
 
     def _refresh_analysis(self) -> None:
-        stats = self._data_store.get_statistics()
+        if self._data_store.baseline_enabled:
+            stats = self._data_store.get_corrected_statistics()
+        else:
+            stats = self._data_store.get_statistics()
         self._analysis_panel.update_stats(stats)
 
-        x, y, grid = self._data_store.get_heatmap_data()
-        if grid.size > 0:
-            self._analysis_panel.update_scan_data(x, y, grid)
+        x, y, grid_raw = self._data_store.get_heatmap_data()
+        if grid_raw.size > 0:
+            if self._data_store.baseline_enabled:
+                _, _, grid_corrected = self._data_store.get_corrected_heatmap_data()
+                self._analysis_panel.update_scan_data(
+                    x, y, grid_raw, grid_corrected=grid_corrected
+                )
+            else:
+                self._analysis_panel.update_scan_data(x, y, grid_raw)
 
         bs = [p.b for p in self._data_store.scan_points[-self._max_trend_points:]]
         if bs:
@@ -272,6 +286,13 @@ class MainWindow(QMainWindow):
     def _on_scan_completed(self) -> None:
         self._refresh_heatmap()
         self._refresh_analysis()
+
+    def _on_baseline_toggled(self, enabled: bool) -> None:
+        self._data_store.baseline_enabled = enabled
+        self._refresh_heatmap()
+        self._refresh_analysis()
+        logger.info(f"Baseline correction {'enabled' if enabled else 'disabled'} "
+                    f"(order={self._data_store.baseline_order})")
 
     def _on_idle_data(self, data: IdleData) -> None:
         self._last_idle_values.append(data.field_gs)

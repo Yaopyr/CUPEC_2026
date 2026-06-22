@@ -113,13 +113,17 @@ class AnalysisPanel(QWidget):
             else:
                 self._stat_labels[label_key].setText(str(val))
 
-    def update_scan_data(self, x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> None:
+    def update_scan_data(
+        self, x: np.ndarray, y: np.ndarray, grid: np.ndarray,
+        grid_corrected: Optional[np.ndarray] = None,
+    ) -> None:
         if x.size == 0 or y.size == 0:
             return
 
         self._current_x = x
         self._current_y = y
         self._current_grid = grid
+        self._current_grid_corrected = grid_corrected
         self._update_section_positions()
 
     def _update_section_positions(self) -> None:
@@ -154,7 +158,8 @@ class AnalysisPanel(QWidget):
             return
 
         self._section_plot.clear()
-        if self._section_dir.currentIndex() == 0:
+        direction = self._section_dir.currentIndex()
+        if direction == 0:
             if idx < self._current_grid.shape[0]:
                 profile = self._current_grid[idx, :]
                 x_vals = self._current_x
@@ -169,16 +174,41 @@ class AnalysisPanel(QWidget):
             else:
                 return
 
+        # 校正后曲线（若可用）
+        has_corrected = (
+            hasattr(self, "_current_grid_corrected")
+            and self._current_grid_corrected is not None
+            and self._current_grid_corrected.size > 0
+        )
+        if has_corrected:
+            if direction == 0:
+                profile_corr = self._current_grid_corrected[idx, :]
+            else:
+                profile_corr = self._current_grid_corrected[:, idx]
+        else:
+            profile_corr = None
+
         valid = ~np.isnan(profile)
         if np.any(valid):
             y_data = profile[valid]
-            vmin, vmax = float(np.min(y_data)), float(np.max(y_data))
+
+            # 若有校正数据，用校正后的范围确定Y轴（凸显伤信号）
+            if has_corrected and profile_corr is not None:
+                valid_corr = ~np.isnan(profile_corr)
+                if np.any(valid_corr):
+                    y_display = profile_corr[valid_corr]
+                else:
+                    y_display = y_data
+            else:
+                y_display = y_data
+
+            vmin, vmax = float(np.min(y_display)), float(np.max(y_display))
             data_range = vmax - vmin
             if data_range < 1e-9:
                 data_range = 0.1
 
             # 根据数据范围动态设置Y轴范围和刻度，放大微小磁场变化
-            padding = data_range * 0.10
+            padding = data_range * 0.15
             y_low = vmin - padding
             y_high = vmax + padding
 
@@ -203,11 +233,26 @@ class AnalysisPanel(QWidget):
             self._section_plot.setYRange(y_low, y_high)
             self._section_plot.getAxis("left").setTickSpacing(major=tick_step, minor=tick_step / 2)
 
-            self._section_plot.plot(
-                x_vals[valid], profile[valid],
-                pen=pg.mkPen(color=(25, 118, 210), width=2),
-                symbol="o", symbolSize=5, symbolBrush=(25, 118, 210),
-            )
+            # 校正后曲线：实线（主要显示）
+            if has_corrected and profile_corr is not None:
+                if np.any(~np.isnan(profile_corr)):
+                    self._section_plot.plot(
+                        x_vals[valid], profile_corr[valid],
+                        pen=pg.mkPen(color=(25, 118, 210), width=2),
+                        symbol="o", symbolSize=5, symbolBrush=(25, 118, 210),
+                    )
+                    # 原始曲线：半透明虚线（对比参考）
+                    self._section_plot.plot(
+                        x_vals[valid], profile[valid],
+                        pen=pg.mkPen(color=(150, 150, 150), width=1, style=Qt.PenStyle.DashLine),
+                        symbol="x", symbolSize=3, symbolBrush=(150, 150, 150),
+                    )
+            else:
+                self._section_plot.plot(
+                    x_vals[valid], profile[valid],
+                    pen=pg.mkPen(color=(25, 118, 210), width=2),
+                    symbol="o", symbolSize=5, symbolBrush=(25, 118, 210),
+                )
 
     def update_trend(self, values: list[float]) -> None:
         self._trend_plot.clear()
@@ -224,6 +269,7 @@ class AnalysisPanel(QWidget):
             lb.setText("—")
         self._section_plot.clear()
         self._trend_plot.clear()
+        self._current_grid_corrected = None
 
     @staticmethod
     def _section_font() -> QFont:
