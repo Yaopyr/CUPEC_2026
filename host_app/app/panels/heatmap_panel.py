@@ -3,13 +3,46 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QComboBox,
+    QListView,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QFont, QColor, QPalette
 
 import pyqtgraph as pg
 
 from app.utils.logger import logger
+
+
+class _ReadableComboBox(QComboBox):
+    """QComboBox 子类 — 重写 showPopup 修复 qt-material light 主题下弹出列表文字不可见。"""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setView(QListView())
+
+    def showPopup(self) -> None:
+        v = self.view()
+        v.setStyleSheet("""
+            QListView {
+                color: #212121;
+                background-color: #FFFFFF;
+            }
+            QListView::item {
+                color: #212121;
+                padding: 4px 8px;
+            }
+            QListView::item:selected {
+                color: #FFFFFF;
+                background-color: #1976D2;
+            }
+        """)
+        p = v.palette()
+        p.setColor(QPalette.ColorRole.Text, QColor("#212121"))
+        p.setColor(QPalette.ColorRole.Base, QColor("#FFFFFF"))
+        p.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+        p.setColor(QPalette.ColorRole.Highlight, QColor("#1976D2"))
+        v.setPalette(p)
+        super().showPopup()
 
 
 class HeatmapPanel(QWidget):
@@ -46,7 +79,7 @@ class HeatmapPanel(QWidget):
         self._baseline_cb.toggled.connect(self.baseline_toggled.emit)
         title_row.addWidget(self._baseline_cb)
 
-        self._order_combo = QComboBox()
+        self._order_combo = _ReadableComboBox()
         self._order_combo.addItems(["1", "2", "3", "4"])
         self._order_combo.setCurrentText("3")
         self._order_combo.setToolTip(

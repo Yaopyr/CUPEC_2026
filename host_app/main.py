@@ -35,7 +35,6 @@ def main() -> None:
     logger.info(f"Applied qt-material theme: {THEME}")
 
     # 追加在 qt-material 主题之上的自定义样式
-    # — QComboBox 弹出列表在 light 主题下文字颜色与背景同化，显式修复
     app.setStyleSheet(app.styleSheet() + """
         QLabel[status="connected"] {
             color: #2E7D32; font-weight: bold; padding: 6px 12px;
@@ -46,11 +45,6 @@ def main() -> None:
             color: #757575; font-weight: bold; padding: 6px 12px;
             border: 2px solid #BDBDBD; border-radius: 6px;
             background: #F5F5F5;
-        }
-        QComboBox QAbstractItemView {
-            color: #212121;
-            selection-background-color: #1976D2;
-            selection-color: #FFFFFF;
         }
     """)
 
