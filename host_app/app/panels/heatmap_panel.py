@@ -12,6 +12,7 @@ from app.utils.logger import logger
 
 class HeatmapPanel(QWidget):
     baseline_toggled = pyqtSignal(bool)
+    robust_toggled = pyqtSignal(bool)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -36,10 +37,18 @@ class HeatmapPanel(QWidget):
 
         self._baseline_cb = QCheckBox("基线校正")
         self._baseline_cb.setToolTip(
-            "逐行多项式拟合消除金属块残余磁性导致的基准漂移"
+            "2D 多项式曲面拟合消除金属块残余磁性导致的 X/Y 双向基准漂移"
         )
         self._baseline_cb.toggled.connect(self.baseline_toggled.emit)
         title_row.addWidget(self._baseline_cb)
+
+        self._robust_cb = QCheckBox("鲁棒")
+        self._robust_cb.setChecked(True)
+        self._robust_cb.setToolTip(
+            "鲁棒迭代加权: 自动识别伤信号区域并降低其对基线拟合的影响"
+        )
+        self._robust_cb.toggled.connect(self.robust_toggled.emit)
+        title_row.addWidget(self._robust_cb)
         title_row.addStretch()
 
         layout.addLayout(title_row)

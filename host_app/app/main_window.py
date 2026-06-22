@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         ds.idle_data_updated.connect(self._on_idle_data)
 
         self._heatmap_panel.baseline_toggled.connect(self._on_baseline_toggled)
+        self._heatmap_panel.robust_toggled.connect(self._on_robust_toggled)
 
     def _init_comm(self) -> None:
         self._serial_comm = SerialComm()
@@ -243,7 +244,15 @@ class MainWindow(QMainWindow):
         self._refresh_heatmap()
         self._refresh_analysis()
         logger.info(f"Baseline correction {'enabled' if enabled else 'disabled'} "
-                    f"(order={self._data_store.baseline_order})")
+                    f"(order={self._data_store.baseline_order}, "
+                    f"robust={self._data_store.baseline_robust})")
+
+    def _on_robust_toggled(self, enabled: bool) -> None:
+        self._data_store.baseline_robust = enabled
+        if self._data_store.baseline_enabled:
+            self._refresh_heatmap()
+            self._refresh_analysis()
+        logger.info(f"Robust fitting {'enabled' if enabled else 'disabled'}")
 
     def _on_idle_data(self, data: IdleData) -> None:
         self._last_idle_values.append(data.field_gs)

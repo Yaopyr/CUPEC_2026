@@ -62,6 +62,14 @@ class DataStore(QObject):
     def baseline_order(self, value: int) -> None:
         self._baseline_corrector.order = value
 
+    @property
+    def baseline_robust(self) -> bool:
+        return self._baseline_corrector.robust
+
+    @baseline_robust.setter
+    def baseline_robust(self, value: bool) -> None:
+        self._baseline_corrector.robust = value
+
     def start_scan(self) -> None:
         self._scan_points.clear()
         self._scan_count = 0
@@ -135,9 +143,10 @@ class DataStore(QObject):
         }
 
     def get_corrected_heatmap_data(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """获取经过多项式基线校正后的热力图数据。
+        """获取 2D 多项式曲面基线校正后的热力图数据。
 
-        先构建原始网格，再逐行减去多项式拟合基线。
+        对整幅网格拟合 poly(X,Y) 曲面，一次消除 X、Y 两个方向的基准漂移。
+        默认为鲁棒迭代加权模式，防止伤信号拉偏基线。
 
         Returns
         -------
@@ -146,7 +155,7 @@ class DataStore(QObject):
         x, y, grid = self.get_heatmap_data()
         if grid.size == 0:
             return x, y, grid
-        corrected = self._baseline_corrector.correct_grid(x, y, grid)
+        corrected, _baseline = self._baseline_corrector.correct_grid_2d(x, y, grid)
         return x, y, corrected
 
     def get_corrected_statistics(self) -> dict:
