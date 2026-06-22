@@ -111,14 +111,22 @@ Code_2.0/
 │   │   ├── main_window.py              # 主窗口
 │   │   ├── communication/              # 通信层（串口 + WiFi TCP）
 │   │   ├── panels/                     # 面板（控制 / 热力图 / 分析）
-│   │   ├── models/data_store.py        # 数据存储与热力图网格生成
+│   │   │   ├── control_panel.py        # 设备连接 / 电机 / 扫描控制
+│   │   │   ├── heatmap_panel.py        # 2D 磁场热力图（含基线校正）
+│   │   │   └── analysis_panel.py       # 统计 / 截面曲线（支持叠加显示）
+│   │   ├── models/
+│   │   │   ├── data_store.py           # 数据存储与热力图网格生成
+│   │   │   └── baseline.py             # 多项式基线校正算法
 │   │   └── utils/protocol.py           # 协议定义与命令构建
-│   └── dist/                 # 可执行文件发布
+│   ├── build_exe.py                    # PyInstaller 打包脚本
+│   ├── requirements.txt                # Python 依赖
+│   └── dist/                           # 可执行文件发布
 ├── docs/                     # 项目文档
 │   ├── 项目工作流程.md        # 详细工作流程说明
 │   ├── workflow-logic.md     # 代码逻辑详解
 │   ├── config参数详解.md      # config.h 参数参考
-│   └── 代码优化建议.md        # 代码审查优化建议
+│   ├── 上位机使用指南.md      # 上位机完整使用手册
+│   └── 基线校正原理.md        # 多项式基线校正算法原理与调参
 └── Means/                    # 硬件参考（数据手册、PCB 网表等）
 ```
 
@@ -215,18 +223,22 @@ f_start ──── ●
 
 ## 上位机
 
-`CUPEC_Controller.exe` 基于 Python/PyQt6 + pyqtgraph 开发。
+`CUPEC_Controller.exe` 基于 Python/PyQt6 + pyqtgraph + qt-material 开发，采用 Material Design 浅色主题（`light_blue.xml`）。
 
 ### 功能面板
 
 | 面板 | 功能 |
 |------|------|
-| **设备连接** | 串口（自动扫描 COM 口）或 WiFi（输入 IP:8888） |
-| **电机控制** | 三轴独立点动、归零、停止 |
+| **设备连接** | 串口（自动扫描 COM 口）或 WiFi（输入 IP:8888），状态标签高亮 |
+| **电机控制** | 三轴独立点动、归零、停止，按钮语义配色 |
 | **扫描控制** | 点扫/线扫、范围/分辨率/速度设置、启动/终止 |
-| **热力图** | 实时 2D 磁场热力图（inferno 色图，百分位裁剪） |
-| **分析面板** | 统计（min/max/mean/std/峰峰值/中位数）、截面曲线（Y 轴自适应精细刻度）、实时趋势 |
+| **热力图** | 实时 2D 磁场热力图（inferno 色图，百分位裁剪），**基线校正**开关 |
+| **分析面板** | 统计（min/max/mean/std/峰峰值/中位数）、截面曲线（原始/校正叠加显示）、实时趋势 |
 | **数据导出** | CSV 格式（X/Y/Z/B 四列） |
+
+### 基线校正
+
+勾选热力图面板的"基线校正"复选框，系统将对每一行数据使用最小二乘法拟合低阶多项式（默认 3 阶），从原始信号中减去拟合曲线以消除金属块残余磁性导致的基准漂移。截面曲线图中以蓝色实线显示校正后数据、灰色虚线显示原始数据，便于对比。
 
 ### 运行与打包
 
@@ -238,7 +250,7 @@ python host_app/main.py
 # 打包为 exe
 cd host_app
 python build_exe.py
-# 输出: host_app/dist/CUPEC_Controller.exe
+# 输出: host_app/dist/CUPEC_Controller.exe (约 53 MB)
 ```
 
 ---
