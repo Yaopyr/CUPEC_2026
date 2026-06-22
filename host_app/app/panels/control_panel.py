@@ -51,23 +51,20 @@ class ControlPanel(QWidget):
 
         self._status_label = QLabel("未连接")
         self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._status_label.setStyleSheet(
-            "color: #999; font-weight: bold; padding: 4px;"
-            "border: 1px solid #ddd; border-radius: 4px; background: #f8f8f8;"
-        )
+        self._status_label.setProperty("status", "disconnected")
         layout.addWidget(self._status_label)
 
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(6)
 
         self._connect_btn = QPushButton("连接")
-        self._connect_btn.setStyleSheet(self._btn_style("#4CAF50"))
+        self._connect_btn.setProperty("class", "success")
         self._connect_btn.clicked.connect(self._on_connect)
         btn_layout.addWidget(self._connect_btn)
 
         self._disconnect_btn = QPushButton("断开")
         self._disconnect_btn.setEnabled(False)
-        self._disconnect_btn.setStyleSheet(self._btn_style("#f44336"))
+        self._disconnect_btn.setProperty("class", "danger")
         self._disconnect_btn.clicked.connect(self._on_disconnect)
         btn_layout.addWidget(self._disconnect_btn)
 
@@ -123,7 +120,6 @@ class ControlPanel(QWidget):
         layout.addLayout(port_layout)
 
         hint = QLabel("确保 ESP32 与电脑在同一个局域网，查看串口输出获取 IP")
-        hint.setStyleSheet("color: #888; font-size: 11px; padding: 4px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -139,7 +135,7 @@ class ControlPanel(QWidget):
         home_btn = QPushButton("归零")
         home_btn.clicked.connect(lambda: self.command_send.emit(CommandBuilder.home()))
         stop_btn = QPushButton("停止")
-        stop_btn.setStyleSheet(self._btn_style("#ff9800"))
+        stop_btn.setProperty("class", "warning")
         stop_btn.clicked.connect(lambda: self.command_send.emit(CommandBuilder.stop()))
         btn_row.addWidget(home_btn)
         btn_row.addWidget(stop_btn)
@@ -150,13 +146,11 @@ class ControlPanel(QWidget):
         headers = ["轴", "位移(mm)", "速度(Hz)"]
         for i, h in enumerate(headers):
             lb = QLabel(h)
-            lb.setStyleSheet("color: #666; font-weight: bold;")
             grid.addWidget(lb, 0, i)
 
         self._move_spins = {}
         for row, axis in enumerate(["x", "y", "z"], 1):
             label = QLabel(axis.upper())
-            label.setStyleSheet("font-weight: bold; color: #1976D2;")
             grid.addWidget(label, row, 0)
 
             dist = QDoubleSpinBox()
@@ -176,7 +170,6 @@ class ControlPanel(QWidget):
         layout.addLayout(grid)
 
         move_btn = QPushButton("移动")
-        move_btn.setStyleSheet(self._btn_style("#2196F3"))
         move_btn.clicked.connect(self._on_move)
         layout.addWidget(move_btn)
 
@@ -204,7 +197,6 @@ class ControlPanel(QWidget):
 
         def _add_spin(label, key, default, vmin, vmax, row, col, is_int=False):
             lb = QLabel(label)
-            lb.setStyleSheet("color: #555;")
             grid.addWidget(lb, row, col)
             sp = QDoubleSpinBox()
             sp.setRange(vmin, vmax)
@@ -228,13 +220,13 @@ class ControlPanel(QWidget):
 
         btn_row = QHBoxLayout()
         self._start_scan_btn = QPushButton("开始扫描")
-        self._start_scan_btn.setStyleSheet(self._btn_style("#4CAF50"))
+        self._start_scan_btn.setProperty("class", "success")
         self._start_scan_btn.clicked.connect(self._on_start_scan)
         btn_row.addWidget(self._start_scan_btn)
 
         self._stop_scan_btn = QPushButton("终止扫描")
         self._stop_scan_btn.setEnabled(False)
-        self._stop_scan_btn.setStyleSheet(self._btn_style("#f44336"))
+        self._stop_scan_btn.setProperty("class", "danger")
         self._stop_scan_btn.clicked.connect(self._on_stop_scan)
         btn_row.addWidget(self._stop_scan_btn)
 
@@ -252,7 +244,6 @@ class ControlPanel(QWidget):
         self._config_spins = {}
         for i, axis in enumerate(["x", "y", "z"]):
             lb = QLabel(f"{axis.upper()}行程(mm)")
-            lb.setStyleSheet("color: #555;")
             grid.addWidget(lb, 0, i * 2)
             sp = QDoubleSpinBox()
             sp.setRange(1, 9999)
@@ -359,18 +350,16 @@ class ControlPanel(QWidget):
     def set_connection_status(self, connected: bool) -> None:
         if connected:
             self._status_label.setText("已连接")
-            self._status_label.setStyleSheet(
-                "color: #4CAF50; font-weight: bold; padding: 4px;"
-                "border: 1px solid #4CAF50; border-radius: 4px; background: #e8f5e9;"
-            )
+            self._status_label.setProperty("status", "connected")
+            self._status_label.style().unpolish(self._status_label)
+            self._status_label.style().polish(self._status_label)
             self._connect_btn.setEnabled(False)
             self._disconnect_btn.setEnabled(True)
         else:
             self._status_label.setText("未连接")
-            self._status_label.setStyleSheet(
-                "color: #999; font-weight: bold; padding: 4px;"
-                "border: 1px solid #ddd; border-radius: 4px; background: #f8f8f8;"
-            )
+            self._status_label.setProperty("status", "disconnected")
+            self._status_label.style().unpolish(self._status_label)
+            self._status_label.style().polish(self._status_label)
             self._connect_btn.setEnabled(True)
             self._disconnect_btn.setEnabled(False)
 
@@ -391,22 +380,3 @@ class ControlPanel(QWidget):
         f.setBold(True)
         f.setPointSize(10)
         return f
-
-    @staticmethod
-    def _btn_style(color: str) -> str:
-        # 计算一个稍亮的 hover 颜色（RGB 各分量 +25）
-        r = int(color[1:3], 16)
-        g = int(color[3:5], 16)
-        b = int(color[5:7], 16)
-        hr = min(r + 25, 255)
-        hg = min(g + 25, 255)
-        hb = min(b + 25, 255)
-        hover_bg = f"#{hr:02x}{hg:02x}{hb:02x}"
-        return (
-            f"QPushButton {{"
-            f"  background: {color}; color: white; border: none;"
-            f"  padding: 6px 12px; border-radius: 4px; font-weight: bold;"
-            f"}}"
-            f"QPushButton:hover {{ background: {hover_bg}; }}"
-            f"QPushButton:disabled {{ background: #ccc; color: #888; }}"
-        )

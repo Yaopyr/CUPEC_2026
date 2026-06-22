@@ -71,7 +71,6 @@ class HeatmapPanel(QWidget):
 
         self._info_label = QLabel("等待扫描数据...")
         self._info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._info_label.setStyleSheet("color: #888; padding: 4px;")
         layout.addWidget(self._info_label)
 
         self._proxy = pg.SignalProxy(

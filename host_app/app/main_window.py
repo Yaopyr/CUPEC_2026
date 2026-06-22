@@ -42,55 +42,6 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1200, 750)
         self.resize(1400, 850)
 
-        self.setStyleSheet("""
-            QMainWindow { background: #f5f5f5; }
-            QGroupBox {
-                border: 1px solid #ddd; border-radius: 6px;
-                margin-top: 12px; padding-top: 8px;
-                background: white;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                subcontrol-position: top left;
-                padding: 2px 8px;
-            }
-            QComboBox, QDoubleSpinBox, QSpinBox {
-                padding: 3px 6px; border: 1px solid #ccc;
-                border-radius: 3px; background: white;
-            }
-            QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus {
-                border-color: #2196F3;
-            }
-            QPushButton {
-                padding: 5px 12px; border: 1px solid #ccc;
-                border-radius: 4px; background: #fafafa;
-            }
-            QPushButton:hover {
-                background: #e3e3e3;
-            }
-            QPushButton:disabled {
-                background: #f0f0f0; color: #aaa;
-            }
-            QTabWidget::pane {
-                border: 1px solid #ddd; border-radius: 4px;
-                background: white;
-            }
-            QTabBar::tab {
-                padding: 6px 16px;
-                border: 1px solid #ddd;
-                border-bottom: none;
-                border-top-left-radius: 4px;
-                border-top-right-radius: 4px;
-                background: #f0f0f0;
-            }
-            QTabBar::tab:selected {
-                background: white; font-weight: bold;
-            }
-            QSplitter::handle {
-                background: #ddd; width: 2px;
-            }
-        """)
-
         self._splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter.setHandleWidth(2)
 

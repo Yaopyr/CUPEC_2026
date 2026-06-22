@@ -42,12 +42,10 @@ class AnalysisPanel(QWidget):
         for i, name in enumerate(labels):
             row, col = i // 2, (i % 2) * 2
             lb = QLabel(name)
-            lb.setStyleSheet("color: #555; font-size: 11px;")
             layout.addWidget(lb, row, col)
 
             val = QLabel("—")
             val.setAlignment(Qt.AlignmentFlag.AlignRight)
-            val.setStyleSheet("font-weight: bold; color: #1976D2;")
             layout.addWidget(val, row, col + 1)
             self._stat_labels[name] = val
 
