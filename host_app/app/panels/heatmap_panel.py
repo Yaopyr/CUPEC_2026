@@ -1,7 +1,9 @@
 from typing import Optional
 import numpy as np
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QComboBox,
+)
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 
@@ -13,10 +15,12 @@ from app.utils.logger import logger
 class HeatmapPanel(QWidget):
     baseline_toggled = pyqtSignal(bool)
     robust_toggled = pyqtSignal(bool)
+    order_changed = pyqtSignal(int)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._current_data: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+        self._fit_quality: Optional[dict] = None
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -41,6 +45,15 @@ class HeatmapPanel(QWidget):
         )
         self._baseline_cb.toggled.connect(self.baseline_toggled.emit)
         title_row.addWidget(self._baseline_cb)
+
+        self._order_combo = QComboBox()
+        self._order_combo.addItems(["1", "2", "3", "4"])
+        self._order_combo.setCurrentText("3")
+        self._order_combo.setToolTip(
+            "多项式阶数: 1=平面 2=二次曲面 3=三次曲面(默认) 4=四次曲面"
+        )
+        self._order_combo.currentTextChanged.connect(self._on_order_changed)
+        title_row.addWidget(self._order_combo)
 
         self._robust_cb = QCheckBox("鲁棒")
         self._robust_cb.setChecked(True)
@@ -118,10 +131,13 @@ class HeatmapPanel(QWidget):
         self._img_item.setLevels((vmin, vmax))
         self._colorbar.setLevels((vmin, vmax))
 
-        self._info_label.setText(
+        base_text = (
             f"点数: {valid.size} | "
             f"范围: {float(np.nanmin(grid)):.2f} ~ {float(np.nanmax(grid)):.2f} Gs"
         )
+        if self._fit_quality and self._fit_quality.get("r_squared", 0) > 0:
+            base_text += f" | R²={self._fit_quality['r_squared']:.3f}"
+        self._info_label.setText(base_text)
 
     def _on_mouse_moved(self, evt) -> None:
         pos = evt[0]
@@ -146,4 +162,15 @@ class HeatmapPanel(QWidget):
     def clear(self) -> None:
         self._img_item.clear()
         self._current_data = None
+        self._fit_quality = None
         self._info_label.setText("等待扫描数据...")
+
+    def set_fit_quality(self, quality: Optional[dict]) -> None:
+        """存储拟合质量指标，供下一次 update_heatmap 显示使用。"""
+        self._fit_quality = quality
+
+    def _on_order_changed(self, text: str) -> None:
+        try:
+            self.order_changed.emit(int(text))
+        except ValueError:
+            pass

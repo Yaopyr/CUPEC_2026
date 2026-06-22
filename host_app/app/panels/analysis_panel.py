@@ -26,6 +26,7 @@ class AnalysisPanel(QWidget):
         layout.setSpacing(6)
 
         layout.addWidget(self._create_stats_group())
+        layout.addWidget(self._create_quality_group())
         layout.addWidget(self._create_section_group())
         layout.addWidget(self._create_trend_group())
         layout.addStretch()
@@ -48,6 +49,26 @@ class AnalysisPanel(QWidget):
             val.setAlignment(Qt.AlignmentFlag.AlignRight)
             layout.addWidget(val, row, col + 1)
             self._stat_labels[name] = val
+
+        return g
+
+    def _create_quality_group(self) -> QGroupBox:
+        g = QGroupBox("拟合质量")
+        g.setFont(self._section_font())
+        layout = QGridLayout(g)
+        layout.setSpacing(4)
+
+        quality_labels = ["R²", "残差RMS(Gs)", "降权比", "迭代次数"]
+        self._quality_labels: dict[str, QLabel] = {}
+        for i, name in enumerate(quality_labels):
+            row, col = i // 2, (i % 2) * 2
+            lb = QLabel(name)
+            layout.addWidget(lb, row, col)
+
+            val = QLabel("—")
+            val.setAlignment(Qt.AlignmentFlag.AlignRight)
+            layout.addWidget(val, row, col + 1)
+            self._quality_labels[name] = val
 
         return g
 
@@ -108,8 +129,25 @@ class AnalysisPanel(QWidget):
             val = stats.get(stat_key, "—")
             if isinstance(val, float):
                 self._stat_labels[label_key].setText(f"{val:.3f}")
+            elif val is None:
+                self._stat_labels[label_key].setText("—")
             else:
                 self._stat_labels[label_key].setText(str(val))
+
+        quality_map = {
+            "r_squared": "R²",
+            "rms_residual": "残差RMS(Gs)",
+            "downweighted": "降权比",
+            "fit_iterations": "迭代次数",
+        }
+        for stat_key, label_key in quality_map.items():
+            val = stats.get(stat_key, "—")
+            if isinstance(val, float):
+                self._quality_labels[label_key].setText(f"{val:.3f}")
+            elif val is None:
+                self._quality_labels[label_key].setText("—")
+            else:
+                self._quality_labels[label_key].setText(str(val))
 
     def update_scan_data(
         self, x: np.ndarray, y: np.ndarray, grid: np.ndarray,
@@ -264,6 +302,8 @@ class AnalysisPanel(QWidget):
 
     def clear(self) -> None:
         for lb in self._stat_labels.values():
+            lb.setText("—")
+        for lb in self._quality_labels.values():
             lb.setText("—")
         self._section_plot.clear()
         self._trend_plot.clear()

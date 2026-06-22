@@ -25,6 +25,7 @@ class DataStore(QObject):
         self._scan_count: int = 0
         self._baseline_corrector = BaselineCorrector(order=3)
         self._baseline_enabled: bool = False
+        self._baseline_quality: Optional[dict] = None
 
     @property
     def is_scanning(self) -> bool:
@@ -69,6 +70,10 @@ class DataStore(QObject):
     @baseline_robust.setter
     def baseline_robust(self, value: bool) -> None:
         self._baseline_corrector.robust = value
+
+    @property
+    def baseline_quality(self) -> Optional[dict]:
+        return self._baseline_quality
 
     def start_scan(self) -> None:
         self._scan_points.clear()
@@ -128,8 +133,10 @@ class DataStore(QObject):
     def get_statistics(self) -> dict:
         if not self._scan_points:
             return {
-                "count": 0, "min": 0, "max": 0, "mean": 0,
-                "std": 0, "p2p": 0, "median": 0,
+                "count": 0, "min": None, "max": None, "mean": None,
+                "std": None, "p2p": None, "median": None,
+                "r_squared": None, "rms_residual": None,
+                "downweighted": None, "fit_iterations": None,
             }
         bs = np.array([p.b for p in self._scan_points])
         return {
@@ -140,13 +147,17 @@ class DataStore(QObject):
             "std": float(np.nanstd(bs)),
             "p2p": float(np.nanmax(bs) - np.nanmin(bs)),
             "median": float(np.nanmedian(bs)),
+            "r_squared": None,
+            "rms_residual": None,
+            "downweighted": None,
+            "fit_iterations": None,
         }
 
     def get_corrected_heatmap_data(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """获取 2D 多项式曲面基线校正后的热力图数据。
 
         对整幅网格拟合 poly(X,Y) 曲面，一次消除 X、Y 两个方向的基准漂移。
-        默认为鲁棒迭代加权模式，防止伤信号拉偏基线。
+        默认为 Tukey Biweight 鲁棒迭代加权模式，防止伤信号拉偏基线。
 
         Returns
         -------
@@ -154,8 +165,10 @@ class DataStore(QObject):
         """
         x, y, grid = self.get_heatmap_data()
         if grid.size == 0:
+            self._baseline_quality = None
             return x, y, grid
-        corrected, _baseline = self._baseline_corrector.correct_grid_2d(x, y, grid)
+        corrected, _baseline, metrics = self._baseline_corrector.correct_grid_2d_with_metrics(x, y, grid)
+        self._baseline_quality = metrics
         return x, y, corrected
 
     def get_corrected_statistics(self) -> dict:
@@ -172,7 +185,7 @@ class DataStore(QObject):
                 "count": 0, "min": 0, "max": 0, "mean": 0,
                 "std": 0, "p2p": 0, "median": 0,
             }
-        return {
+        stats = {
             "count": len(valid),
             "min": float(np.nanmin(valid)),
             "max": float(np.nanmax(valid)),
@@ -181,6 +194,19 @@ class DataStore(QObject):
             "p2p": float(np.nanmax(valid) - np.nanmin(valid)),
             "median": float(np.nanmedian(valid)),
         }
+        if self._baseline_quality:
+            stats.update({
+                "r_squared": self._baseline_quality["r_squared"],
+                "rms_residual": self._baseline_quality["rms_residual"],
+                "downweighted": self._baseline_quality["downweighted_ratio"],
+                "fit_iterations": self._baseline_quality["actual_iterations"],
+            })
+        else:
+            stats.update({
+                "r_squared": None, "rms_residual": None,
+                "downweighted": None, "fit_iterations": None,
+            })
+        return stats
 
     def clear(self) -> None:
         self._scan_points.clear()

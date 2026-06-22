@@ -84,6 +84,7 @@ class MainWindow(QMainWindow):
 
         self._heatmap_panel.baseline_toggled.connect(self._on_baseline_toggled)
         self._heatmap_panel.robust_toggled.connect(self._on_robust_toggled)
+        self._heatmap_panel.order_changed.connect(self._on_order_changed)
 
     def _init_comm(self) -> None:
         self._serial_comm = SerialComm()
@@ -213,6 +214,7 @@ class MainWindow(QMainWindow):
             x, y, grid = self._data_store.get_heatmap_data()
         if grid.size > 0:
             self._heatmap_panel.update_heatmap(x, y, grid)
+            self._heatmap_panel.set_fit_quality(self._data_store.baseline_quality)
 
     def _refresh_analysis(self) -> None:
         if self._data_store.baseline_enabled:
@@ -253,6 +255,13 @@ class MainWindow(QMainWindow):
             self._refresh_heatmap()
             self._refresh_analysis()
         logger.info(f"Robust fitting {'enabled' if enabled else 'disabled'}")
+
+    def _on_order_changed(self, order: int) -> None:
+        self._data_store.baseline_order = order
+        if self._data_store.baseline_enabled:
+            self._refresh_heatmap()
+            self._refresh_analysis()
+        logger.info(f"Baseline order changed to {order}")
 
     def _on_idle_data(self, data: IdleData) -> None:
         self._last_idle_values.append(data.field_gs)
