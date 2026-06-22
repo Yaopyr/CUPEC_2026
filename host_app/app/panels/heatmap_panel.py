@@ -53,11 +53,9 @@ class HeatmapPanel(QWidget):
             "多项式阶数: 1=平面 2=二次曲面 3=三次曲面(默认) 4=四次曲面"
         )
         self._order_combo.currentTextChanged.connect(self._on_order_changed)
-        # 修复 qt-material light 主题下下拉列表文字不可见的问题
-        self._order_combo.view().setStyleSheet(
-            "color: #212121; background: #FFFFFF;"
-        )
         title_row.addWidget(self._order_combo)
+        # 修复 qt-material light 主题下下拉列表文字不可见
+        self._fix_combo_popup_style(self._order_combo)
 
         self._robust_cb = QCheckBox("鲁棒")
         self._robust_cb.setChecked(True)
@@ -178,3 +176,19 @@ class HeatmapPanel(QWidget):
             self.order_changed.emit(int(text))
         except ValueError:
             pass
+
+    @staticmethod
+    def _fix_combo_popup_style(combo: QComboBox) -> None:
+        """修复 qt-material light 主题下 QComboBox 弹出列表文字不可见。
+
+        qt-material 全局样式可能将 QAbstractItemView 的前景色设为
+        浅色，与浅色背景同化。在控件级样式表中加上更强权重的覆盖。
+        """
+        combo.setStyleSheet(combo.styleSheet() + """
+            QAbstractItemView {
+                color: #212121;
+                background-color: #FFFFFF;
+                selection-background-color: #1976D2;
+                selection-color: #FFFFFF;
+            }
+        """)
