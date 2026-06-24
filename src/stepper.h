@@ -35,6 +35,7 @@ private:
     bool _dirInverted;             // 方向反转标志
     long _currentPos;
     long _targetPos;
+    long _rawTargetPos;            // moveTo() 原始入参，补偿前保存；到站时归位用，防止补偿累积漂移
     long _direction;               // 1=正转 / -1=反转
     float _freqHz;                 // 目标巡航频率
     float _actualFreqHz;           // 当前实际输出频率（已校准 LEDC 取整误差）

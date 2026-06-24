@@ -350,7 +350,8 @@ update() 被 main loop 每帧调用（最大可行速率）
 │
 ├─ 到达检测
 │   if _currentPos >= _targetPos (正转) 或 <= (反转)
-│       → 停止 PWM, _moving = false, 状态机归零
+│       → 停止 PWM, _moving = false
+│       → _currentPos = _rawTargetPos （归位到补偿前的原始目标，防止补偿累积漂移）
 │
 ├─ 方向切换
 │   ├─ 停止 PWM
@@ -375,7 +376,10 @@ update() 被 main loop 每帧调用（最大可行速率）
 ```
 moveTo(targetSteps)
 │
+├─ 保存原始目标: _rawTargetPos = targetSteps
+│
 ├─ 同向? → 直接设置 _targetPos, 开始运动
+│   补偿后 _targetPos 可能大于 targetSteps（高频追加步数）
 │
 ├─ 反向? (target > pos 但当前 dir < 0, 或反之)
 │   └─ 停止 PWM, 等待 MOTOR_DIR_SWITCH_DELAY_US, 切换 DIR, 启动新运动
@@ -386,6 +390,8 @@ moveTo(targetSteps)
 ### 7.6 高速速度补偿
 
 高频运行时 LEDC 频率切换毛刺会导致实际步数少于预期。系统根据目标频率自动补偿：
+
+补偿仅在 `_targetPos`（物理驱动目标）上追加步数，`_rawTargetPos` 始终保存调用者传入的原始目标值。到站时 `_currentPos` 归位到 `_rawTargetPos`，确保补偿不会在多次 `moveTo()` 调用间累积漂移。
 
 | 频率范围 | 补偿系数 | 说明 |
 |---------|---------|------|
@@ -509,7 +515,7 @@ processIncomingCommand(cmd)
 ### 8.5 坐标系统
 
 - **软件零点 (0,0,0)**：由 `home` 命令设置，所有轴归位到此位置
-- **位置追踪**：`_currentPos`（步数）←→ `_stepsToMm()` (毫米)
+- **位置追踪**：`_currentPos`（步数）←→ `_stepsToMm()` (毫米)；`_rawTargetPos` 保存原始目标防止补偿累积
 - **home 偏移**：扫描启动时记录当前全局位置 → 扫描结束后可恢复
 - **纯软件限位**：无物理限位开关，通过 `平台尺寸 × STEPS_PER_MM` 钳位
 

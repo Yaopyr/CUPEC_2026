@@ -12,6 +12,7 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _dirInverted(false)
     , _currentPos(0)
     , _targetPos(0)
+    , _rawTargetPos(0)
     , _direction(1)
     , _freqHz(MOTOR_DEFAULT_FREQ_HZ)
     , _actualFreqHz(MOTOR_DEFAULT_FREQ_HZ)
@@ -142,6 +143,7 @@ void Stepper::moveTo(long targetSteps)
         return;
 
     _targetPos = targetSteps;
+    _rawTargetPos = targetSteps;
     _moving = true;
     _ramping = true;
     _decelerating = false;
@@ -170,6 +172,7 @@ void Stepper::moveTo(long targetSteps)
             _targetPos += _direction * compSteps;
 
         // 补偿不允许越过零点（平台坐标不允许为负），否则行间返回时物理位置会偏出零位
+        // 注意：只钳位 _targetPos（物理驱动目标），_rawTargetPos 保留入参原值用于到站归位
         if (targetSteps >= 0 && _targetPos < 0)
             _targetPos = 0;
     }
@@ -212,10 +215,11 @@ void Stepper::update()
         stepsTaken = remaining;
     _currentPos += stepsTaken * _direction;
 
-    // 到达目标 → 停止
+    // 到达补偿目标（_targetPos）→ 停止 PWM，并将 _currentPos 归位到 _rawTargetPos
+    // 归位到原始目标值防止补偿步数随多次 moveTo() 累积漂移
     if (_direction > 0 && _currentPos >= _targetPos)
     {
-        _currentPos = _targetPos;
+        _currentPos = _rawTargetPos;
         _stopPWM();
         _moving = false;
         _ramping = false;
@@ -224,7 +228,7 @@ void Stepper::update()
     }
     else if (_direction < 0 && _currentPos <= _targetPos)
     {
-        _currentPos = _targetPos;
+        _currentPos = _rawTargetPos;
         _stopPWM();
         _moving = false;
         _ramping = false;
