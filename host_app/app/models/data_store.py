@@ -208,6 +208,58 @@ class DataStore(QObject):
             })
         return stats
 
+    def get_corrected_point_values(self) -> list[float]:
+        """获取每个扫描点经 2D 基线校正后的 B 值。
+
+        将原始点映射到校正后网格的对应单元，始终运行校正，
+        不受 UI 中 baseline_enabled 开关影响。
+        """
+        if not self._scan_points:
+            return []
+
+        x, y, grid_raw = self.get_heatmap_data()
+        if grid_raw.size == 0:
+            return [p.b for p in self._scan_points]
+
+        corrected, _baseline, metrics = (
+            self._baseline_corrector.correct_grid_2d_with_metrics(x, y, grid_raw)
+        )
+
+        # 诊断：对比原始值与校正值
+        raw_vals = grid_raw[~np.isnan(grid_raw)]
+        corr_vals = corrected[~np.isnan(grid_raw)]
+        if len(raw_vals) > 0 and len(corr_vals) > 0:
+            max_diff = float(np.nanmax(np.abs(raw_vals - corr_vals)))
+            logger.info(
+                f"CSV基线校正: metrics={ {k: v for k, v in metrics.items() if k != 'n_valid'} }, "
+                f"raw=[{float(np.nanmin(raw_vals)):.4f}, {float(np.nanmax(raw_vals)):.4f}], "
+                f"corr=[{float(np.nanmin(corr_vals)):.4f}, {float(np.nanmax(corr_vals)):.4f}], "
+                f"max_diff={max_diff:.4f}"
+            )
+
+        x_to_idx = {float(xv): i for i, xv in enumerate(x)}
+        y_to_idx = {float(yv): i for i, yv in enumerate(y)}
+
+        result: list[float] = []
+        miss_count = 0
+        for p in self._scan_points:
+            col = x_to_idx.get(float(p.x))
+            row = y_to_idx.get(float(p.y))
+            if col is not None and row is not None:
+                val = corrected[row, col]
+                result.append(float(val) if not np.isnan(val) else p.b)
+            else:
+                miss_count += 1
+                result.append(p.b)
+
+        if miss_count > 0:
+            logger.warning(
+                f"CSV导出: {miss_count}/{len(self._scan_points)} "
+                f"个点无法映射到校正网格"
+            )
+
+        return result
+
     def clear(self) -> None:
         self._scan_points.clear()
         self._scan_count = 0

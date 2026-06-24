@@ -315,11 +315,15 @@ class MainWindow(QMainWindow):
             path = default_path
 
         try:
+            corrected = self._data_store.get_corrected_point_values()
             with open(path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
-                writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "B(Gs)"])
-                for p in points:
-                    writer.writerow([f"{p.x:.1f}", f"{p.y:.1f}", f"{p.z:.1f}", f"{p.b:.3f}"])
+                writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "B(Gs)", "B_corrected(Gs)"])
+                for i, p in enumerate(points):
+                    writer.writerow([
+                        f"{p.x:.1f}", f"{p.y:.1f}", f"{p.z:.1f}",
+                        f"{p.b:.3f}", f"{corrected[i]:.3f}",
+                    ])
             self._status_bar.showMessage(f"数据已导出: {path}", 5000)
             logger.info(f"Data exported: {path} ({len(points)} points)")
         except Exception as e:

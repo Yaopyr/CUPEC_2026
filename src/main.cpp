@@ -87,6 +87,7 @@ void setup()
     motorY.begin();
     motorY.invertDirection(true);
     motorZ.begin();
+    motorZ.enable();  // Z 轴开机即锁定，全程保持使能防止重力下坠
 
     scanner.begin(&motorX, &motorY, &motorZ);
     scanner.setSpeed(MOTOR_DEFAULT_FREQ_HZ);

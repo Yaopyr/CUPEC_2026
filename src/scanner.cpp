@@ -515,7 +515,7 @@ void Scanner::_cmdStop()
 {
     if (_x) { _x->stop(); _x->disable(); }
     if (_y) { _y->stop(); _y->disable(); }
-    if (_z) { _z->stop(); _z->disable(); }
+    if (_z) { _z->stop(); }  // Z 轴锁定，不释放使能
     _phase = PHASE_IDLE;
     _pointScan = false;
     _lineScanActive = false;
@@ -596,7 +596,7 @@ void Scanner::_completeScan()
 {
     if (_x) { _x->disable(); }
     if (_y) _y->disable();
-    if (_z) _z->disable();
+    // Z 轴全局锁定，扫描完成后保持使能
     _phase = PHASE_COMPLETE;
     _pointScan = false;
     _lineScanActive = false;
