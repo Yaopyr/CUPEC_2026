@@ -3,13 +3,17 @@
  * 
  * 三叶风扇状 TMR2652 探头 管道内部 MFL 探伤
  * 
- * 接线参考:
- *   UART0 (USB)          -> 上位机 Python
+ * 接线参考 (基于主控PCB网表):
+ *   USB (UART0)          -> 上位机 Python
  *   UART1 (HMI屏 TX/RX)  -> GPIO7(TX) / GPIO8(RX) 接淘晶驰 X570
- *   ADC1 (12-bit 0-3.3V) -> TMR2652 差分输入
- *     GPIO4 (ADC1_CH3)   -> 探头A VOUT   GPIO1  (ADC1_CH0) -> 探头A VREF
- *     GPIO5 (ADC1_CH4)   -> 探头B VOUT   GPIO2  (ADC1_CH1) -> 探头B VREF
- *     GPIO6 (ADC1_CH5)   -> 探头C VOUT   GPIO3  (ADC1_CH2) -> 探头C VREF
+ *   I2C (GPIO9=SDA, GPIO10=SCL) -> 2x ADS1115 16位外部ADC
+ *     U1(addr=0x48, ADDR=GND):
+ *       AIN0-AIN1 -> H1(探头A VOUT/VREF)
+ *       AIN2-AIN3 -> H2(探头B VOUT/VREF)
+ *     U2(addr=0x49, ADDR=VCC):
+ *       AIN0-AIN1 -> H3(探头C VOUT/VREF)
+ *   传感器连接器 H1/H2/H3 (4P, 2.54mm):
+ *     Pin1=VOUT  Pin2=VCC(3.3V)  Pin3=VREF  Pin4=GND
  *   Z轴步进电机:
  *     GPIO16=STEP  GPIO17=DIR  GPIO18=ENABLE
  *     GPIO38=MIN限位(归零)  GPIO39=MAX限位(行程)
@@ -17,6 +21,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <Adafruit_ADS1X15.h>
 
 // ============================================================
 // 调试开关
@@ -46,8 +51,6 @@
 #define WAVE_BUF_SIZE       256       // 波形缓冲区深度
 #define SAMPLE_INTERVAL_MS  50        // 采样间隔 ms
 #define DAMAGE_MAX_COUNT    7         // 最大损伤记录数
-#define ADC_MAX_RAW         4095.0f   // ESP32 12-bit ADC
-#define ADC_VREF_V          3.3f      // ADC 参考电压
 
 // ============================================================
 // 引脚定义
@@ -57,13 +60,11 @@
 #define HMI_TX_PIN          7
 #define HMI_RX_PIN          8
 
-// --- ADC: TMR2652 差分输入 ---
-#define ADC_PIN_A_VOUT      4    // 探头A 信号  (ADC1_CH3)
-#define ADC_PIN_A_VREF      1    // 探头A 参考  (ADC1_CH0)
-#define ADC_PIN_B_VOUT      5    // 探头B 信号  (ADC1_CH4)
-#define ADC_PIN_B_VREF      2    // 探头B 参考  (ADC1_CH1)
-#define ADC_PIN_C_VOUT      6    // 探头C 信号  (ADC1_CH5)
-#define ADC_PIN_C_VREF      3    // 探头C 参考  (ADC1_CH2)
+// --- I2C (ADS1115) ---
+#define I2C_SDA_PIN         9
+#define I2C_SCL_PIN         10
+#define ADS1115_ADDR_U1     0x48    // ADDR→GND, 读探头A/B
+#define ADS1115_ADDR_U2     0x49    // ADDR→VCC, 读探头C
 
 // --- Z 轴步进电机 ---
 #define Z_STEP_PIN          16
@@ -91,14 +92,13 @@
 #define HMI_T2              2   // 警报文字 "警报，检测到异常数值"/""
 
 // 波形控件 (s) — 实际ID与HMI项目一致
-// s0: 极坐标(ID=6, 3通道)  s1: 探头A(ID=7)  s2: 探头B(ID=8)  s3: 探头C(ID=9)
-#define HMI_S0              6
-#define HMI_S1              7
-#define HMI_S2              8
-#define HMI_S3              9
+// s1: 探头A(ID=6)  s2: 探头B(ID=7)  s3: 探头C(ID=8)
+#define HMI_S1              6
+#define HMI_S2              7
+#define HMI_S3              8
 
 // 损伤记录 Number 控件起始 ID (7行×4列)
-// 序号: n6~n12  角度: n13~n19  宽度: n20~n26  轴向: n27~n33
+// 索引: n6~n12  角度: n13~n19  宽度: n20~n26  轴向: n27~n33
 #define HMI_DMG_INDEX_BASE  6
 #define HMI_DMG_ANGLE_BASE  13
 #define HMI_DMG_WIDTH_BASE  20
@@ -113,13 +113,16 @@
 // 全局状态
 // ============================================================
 
+// 两个 ADS1115 芯片, 共享 I2C 总线
+Adafruit_ADS1115 ads1;  // U1, addr=0x48, 探头A+B
+Adafruit_ADS1115 ads2;  // U2, addr=0x49, 探头C
+
 struct SystemState {
     // 磁场数据 (mT)
     float probe_mT[3];
 
-    // 原始ADC值 (调试用)
-    uint16_t raw_vout[3];
-    uint16_t raw_vref[3];
+    // 原始ADC值 (ADS1115 16-bit 差分, 调试用)
+    int16_t raw_vout[3];
 
     // Z 轴
     float z_position_mm;
@@ -128,8 +131,10 @@ struct SystemState {
 
     // 记录状态
     bool recording;
+    bool recording_paused;       // b4 暂停中 (不清除波形)
     unsigned long recording_start_ms;
     unsigned long frozen_elapsed_sec;
+    unsigned long paused_elapsed_sec;  // 暂停时锁定的时长
     unsigned long sample_count;
 
     // 电机参数 (来自 scan_line 命令)
@@ -177,8 +182,6 @@ bool z_moving;
 // 前向声明
 // ============================================================
 void init_hardware();
-float readRawDifferentialVoltage(uint8_t vout_pin, uint8_t vref_pin, uint16_t &raw_vout, uint16_t &raw_vref);
-float readMagneticField(float diffVoltage);
 void read_all_probes();
 void send_hmi_command(const char *format, ...);
 void send_data_to_hmi();
@@ -206,16 +209,26 @@ void init_hardware() {
     Serial1.begin(HMI_BAUDRATE, SERIAL_8N1, HMI_RX_PIN, HMI_TX_PIN);
     Serial.println("[INIT] UART1 (HMI) ready @ 115200 bps");
 
-    // -- ADC --
-    analogReadResolution(12);
-    analogSetAttenuation(ADC_11db);        // 0-3.3V 量程
-    adcAttachPin(ADC_PIN_A_VOUT);
-    adcAttachPin(ADC_PIN_A_VREF);
-    adcAttachPin(ADC_PIN_B_VOUT);
-    adcAttachPin(ADC_PIN_B_VREF);
-    adcAttachPin(ADC_PIN_C_VOUT);
-    adcAttachPin(ADC_PIN_C_VREF);
-    Serial.println("[INIT] ADC ready (12-bit, 0-3.3V)");
+    // -- I2C + ADS1115 --
+    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+    Wire.setClock(400000);  // 400kHz Fast I2C
+
+    bool ok1 = ads1.begin(ADS1115_ADDR_U1, &Wire);
+    bool ok2 = ads2.begin(ADS1115_ADDR_U2, &Wire);
+    if (ok1 && ok2) {
+        Serial.println("[INIT] ADS1115 x2 detected OK");
+    } else {
+        Serial.printf("[INIT] ADS1115 detect: U1=%d U2=%d\n", ok1, ok2);
+    }
+
+    // 增益: GAIN_ONE = ±4.096V, 适合 TMR2652 输出范围
+    ads1.setGain(GAIN_ONE);
+    ads2.setGain(GAIN_ONE);
+    // 数据率: 860 SPS 最高速
+    ads1.setDataRate(RATE_ADS1115_860SPS);
+    ads2.setDataRate(RATE_ADS1115_860SPS);
+
+    Serial.println("[INIT] ADS1115 configured (GAIN_ONE, 860SPS)");
 
     // -- 电机 --
 #if MOTOR_ENABLED
@@ -278,55 +291,40 @@ void init_hardware() {
 
 // ============================================================
 // ADC 差分电压读取 (TMR2652: VOUT - VREF)
-// 对应参考代码 Sensor::readRawDifferentialVoltage()
-// 差分读取 VOUT-VREF, 返回电压(V)
+// ADS1115 差分电压读取 (16-bit ADC via I2C)
+// GAIN_ONE: ±4.096V, 1 LSB = 0.125mV
 // ============================================================
-float readRawDifferentialVoltage(uint8_t vout_pin, uint8_t vref_pin,
-                                  uint16_t &raw_vout, uint16_t &raw_vref) {
-    raw_vout = analogRead(vout_pin);
-    raw_vref = analogRead(vref_pin);
-
-    float vout_v = raw_vout * ADC_VREF_V / ADC_MAX_RAW;
-    float vref_v = raw_vref * ADC_VREF_V / ADC_MAX_RAW;
-
-    float diffVoltage = vout_v - vref_v;
-    return diffVoltage;
+float adc_to_voltage(int16_t raw) {
+    // GAIN_ONE: ±4.096V, 1 LSB = 0.125 mV
+    return raw * 0.000125f;
 }
 
 // ============================================================
-// 电压转磁场 (差分 V → Gauss)
-// 对应参考代码 Sensor::readMagneticField()
-// diffVoltage * 1000 / TMR_SENSITIVITY = Gauss
-// ============================================================
-float readMagneticField(float diffVoltage) {
-    // 零磁场时 VOUT≈VREF, 差分电压接近零
-    // 差分电压(mV) / 灵敏度(mV/Gs) = 磁场(Gs)
-    float fieldGs = (diffVoltage * 1000.0f) / TMR_SENSITIVITY;
-    return fieldGs;
-}
-
-// ============================================================
-// 读取全部探头磁场 (Gauss 转 mT 用于 HMI 显示)
+// 读取全部探头磁场 (ADS1115 差分 → Gauss → mT)
 // ============================================================
 void read_all_probes() {
+    int16_t raw;
     float diffV, fieldGs;
 
-    // 探头 A
-    diffV = readRawDifferentialVoltage(ADC_PIN_A_VOUT, ADC_PIN_A_VREF,
-                                        sys_state.raw_vout[0], sys_state.raw_vref[0]);
-    fieldGs = readMagneticField(diffV);
-    sys_state.probe_mT[0] = fieldGs * 0.1f;    // 1 Gs = 0.1 mT
+    // 探头 A (U1: AIN0-AIN1)
+    raw = ads1.readADC_Differential_0_1();
+    diffV = adc_to_voltage(raw);
+    sys_state.raw_vout[0] = raw;
+    fieldGs = (diffV * 1000.0f) / TMR_SENSITIVITY;
+    sys_state.probe_mT[0] = fieldGs * 0.1f;
 
-    // 探头 B
-    diffV = readRawDifferentialVoltage(ADC_PIN_B_VOUT, ADC_PIN_B_VREF,
-                                        sys_state.raw_vout[1], sys_state.raw_vref[1]);
-    fieldGs = readMagneticField(diffV);
+    // 探头 B (U1: AIN2-AIN3)
+    raw = ads1.readADC_Differential_2_3();
+    diffV = adc_to_voltage(raw);
+    sys_state.raw_vout[1] = raw;
+    fieldGs = (diffV * 1000.0f) / TMR_SENSITIVITY;
     sys_state.probe_mT[1] = fieldGs * 0.1f;
 
-    // 探头 C
-    diffV = readRawDifferentialVoltage(ADC_PIN_C_VOUT, ADC_PIN_C_VREF,
-                                        sys_state.raw_vout[2], sys_state.raw_vref[2]);
-    fieldGs = readMagneticField(diffV);
+    // 探头 C (U2: AIN0-AIN1)
+    raw = ads2.readADC_Differential_0_1();
+    diffV = adc_to_voltage(raw);
+    sys_state.raw_vout[2] = raw;
+    fieldGs = (diffV * 1000.0f) / TMR_SENSITIVITY;
     sys_state.probe_mT[2] = fieldGs * 0.1f;
 }
 
@@ -366,8 +364,6 @@ void push_wave_to_hmi() {
         int16_t val = wave_buffer[ch][idx];
         // s1/s2/s3 各单通道波形 (ID=7,8,9)
         send_hmi_command("add %d,0,%d", HMI_S1 + ch, val);
-        // s0 极坐标三通道 (ID=6)
-        send_hmi_command("add %d,%d,%d", HMI_S0, ch, val);
     }
 }
 
@@ -376,16 +372,19 @@ void push_wave_to_hmi() {
 // ============================================================
 void send_data_to_hmi() {
     unsigned long elapsed;
-    if (sys_state.recording) {
+    if (sys_state.recording && !sys_state.recording_paused) {
         elapsed = (millis() - sys_state.recording_start_ms) / 1000;
+    } else if (sys_state.recording && sys_state.recording_paused) {
+        // 暂停中: 显示冻结的时长
+        elapsed = (sys_state.paused_elapsed_sec - sys_state.recording_start_ms) / 1000;
     } else {
         elapsed = sys_state.frozen_elapsed_sec;
     }
 
-    // 探头磁场数值 (mT * 10)
-    send_hmi_command("n%d.val=%ld", HMI_N0, (long)(sys_state.probe_mT[0] * 10.0f));
-    send_hmi_command("n%d.val=%ld", HMI_N1, (long)(sys_state.probe_mT[1] * 10.0f));
-    send_hmi_command("n%d.val=%ld", HMI_N2, (long)(sys_state.probe_mT[2] * 10.0f));
+    // 三探头磁场 mT (×100, HMI设2位小数)
+    send_hmi_command("n0.val=%d", (int)(sys_state.probe_mT[0] * 100.0f));
+    send_hmi_command("n1.val=%d", (int)(sys_state.probe_mT[1] * 100.0f));
+    send_hmi_command("n2.val=%d", (int)(sys_state.probe_mT[2] * 100.0f));
 
     // 采样点数 & 时长
     send_hmi_command("n%d.val=%lu", HMI_N3, sys_state.sample_count);
@@ -446,6 +445,24 @@ void process_json_command(const char *json_str) {
 
     } else if (strcmp(cmd, "config") == 0) {
         Serial.println("{\"cmd\":\"config\",\"status\":\"ok\"}");
+
+    } else if (strcmp(cmd, "pause") == 0) {
+        // b4 按钮: 暂停/恢复切换
+        if (!sys_state.recording) {
+            Serial.println("{\"cmd\":\"pause\",\"status\":\"not_recording\"}");
+        } else if (sys_state.recording_paused) {
+            // 恢复录制
+            sys_state.recording_paused = false;
+            sys_state.recording_start_ms += (millis() - sys_state.paused_elapsed_sec);  // 补偿暂停时间，使 elapsed 连续
+            send_hmi_command("t%d.txt=\"\\xD5\\xFD\\xD4\\xDA\\xBC\\xC7\\xC2\\xBC\"", HMI_T1);  // 正在记录
+            Serial.println("{\"cmd\":\"pause\",\"status\":\"resumed\"}");
+        } else {
+            // 暂停录制
+            sys_state.recording_paused = true;
+            sys_state.paused_elapsed_sec = millis();  // 记录暂停时刻
+            send_hmi_command("t%d.txt=\"\\xD2\\xD1\\xD4\\xDD\\xCD\\xA3\"", HMI_T1);  // 已暂停
+            Serial.println("{\"cmd\":\"pause\",\"status\":\"paused\"}");
+        }
 
     } else {
         Serial.printf("{\"cmd\":\"%s\",\"status\":\"unknown\"}\n", cmd);
@@ -616,6 +633,9 @@ void stop_recording() {
 // 损伤检测
 // ============================================================
 void update_damage_detection() {
+    // 只在录制时检测损伤
+    if (!sys_state.recording) return;
+
     // 检查三探头是否低于阈值
     for (int p = 0; p < 3; p++) {
         float probe_mt = sys_state.probe_mT[p];
@@ -700,10 +720,6 @@ void push_damage_to_hmi() {
 // 清空波形显示
 // ============================================================
 void reset_wave_display() {
-    // 清空s0极坐标三通道 (ID=6)
-    send_hmi_command("cle %d,0", HMI_S0);
-    send_hmi_command("cle %d,1", HMI_S0);
-    send_hmi_command("cle %d,2", HMI_S0);
     // 清空s1/s2/s3单通道 (ID=7,8,9)
     send_hmi_command("cle %d,0", HMI_S1);
     send_hmi_command("cle %d,0", HMI_S2);
@@ -760,20 +776,26 @@ void setup() {
     // 诊断: 紧跟BOOT OK后测试 n0/n1/n2/波形 (init之前)
     // 用与BOOT OK完全相同的 Serial1.print() + 内嵌\\xFF 方式
     // ====================================================
-    Serial1.print("n12.val=555\xFF\xFF\xFF");
+    Serial1.print("n0.val=555\xFF\xFF\xFF");
     delay(200);
-    Serial1.print("n13.val=666\xFF\xFF\xFF");
+    Serial1.print("n1.val=666\xFF\xFF\xFF");
     delay(200);
-    Serial1.print("n14.val=777\xFF\xFF\xFF");
+    Serial1.print("n2.val=777\xFF\xFF\xFF");
     delay(200);
-    // 波形测试 — s1 ID=7, 用 add 7,0,val 格式
-    Serial1.print("cle 7,0\xFF\xFF\xFF");
+    // 波形测试 — s1=6, s2=7, s3=8
+    Serial1.print("cle 6,0\xFF\xFF\xFF");
     delay(50);
-    Serial1.print("add 7,0,40\xFF\xFF\xFF");
+    Serial1.print("add 6,0,30\xFF\xFF\xFF");
     delay(50);
-    Serial1.print("add 7,0,80\xFF\xFF\xFF");
+    Serial1.print("add 6,0,60\xFF\xFF\xFF");
     delay(50);
-    Serial1.print("add 7,0,60\xFF\xFF\xFF");
+    Serial1.print("add 7,0,50\xFF\xFF\xFF");
+    delay(50);
+    Serial1.print("add 7,0,70\xFF\xFF\xFF");
+    delay(50);
+    Serial1.print("add 8,0,40\xFF\xFF\xFF");
+    delay(50);
+    Serial1.print("add 8,0,80\xFF\xFF\xFF");
     delay(500);
 
     // ====================================================
@@ -824,7 +846,7 @@ void loop() {
         static unsigned long last_sample_ms = 0;
         unsigned long now = millis();
 
-        if (now - last_sample_ms >= SAMPLE_INTERVAL_MS) {
+        if (!sys_state.recording_paused && (now - last_sample_ms >= SAMPLE_INTERVAL_MS)) {
             last_sample_ms = now;
 
             // 读取传感器
@@ -832,7 +854,7 @@ void loop() {
 
             // 写入波形缓冲区
             for (int ch = 0; ch < 3; ch++) {
-                wave_buffer[ch][wave_head] = (int16_t)(sys_state.probe_mT[ch] * 10.0f);
+                wave_buffer[ch][wave_head] = (int16_t)(sys_state.probe_mT[ch] * 100.0f);
             }
             push_wave_to_hmi();
             wave_head = (wave_head + 1) % WAVE_BUF_SIZE;
@@ -847,6 +869,12 @@ void loop() {
             send_data_to_hmi();
         }
 
+        // 暂停中: 冻结采样但保持显示刷新
+        if (sys_state.recording_paused && (now - last_sample_ms >= 1000)) {
+            last_sample_ms = now;
+            send_data_to_hmi();  // 刷新 n3/n4/n5 等静态值
+        }
+
         // 电机步进 (非阻塞)
         step_motor_loop();
     }
@@ -859,23 +887,14 @@ void loop() {
         read_all_probes();
         send_data_to_hmi();
 
-        // 调试: 显示探头B原始ADC值到t2 (V:VOUT R:VREF)
-        {
-            char adc_dbg[64];
-            snprintf(adc_dbg, sizeof(adc_dbg),
-                     "B:V%u R%u", sys_state.raw_vout[1], sys_state.raw_vref[1]);
-            send_hmi_command("t%d.txt=\"%s\"", HMI_T2, adc_dbg);
-        }
-
         // 调试输出: 原始 ADC 和磁场值
         if (HMI_DEBUG_RAW) {
             static unsigned long last_debug_ms = 0;
             if (millis() - last_debug_ms > 2000) {
                 last_debug_ms = millis();
-                Serial.printf("[RAW] VOUT: %u/%u/%u  VREF: %u/%u/%u  "
+                Serial.printf("[RAW] ADC: %+d/%+d/%+d  "
                                "mT: %.1f/%.1f/%.1f\n",
                                sys_state.raw_vout[0], sys_state.raw_vout[1], sys_state.raw_vout[2],
-                               sys_state.raw_vref[0], sys_state.raw_vref[1], sys_state.raw_vref[2],
                                sys_state.probe_mT[0], sys_state.probe_mT[1], sys_state.probe_mT[2]);
             }
         }
