@@ -67,7 +67,7 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
 
     _oled->drawFastHLine(0, 54, SCREEN_WIDTH, SSD1306_WHITE);
     _oled->setCursor(0, 56);
-    _oled->print(F("UART  S:"));
+    _oled->print(F("UART S:"));
     _oled->print(FILTER_SAMPLE_INTERVAL_MS);
     _oled->print(F("ms"));
 

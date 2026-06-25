@@ -31,7 +31,6 @@ class MainWindow(QMainWindow):
         self._connect_signals()
         self._init_comm()
 
-        self._last_idle_values: list[float] = []
         self._max_trend_points = 200
 
         logger.info("Application started")
@@ -264,9 +263,6 @@ class MainWindow(QMainWindow):
         logger.info(f"Baseline order changed to {order}")
 
     def _on_idle_data(self, data: IdleData) -> None:
-        self._last_idle_values.append(data.field_gs)
-        if len(self._last_idle_values) > self._max_trend_points:
-            self._last_idle_values = self._last_idle_values[-self._max_trend_points:]
         self._status_label.setText(
             f"磁场: {data.field_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'}"
         )

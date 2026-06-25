@@ -164,9 +164,9 @@ void Stepper::moveTo(long targetSteps)
         if (_freqHz <= 1000.0f)
             compFactor = 0.0f;      // 1000Hz 不补偿
         else if (_freqHz <= 2500.0f)
-            compFactor = 0.050f;    // 1001~2500Hz 补偿 5.0%
+            compFactor = MOTOR_COMPENSATION_1000_2500;    // 1001~2500Hz 补偿
         else
-            compFactor = 0.043f;    // >2500Hz 补偿 4.3%
+            compFactor = MOTOR_COMPENSATION_OVER_2500;    // >2500Hz 补偿
         long compSteps = (long)((float)abs(_targetPos - _currentPos) * compFactor);
         if (compSteps > 0)
             _targetPos += _direction * compSteps;

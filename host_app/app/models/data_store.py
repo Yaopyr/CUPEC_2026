@@ -83,6 +83,9 @@ class DataStore(QObject):
         logger.info("Scan started, data buffer cleared")
 
     def add_scan_point(self, point: ScanPoint) -> None:
+        if len(self._scan_points) >= self.MAX_SCAN_POINTS:
+            logger.warning(f"Reached max scan points ({self.MAX_SCAN_POINTS}), dropping point")
+            return
         self._scan_points.append(point)
         self._scan_count += 1
         self.scan_data_added.emit(point)

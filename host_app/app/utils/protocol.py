@@ -122,8 +122,12 @@ class DataParser:
         m = RE_IDLE_DATA.match(line)
         if m:
             b_str = m.group(1).strip()
+            try:
+                b_val = float(b_str) if b_str else 0.0
+            except ValueError:
+                b_val = 0.0
             return IdleData(
-                field_gs=float(b_str) if b_str else 0.0,
+                field_gs=b_val,
                 filter_on=m.group(2) == "1",
                 uptime_s=int(m.group(3)),
             )

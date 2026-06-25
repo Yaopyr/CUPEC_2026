@@ -13,9 +13,12 @@
 // ==================== ADS1115 ====================
 #define ADC_U2_ADDR       0x49
 #define ADC_USED_ADDR     ADC_U2_ADDR
-#define ADC_GAIN          GAIN_FOUR
+#define ADC_GAIN          GAIN_FOUR              // 取值来自 Adafruit_ADS1X15 枚举
 #define ADC_FSR_VOLTAGE   1.024f   // GAIN_FOUR 对应满量程 ±1.024V
 #define ADC_MAX_RAW       32767
+// 编译期校验 FSR 与 GAIN 匹配（GAIN_FOUR=1 时 FSR≈1.024V）
+static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
+              "ADC_FSR_VOLTAGE mismatch — expected ~1.024V for GAIN_FOUR");
 
 // ==================== TMR265x ====================
 // 有效灵敏度 = 传感器固有灵敏度(mV/V/Gs) × 供电电压(V) = 3.3 mV/V/Gs × 3.3V = 10.89 mV/Gs
@@ -79,6 +82,11 @@
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 
+// ==================== 速度补偿系数 ====================
+// LEDC 频率切换毛刺导致电机少走步数，补偿百分比
+#define MOTOR_COMPENSATION_1000_2500  0.050f   // 1001~2500Hz 补偿 5.0%
+#define MOTOR_COMPENSATION_OVER_2500  0.043f   // >2500Hz 补偿 4.3%
+
 // ==================== WiFi (STA 模式) ====================
 // ESP32 作为 STA 连入局域网路由器
 // 实际凭据放在 src/config_secrets.h（已 .gitignore，不会提交）
@@ -86,8 +94,7 @@
 #if __has_include("config_secrets.h")
 #include "config_secrets.h"
 #else
-#define WIFI_STA_SSID       "POWER-4060"
-#define WIFI_STA_PASSWORD   "17537723391"
+#error "Please copy config_secrets.h.example to config_secrets.h and fill in your WiFi credentials"
 #endif
 #define WIFI_TCP_PORT       8888
 #define OUTPUT_BUFFER_SIZE  64

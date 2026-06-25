@@ -74,9 +74,11 @@ class SerialComm(BaseComm):
     def _read_loop(self) -> None:
         buf = ""
         pending_lines: list[str] = []
-        while self._running and self._serial and self._serial.is_open:
-            try:
-                with self._io_lock:
+        while self._running:
+            with self._io_lock:
+                if not self._serial or not self._serial.is_open:
+                    break
+                try:
                     if self._serial.in_waiting:
                         data = self._serial.read(self._serial.in_waiting).decode(
                             "utf-8", errors="replace"
@@ -86,12 +88,12 @@ class SerialComm(BaseComm):
                             line, buf = BaseComm.split_line(buf)
                             if line:
                                 pending_lines.append(line)
-            except serial.SerialException as e:
-                logger.error(f"Serial read error: {e}")
-                self._handle_disconnect()
-                break
-            except Exception as e:
-                logger.error(f"Serial read unexpected: {e}")
+                except serial.SerialException as e:
+                    logger.error(f"Serial read error: {e}")
+                    self._handle_disconnect()
+                    break
+                except Exception as e:
+                    logger.error(f"Serial read unexpected: {e}")
 
             for line in pending_lines:
                 self.data_received.emit(line)
@@ -102,9 +104,14 @@ class SerialComm(BaseComm):
     def _handle_disconnect(self) -> None:
         was_connected = self._connected
         self._running = False
-        with self._io_lock:
-            self._serial = None
         self._set_connected(False)
+        with self._io_lock:
+            if self._serial:
+                try:
+                    self._serial.close()
+                except Exception:
+                    pass
+                self._serial = None
         if was_connected:
             logger.warning("Serial disconnected")
             self.error_occurred.emit("串口连接已断开")

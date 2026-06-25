@@ -85,23 +85,27 @@ class WifiComm(BaseComm):
     def _read_loop(self) -> None:
         buf = ""
         pending_lines: list[str] = []
-        while self._running and self._sock:
-            try:
-                data = self._sock.recv(4096)
-                if not data:
+        while self._running:
+            with self._io_lock:
+                if not self._sock:
+                    break
+                try:
+                    data = self._sock.recv(4096)
+                except socket.timeout:
+                    pass
+                except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
+                    logger.error(f"WiFi read error: {e}")
                     self._handle_disconnect()
                     break
-                buf += data.decode("utf-8", errors="replace")
-                while "\n" in buf or "\r" in buf:
-                    line, buf = BaseComm.split_line(buf)
-                    if line:
-                        pending_lines.append(line)
-            except socket.timeout:
-                pass
-            except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
-                logger.error(f"WiFi read error: {e}")
-                self._handle_disconnect()
-                break
+                else:
+                    if not data:
+                        self._handle_disconnect()
+                        break
+                    buf += data.decode("utf-8", errors="replace")
+                    while "\n" in buf or "\r" in buf:
+                        line, buf = BaseComm.split_line(buf)
+                        if line:
+                            pending_lines.append(line)
 
             for line in pending_lines:
                 self.data_received.emit(line)

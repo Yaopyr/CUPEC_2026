@@ -131,6 +131,7 @@ private:
     // 坐标系统
     // 软件零点由 home 命令设定。扫描时记录 _homeOffset 供 home 恢复
     long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
+    long _startStepsX, _startStepsY, _startStepsZ;  // 扫描起点偏移，归零时需回加
     float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
 
     // 命令处理
@@ -145,9 +146,9 @@ private:
     void _completeScan();
 
     // 数据发射
-    // xStepsOverride >= 0：线扫使用网格对齐位置
-    // xStepsOverride < 0（默认）：点扫使用电机当前位置并对齐到 _xStepSize 网格
-    void _emitData(long xStepsOverride = -1);
+    // useGridPosition=true：线扫使用网格对齐位置（xStepsOverride 有效）
+    // useGridPosition=false（默认）：点扫使用电机当前位置并对齐到网格
+    void _emitData(bool useGridPosition = false, long xStepsOverride = 0);
 
     // 轻量级 JSON 解析（避免依赖完整 JSON 库）
     static float _parseFloat(const String& json, const char* key, float defVal);

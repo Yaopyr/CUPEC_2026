@@ -43,6 +43,9 @@ Scanner::Scanner()
     , _homeOffsetX(0)
     , _homeOffsetY(0)
     , _homeOffsetZ(0)
+    , _startStepsX(0)
+    , _startStepsY(0)
+    , _startStepsZ(0)
     , _stepsPerMmX(MOTOR_STEPS_PER_MM_X)
     , _stepsPerMmY(MOTOR_STEPS_PER_MM_Y)
     , _stepsPerMmZ(MOTOR_STEPS_PER_MM_Z)
@@ -101,7 +104,7 @@ void Scanner::update()
     case PHASE_DWELL:
         if (millis() - _dwellStartMs >= DWELL_MS)
         {
-            _emitData();
+            _emitData(false);
 
             _targetXStep += _xDirection * _xStepSize;
 
@@ -191,7 +194,7 @@ void Scanner::update()
             {
                 if (curX < _nextLineSampleX) break;
 
-                _emitData(_nextLineSampleX);
+                _emitData(true, _nextLineSampleX);
                 _nextLineSampleX += _xStepSize;
 
                 if (_nextLineSampleX > _totalXSteps)
@@ -418,6 +421,10 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     _homeOffsetY = _y->getPosition();
     _homeOffsetZ = _z->getPosition();
 
+    _startStepsX = xStartSteps;
+    _startStepsY = yStartSteps;
+    _startStepsZ = zSteps;
+
     // 三轴同时移动到扫描原点
     _x->setSpeed(spd);
     _y->setSpeed(spd);
@@ -451,8 +458,9 @@ void Scanner::_cmdHome()
     _lineScanActive = false;
     _phase = PHASE_IDLE;
 
-    _x->setPosition(_x->getPosition() + _homeOffsetX);
-    _y->setPosition(_y->getPosition() + _homeOffsetY);
+    _x->setPosition(_x->getPosition() + _homeOffsetX + _startStepsX);
+    _y->setPosition(_y->getPosition() + _homeOffsetY + _startStepsY);
+    _z->setPosition(_z->getPosition() + _homeOffsetZ + _startStepsZ);
 
     _x->enable();
     _y->enable();
@@ -464,6 +472,9 @@ void Scanner::_cmdHome()
     _homeOffsetX = 0;
     _homeOffsetY = 0;
     _homeOffsetZ = 0;
+    _startStepsX = 0;
+    _startStepsY = 0;
+    _startStepsZ = 0;
 }
 
 void Scanner::_cmdMove(const String& cmd)
@@ -551,12 +562,12 @@ void Scanner::_cmdWifi(const String& cmd)
     }
 }
 
-void Scanner::_emitData(long xStepsOverride)
+void Scanner::_emitData(bool useGridPosition, long xStepsOverride)
 {
     // 优先使用调用者传入的目标网格位置（PHASE_LINE_X 追赶采样），
     // 否则读取电机当前位置并对齐到分辨率网格
     long xSteps;
-    if (xStepsOverride >= 0)
+    if (useGridPosition)
     {
         xSteps = xStepsOverride;  // 已经是网格对齐的位置
     }
