@@ -33,7 +33,8 @@ class SerialComm(BaseComm):
             raise CommunicationError("No serial port specified")
         self._port = port
         self._reconnect_count = 0
-        self._start_connection(port, baud)
+        # 在后台线程中执行连接，避免阻塞 GUI
+        threading.Thread(target=self._start_connection, args=(port, baud), daemon=True).start()
 
     def _start_connection(self, port: str, baud: int) -> None:
         try:
@@ -75,6 +76,7 @@ class SerialComm(BaseComm):
         buf = ""
         pending_lines: list[str] = []
         while self._running:
+            should_disconnect = False
             with self._io_lock:
                 if not self._serial or not self._serial.is_open:
                     break
@@ -90,10 +92,18 @@ class SerialComm(BaseComm):
                                 pending_lines.append(line)
                 except serial.SerialException as e:
                     logger.error(f"Serial read error: {e}")
-                    self._handle_disconnect()
-                    break
+                    should_disconnect = True
                 except Exception as e:
                     logger.error(f"Serial read unexpected: {e}")
+                    should_disconnect = True
+
+            if should_disconnect:
+                # 先处理已缓冲的数据，再断开
+                for line in pending_lines:
+                    self.data_received.emit(line)
+                pending_lines.clear()
+                self._handle_disconnect()
+                break
 
             for line in pending_lines:
                 self.data_received.emit(line)

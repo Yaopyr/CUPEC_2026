@@ -36,7 +36,8 @@ class WifiComm(BaseComm):
         self._host = host
         self._port = int(port)
         self._reconnect_count = 0
-        self._start_connection()
+        # 在后台线程中执行连接，避免阻塞 GUI
+        threading.Thread(target=self._start_connection, daemon=True).start()
 
     def _start_connection(self) -> None:
         try:
@@ -86,26 +87,34 @@ class WifiComm(BaseComm):
         buf = ""
         pending_lines: list[str] = []
         while self._running:
+            should_disconnect = False
             with self._io_lock:
                 if not self._sock:
                     break
-                try:
-                    data = self._sock.recv(4096)
-                except socket.timeout:
-                    pass
-                except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
-                    logger.error(f"WiFi read error: {e}")
-                    self._handle_disconnect()
-                    break
+            try:
+                data = self._sock.recv(4096)
+            except socket.timeout:
+                pass
+            except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
+                logger.error(f"WiFi read error: {e}")
+                should_disconnect = True
+            else:
+                if not data:
+                    should_disconnect = True
                 else:
-                    if not data:
-                        self._handle_disconnect()
-                        break
                     buf += data.decode("utf-8", errors="replace")
                     while "\n" in buf or "\r" in buf:
                         line, buf = BaseComm.split_line(buf)
                         if line:
                             pending_lines.append(line)
+
+            if should_disconnect:
+                # 先处理已缓冲的数据，再断开
+                for line in pending_lines:
+                    self.data_received.emit(line)
+                pending_lines.clear()
+                self._handle_disconnect()
+                break
 
             for line in pending_lines:
                 self.data_received.emit(line)

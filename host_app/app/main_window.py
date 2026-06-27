@@ -22,6 +22,7 @@ from app.utils.logger import logger
 
 class MainWindow(QMainWindow):
     TITLE = "CUPEC 2026 — 磁场测量控制台"
+    MAX_TREND_POINTS = 200
 
     def __init__(self) -> None:
         super().__init__()
@@ -30,8 +31,6 @@ class MainWindow(QMainWindow):
         self._setup_ui()
         self._connect_signals()
         self._init_comm()
-
-        self._max_trend_points = 200
 
         logger.info("Application started")
         self._status_bar.showMessage("就绪 — 请选择连接方式并连接设备", 5000)
@@ -120,6 +119,8 @@ class MainWindow(QMainWindow):
         self._status_bar.showMessage("已断开连接")
 
     def _on_refresh_devices(self, conn_type: str) -> None:
+        if conn_type != "serial":
+            return
         try:
             ports = SerialComm.list_devices()
             self._control_panel.update_serial_ports(ports)
@@ -232,7 +233,7 @@ class MainWindow(QMainWindow):
             else:
                 self._analysis_panel.update_scan_data(x, y, grid_raw)
 
-        bs = [p.b for p in self._data_store.scan_points[-self._max_trend_points:]]
+        bs = [p.b for p in self._data_store.scan_points[-self.MAX_TREND_POINTS:]]
         if bs:
             self._analysis_panel.update_trend(bs)
 
@@ -293,7 +294,7 @@ class MainWindow(QMainWindow):
         save_dir = Path.home() / "磁场数据"
         save_dir.mkdir(parents=True, exist_ok=True)
         t = datetime.now()
-        default_name = f"{t.year}.{t.month}.{t.day}.{t.hour:02d}.{t.minute:02d}.csv"
+        default_name = f"{t.year}.{t.month:02d}.{t.day:02d}.{t.hour:02d}.{t.minute:02d}.csv"
         default_path = str(save_dir / default_name)
 
         path, _ = QFileDialog.getSaveFileName(

@@ -56,7 +56,8 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
 // X/Z 经500Hz实测校准: 50mm命令→49.8mm实际, 52.67×50/49.8≈52.88步/mm
 #define MOTOR_STEPS_PER_MM_X   52.88f
-#define MOTOR_STEPS_PER_MM_Y   501.6f
+// Y轴经10mm实测校准: 10mm命令→9mm实际, 501.6×10/9≈557.3步/mm
+#define MOTOR_STEPS_PER_MM_Y   557.3f
 #define MOTOR_STEPS_PER_MM_Z   52.88f
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10

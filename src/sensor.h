@@ -14,9 +14,9 @@ public:
     bool isConnected();
 
 private:
-    Adafruit_ADS1115 *_ads;
-    TwoWire *_adcWire;
-    bool _initialized;
+    Adafruit_ADS1115 *_ads = nullptr;
+    TwoWire *_adcWire = nullptr;
+    bool _initialized = false;
 };
 
 extern Sensor sensor;

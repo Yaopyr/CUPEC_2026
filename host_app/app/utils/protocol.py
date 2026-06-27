@@ -1,15 +1,15 @@
+from __future__ import annotations
+import math
 import re
 from dataclasses import dataclass
 from typing import Optional
 
 RE_SCAN_DATA = re.compile(
-    r"SCAN,X=([\d.]+),Y=([\d.]+),Z=([\d.]+),B=([-\s]?[\d.]+)"
+    r"SCAN,X=(-?[\d.]+),Y=(-?[\d.]+),Z=(-?[\d.]+),B=(-?[\d.]+)"
 )
 RE_IDLE_DATA = re.compile(
-    r"B=([-\s]?[\d.]+)Gs F=([01]) T=([\d]+)s"
+    r"B=(-?[\d.]+)Gs F=([01]) T=([\d]+)s"
 )
-RE_NUMBER = re.compile(r"([-]?[\d.]+)")
-
 
 @dataclass
 class ScanPoint:
@@ -98,6 +98,8 @@ class CommandBuilder:
         )
 
 def _format_float(v: float) -> str:
+    if not math.isfinite(v):
+        v = 0.0
     if v == int(v):
         return str(int(v))
     return f"{v:.1f}"

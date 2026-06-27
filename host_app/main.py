@@ -4,7 +4,7 @@ import os
 os.environ["QT_LOGGING_RULES"] = "qt.qpa.fonts.warning=false"
 
 from PyQt6.QtWidgets import QApplication
-from qt_material import apply_stylesheet, list_themes
+from qt_material import apply_stylesheet
 
 from app.main_window import MainWindow
 from app.utils.logger import logger

@@ -212,7 +212,7 @@ class ControlPanel(QWidget):
         _add_spin("X终点(mm)",    "x1", 100.0,   0.01, 999.0,  0, 2)
         _add_spin("X分辨率(mm)",  "resx",  0.1,  0.01,  10.0,  0, 4)
         _add_spin("Y起点(mm)",    "y0",   0.0,   0.0,  999.0,  1, 0)
-        _add_spin("Y终点(mm)",    "y1", 100.0,   0.01, 999.0,  1, 2)
+        _add_spin("Y终点(mm)",    "y1", 100.0,   0.0,  999.0,  1, 2)
         _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.01,  10.0,  1, 4)
         _add_spin("Z位置(mm)",    "z",     0.0,  0.0,  999.0,  2, 0)
         _add_spin("速度(Hz)",     "speed", 500, 10,  20000,  2, 2, is_int=True)
@@ -313,8 +313,8 @@ class ControlPanel(QWidget):
         errors = []
         if x0 >= x1:
             errors.append("X 起点必须小于终点")
-        if y0 >= y1:
-            errors.append("Y 起点必须小于终点")
+        if y0 > y1:
+            errors.append("Y 起点不能大于 Y 终点")
         if errors:
             QMessageBox.warning(self, "扫描参数错误", "\n".join(errors))
             return

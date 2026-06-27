@@ -33,8 +33,10 @@ Scanner::Scanner()
     , _lineScanActive(false)
     , _dwellStartMs(0)
     , _settleStartMs(0)
-    , _lastFieldValue(0)
+    , _lastFieldValue(NAN)
     , _nextLineSampleX(0)
+    , _dwellFieldSum(0)
+    , _dwellSampleCount(0)
     , _outputHead(0)
     , _outputTail(0)
     , _outputCount(0)
@@ -97,36 +99,50 @@ void Scanner::update()
         if (!_x->isMoving())
         {
             _dwellStartMs = millis();
+            _dwellFieldSum = 0.0f;
+            _dwellSampleCount = 0;
             _phase = PHASE_DWELL;
         }
         break;
 
     case PHASE_DWELL:
-        if (millis() - _dwellStartMs >= DWELL_MS)
         {
-            _emitData(false);
-
-            _targetXStep += _xDirection * _xStepSize;
-
-            // X 轴回零单向扫描：始终正向移动，_xDirection 恒为 1
-            if (_targetXStep > _totalXSteps)
+            // 驻留期内累积每帧的滤波值，结束时取平均，充分利用 200ms 驻留时间
+            // 跳过 NAN 值（传感器故障或饱和），防止污染统计均值和滤波器恢复
+            if (!isnan(_lastFieldValue))
             {
-                _phase = PHASE_STEP_Y;
-                _currentYLine++;
-                if (_currentYLine >= _totalYLines)
+                _dwellFieldSum += _lastFieldValue;
+                _dwellSampleCount++;
+            }
+            if (millis() - _dwellStartMs >= DWELL_MS)
+            {
+                float avgField = (_dwellSampleCount > 0)
+                    ? _dwellFieldSum / (float)_dwellSampleCount
+                    : _lastFieldValue;
+                _emitData(false, 0, avgField);
+
+                _targetXStep += _xDirection * _xStepSize;
+
+                // X 轴回零单向扫描：始终正向移动，_xDirection 恒为 1
+                if (_targetXStep > _totalXSteps)
                 {
-                    _completeScan();
+                    _phase = PHASE_STEP_Y;
+                    _currentYLine++;
+                    if (_currentYLine >= _totalYLines)
+                    {
+                        _completeScan();
+                    }
+                    else
+                    {
+                        _targetYStep += _yStepSize;
+                        _y->moveTo(_targetYStep);
+                    }
                 }
                 else
                 {
-                    _targetYStep += _yStepSize;
-                    _y->moveTo(_targetYStep);
+                    _phase = PHASE_MOVE_X;
+                    _x->moveTo(_targetXStep);
                 }
-            }
-            else
-            {
-                _phase = PHASE_MOVE_X;
-                _x->moveTo(_targetXStep);
             }
         }
         break;
@@ -194,7 +210,7 @@ void Scanner::update()
             {
                 if (curX < _nextLineSampleX) break;
 
-                _emitData(true, _nextLineSampleX);
+                _emitData(true, _nextLineSampleX, _lastFieldValue);
                 _nextLineSampleX += _xStepSize;
 
                 if (_nextLineSampleX > _totalXSteps)
@@ -324,11 +340,6 @@ float Scanner::getCurrentZ() const
     return _z ? _stepsToMm(_z->getPosition(), _stepsPerMmZ) : 0;
 }
 
-void Scanner::setFieldValue(float field)
-{
-    _lastFieldValue = field;
-}
-
 bool Scanner::hasOutputData() const
 {
     return _outputCount > 0;
@@ -396,12 +407,9 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     if (_xStepSize < 1) _xStepSize = 1;
     if (_yStepSize < 1) _yStepSize = 1;
 
-    // 线扫特定：X 总步数截断到步进网格，消除锯齿状错位
-    if (isLineScan)
-    {
-        _totalXSteps = (_totalXSteps / _xStepSize) * _xStepSize;
-        if (_totalXSteps == 0) _totalXSteps = _xStepSize;
-    }
+    // X 总步数截断到步进网格，消除锯齿状错位
+    _totalXSteps = (_totalXSteps / _xStepSize) * _xStepSize;
+    if (_totalXSteps == 0) _totalXSteps = _xStepSize;
 
     _totalYLines = (_totalYSteps / _yStepSize) + 1;
     _totalPoints = _totalYLines * ((_totalXSteps / _xStepSize) + 1);
@@ -458,16 +466,17 @@ void Scanner::_cmdHome()
     _lineScanActive = false;
     _phase = PHASE_IDLE;
 
-    _x->setPosition(_x->getPosition() + _homeOffsetX + _startStepsX);
-    _y->setPosition(_y->getPosition() + _homeOffsetY + _startStepsY);
-    _z->setPosition(_z->getPosition() + _homeOffsetZ + _startStepsZ);
+    // 使用安全速度归零（≤1000Hz 时不启用速度补偿，避免补偿目标越过物理零位导致失步）
+    _x->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    _y->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    _z->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
 
     _x->enable();
     _y->enable();
     _z->enable();
-    _x->moveTo(0);
-    _y->moveTo(0);
-    _z->moveTo(0);
+    _x->moveTo(-_startStepsX);
+    _y->moveTo(-_startStepsY);
+    _z->moveTo(-_startStepsZ);
 
     _homeOffsetX = 0;
     _homeOffsetY = 0;
@@ -562,7 +571,7 @@ void Scanner::_cmdWifi(const String& cmd)
     }
 }
 
-void Scanner::_emitData(bool useGridPosition, long xStepsOverride)
+void Scanner::_emitData(bool useGridPosition, long xStepsOverride, float fieldValue)
 {
     // 优先使用调用者传入的目标网格位置（PHASE_LINE_X 追赶采样），
     // 否则读取电机当前位置并对齐到分辨率网格
@@ -599,7 +608,7 @@ void Scanner::_emitData(bool useGridPosition, long xStepsOverride)
 
     char buf[64];
     snprintf(buf, sizeof(buf), "SCAN,X=%.3f,Y=%.3f,Z=%.3f,B=%.3f",
-             x, y, z, _lastFieldValue);
+             x, y, z, fieldValue);
     _pushOutput(String(buf));
 }
 

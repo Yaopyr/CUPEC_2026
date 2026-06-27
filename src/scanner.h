@@ -72,7 +72,8 @@ public:
     float getCurrentY() const;
     float getCurrentZ() const;
 
-    void setFieldValue(float field);   // 主循环注入当前磁场值供 _emitData 使用
+    void setFieldValue(float field) { _lastFieldValue = field; }
+
     void setWifiReconfigureCb(WifiReconfigureCb cb) { _wifiReconfigureCb = cb; }
 
     // 环形输出缓冲区接口（由 main.cpp::loop() 消费）
@@ -112,6 +113,10 @@ private:
 
     float _lastFieldValue;   // 主循环注入的最新磁场滤波值
 
+    // 点扫驻留期累积平均（充分利用 200ms 驻留时间）
+    float _dwellFieldSum;           // 驻留期内滤波值累加
+    int   _dwellSampleCount;        // 驻留期内采样次数
+
     // 环形输出缓冲区
     // 采样时 _emitData() 推入 → 主循环 popOutputData() 取出 → 三通道发送
     // 缓冲区满时丢弃并计数，首次溢出 + 扫描结束时告警
@@ -148,7 +153,8 @@ private:
     // 数据发射
     // useGridPosition=true：线扫使用网格对齐位置（xStepsOverride 有效）
     // useGridPosition=false（默认）：点扫使用电机当前位置并对齐到网格
-    void _emitData(bool useGridPosition = false, long xStepsOverride = 0);
+    // fieldValue: 当前磁场滤波值（线扫时由调用者传入最新值，避免多点共用同一值）
+    void _emitData(bool useGridPosition, long xStepsOverride, float fieldValue);
 
     // 轻量级 JSON 解析（避免依赖完整 JSON 库）
     static float _parseFloat(const String& json, const char* key, float defVal);

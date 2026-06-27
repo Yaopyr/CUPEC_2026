@@ -31,14 +31,20 @@ static unsigned long  systemStartTime = 0;
 static unsigned long  lastSampleTime = 0;
 static unsigned long  lastDisplayTime = 0;
 static unsigned long  lastTransmitTime = 0;
+static unsigned long  lastSensorErrorTime = 0;
+static unsigned long  lastReconnectTime = 0;
 static String         serialCmdBuf;
 static String         serial0CmdBuf;
 
 static void transmitData(float fieldValue, bool filterStatus, unsigned long runtime)
 {
     char dataStr[64];
-    snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d T=%lus",
-             fieldValue, filterStatus ? 1 : 0, runtime);
+    if (isnan(fieldValue))
+        snprintf(dataStr, sizeof(dataStr), "B=ERR F=%d T=%lus",
+                 filterStatus ? 1 : 0, runtime);
+    else
+        snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d T=%lus",
+                 fieldValue, filterStatus ? 1 : 0, runtime);
     Serial.println(dataStr);
     Serial0.println(dataStr);
     wifiServer.send(dataStr);
@@ -130,6 +136,15 @@ void loop()
         {
             serialCmdBuf += c;
         }
+        else
+        {
+            // 超长命令：丢弃整行，重置缓冲区防止卡住后续命令
+            serialCmdBuf = "";
+            while (Serial.available() > 0) {
+                char skip = Serial.read();
+                if (skip == '\n' || skip == '\r') break;
+            }
+        }
     }
 
     // 串口命令 (UART0 COM口)
@@ -148,24 +163,56 @@ void loop()
         {
             serial0CmdBuf += c;
         }
+        else
+        {
+            // 超长命令：丢弃整行，重置缓冲区防止卡住后续命令
+            serial0CmdBuf = "";
+            while (Serial0.available() > 0) {
+                char skip = Serial0.read();
+                if (skip == '\n' || skip == '\r') break;
+            }
+        }
     }
 
     // WiFi 命令
     String wifiCmd = wifiServer.readCommand();
     processIncomingCommand(wifiCmd);
 
-    // 传感器采集
+    // 传感器采集（含故障检测，NAN值不输入滤波器避免污染窗口）
     unsigned long now = millis();
     if (now - lastSampleTime >= FILTER_SAMPLE_INTERVAL_MS)
     {
         lastSampleTime = now;
-        currentField = filter.update(sensor.readMagneticField());
+        float rawField = sensor.readMagneticField();
+        if (isnan(rawField))
+        {
+            // 传感器异常：保持上次有效值，不更新滤波器
+            if (now - lastSensorErrorTime > 1000)
+            {
+                Serial.println(F("WARNING: Sensor read failed — keeping last valid value"));
+                Serial0.println(F("WARNING: Sensor read failed — keeping last valid value"));
+                lastSensorErrorTime = now;
+            }
+            // 每 30s 尝试重连
+            if (!sensor.isConnected() && now - lastReconnectTime > 30000)
+            {
+                sensor.begin();
+                lastReconnectTime = now;
+            }
+        }
+        else
+        {
+            currentField = filter.update(rawField);
+        }
     }
 
-    // 电机更新
-    motorX.update();
-    motorY.update();
-    motorZ.update();
+    // 电机更新（扫描期间由 Scanner::update() 内部驱动，避免双重更新）
+    if (!scanner.isScanning())
+    {
+        motorX.update();
+        motorY.update();
+        motorZ.update();
+    }
 
     // 扫描数据发送（环形缓冲区 → Serial + Serial0 + WiFi）
     while (scanner.hasOutputData())
@@ -176,10 +223,11 @@ void loop()
         wifiServer.send(data.c_str());
     }
 
-    // 扫描模式
+    // 扫描模式：每帧注入最新磁场值，线扫多点时 _emitData 使用同一帧的值
+    // NAN值不注入扫描器，保留上次有效值避免污染扫描数据
     if (scanner.isScanning())
     {
-        scanner.setFieldValue(currentField);
+        if (!isnan(currentField)) scanner.setFieldValue(currentField);
         scanner.update();
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)

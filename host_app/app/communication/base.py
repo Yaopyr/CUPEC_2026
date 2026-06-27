@@ -35,12 +35,17 @@ class BaseComm(QObject):
 
     @staticmethod
     def split_line(buf: str) -> tuple[str, str]:
-        """从缓冲区取出第一行（以 \\n 或 \\r 分隔），返回 (line, rest)。"""
+        """从缓冲区取出第一行（处理 \\n, \\r, \\r\\n），返回 (line, rest)。"""
         for i, ch in enumerate(buf):
-            if ch in ("\n", "\r"):
+            if ch == "\n":
+                line = buf[:i].rstrip("\r").strip()
+                return line, buf[i + 1:]
+            if ch == "\r":
+                if i + 1 < len(buf) and buf[i + 1] == "\n":
+                    line = buf[:i].strip()
+                    return line, buf[i + 2:]
                 line = buf[:i].strip()
-                rest = buf[i + 1:]
-                return line, rest
+                return line, buf[i + 1:]
         return "", buf
 
     def _set_connected(self, connected: bool) -> None:
