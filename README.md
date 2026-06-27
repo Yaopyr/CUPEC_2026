@@ -24,7 +24,7 @@ cd CUPEC_2026/Code_2.0
 
 ## 运行方法
 
-1. 修改 `src/config.h` 中的 `WIFI_STA_SSID` 和 `WIFI_STA_PASSWORD` 为你的路由器信息
+1. 复制 `src/config_secrets.h.example` 为 `src/config_secrets.h` 并填入你的 WiFi 凭据
 2. 将主控板通过 USB 连接至电脑
 3. 在 PlatformIO 工具栏中选择对应串口
 4. 点击 **Upload and Monitor** 即可编译烧录并打开串口监视器
@@ -64,7 +64,7 @@ cd CUPEC_2026/Code_2.0
 
 **高级参数**：`scan_point` 和 `scan_line` 支持 `x0/y0/x1/y1` 指定扫描区域起止点，`resx/resy` 分轴分辨率。返回速度与扫描速度相同。
 
-**扫描数据格式**：`SCAN,X=10.000,Y=5.000,Z=2.000,B=125.300`，完成后输出 `SCAN,DONE`。传感器异常（掉线/饱和）时输出 `B=ERR`，普通模式实时数据也标记为 `B=ERR`。
+**扫描数据格式**：`SCAN,X=10.000,Y=5.000,Z=2.000,B=125.300`，完成后输出 `SCAN,DONE`。传感器异常（掉线/饱和）时扫描数据输出 `B=nan`，普通模式实时数据输出 `B=ERR`。
 
 **扫描模式**：X 轴回零单向扫描。每行 X 轴从零点正向扫描采集数据，行间快速返回零点（不采集），下一行重新正向出发。这消除了蛇形扫描的网格不对齐问题。
 
@@ -184,7 +184,7 @@ f_start ──── ●
 | 宏 | 默认值 | 说明 |
 |----|--------|------|
 | `MOTOR_STEPS_PER_MM_X` | 52.88 | X 轴每毫米步数（实测校准） |
-| `MOTOR_STEPS_PER_MM_Y` | 557.3 | Y 轴每毫米步数（实测校准，10mm 命令→9mm 实际） |
+| `MOTOR_STEPS_PER_MM_Y` | 557.3 | Y 轴每毫米步数（实测校准：原理论值 501.6 下 10mm 只走 9mm，修正后 557.3） |
 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | Z 轴每毫米步数 |
 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | 默认步进频率 |
 | `MOTOR_MIN_FREQ_HZ` | 10 | 最低频率 |
@@ -207,8 +207,7 @@ f_start ──── ●
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
-| `TMR_SUPPLY_VOLTAGE` | 3.3 | TMR265x 供电电压（V） |
-| `TMR_SENSITIVITY` | 10.89 | 有效灵敏度（mV/Gs）= 3.3 mV/V/Gs × 3.3V，可校准 |
+| `TMR_SENSITIVITY` | 10.89 | 有效灵敏度（mV/Gs）= 3.3 mV/V/Gs × 3.3V 供电，可校准 |
 | `ADC_GAIN` | GAIN_FOUR | ADS1115 增益（满量程 ±1.024V） |
 | `FILTER_WINDOW_SIZE` | 8 | 滑动窗口样本数 |
 | `FILTER_SAMPLE_INTERVAL_MS` | 10 | 传感器采样间隔（ms） |
@@ -287,7 +286,7 @@ python build_exe.py
 
 1. 将传感器置于已知磁场中（标准永磁体或参考高斯计）
 2. 记录读数 `B_read` 和标准值 `B_real`
-3. `新灵敏度因子 = 3.3 × (B_real / B_read)`，修改 `TMR_SENSITIVITY` 表达式
+3. `新灵敏度 = 当前值 × (B_real / B_read)`，直接替换 `TMR_SENSITIVITY` 的值
 
 ---
 
@@ -320,5 +319,5 @@ python build_exe.py
 | 扫描缓冲区溢出 | 数据产出速度超过发送速度 | 降低扫描速度或分辨率 |
 | 磁场读数偏差大 | 灵敏度未校准 | 用标准磁场校准 `TMR_SENSITIVITY` |
 | 磁场输出 `B=ERR` | ADS1115 掉线/I2C 故障/ADC 饱和 | 检查 I2C 接线，确认传感器量程是否超限 |
-| 归零点偏移/丢步 | 高速下补偿步数越过物理零位 | 归零前确认速度 ≤1000Hz，检查 `MOTOR_STEPS_PER_MM` |
+| 归零点偏移/丢步 | 高速下补偿步数越过物理零位 | 已修复：归零自动强制降为 1000Hz 并关闭补偿，如仍出现请检查 `MOTOR_STEPS_PER_MM` |
 | 电机走过头（多走） | loop 频率过高导致步数截断为 0 | 已修复（小数累加器），如仍出现请报告固件版本 |
