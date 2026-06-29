@@ -1,4 +1,5 @@
 #include "scanner.h"
+#include <math.h>
 
 Scanner::Scanner()
     : _screw(nullptr)
@@ -15,9 +16,12 @@ Scanner::Scanner()
     , _rotaryStartPos(0)
     , _totalPoints(0)
     , _emittedPoints(0)
+    , _sampleIndexPerRev(0)
     , _b1(0), _b2(0), _b3(0)
+    , _s1Spike(false), _s2Spike(false), _s3Spike(false)
     , _outputHead(0), _outputTail(0), _outputCount(0)
     , _overflowCount(0)
+    , _rotationCW(true)
 {
 }
 
@@ -64,12 +68,23 @@ void Scanner::update()
     {
         if (!_screw->isMoving())
         {
-            // 丝杆到位，启动旋转360°
+            // 丝杆到位，启动旋转（根据 _rotationCW 方向）
             _rotary->enable();
             _rotary->setSpeed(_rotarySpeedHz);
             _rotaryStartPos = _rotary->getPosition();
-            _rotary->moveTo(_rotaryStartPos + MOTOR_STEPS_PER_REV);
-            _nextSampleStep = _rotaryStartPos + _stepsPerSample;
+
+            if (_rotationCW)
+            {
+                _rotary->moveTo(_rotaryStartPos + MOTOR_STEPS_PER_REV);
+                _nextSampleStep = _rotaryStartPos + _stepsPerSample;
+            }
+            else
+            {
+                _rotary->moveTo(_rotaryStartPos - MOTOR_STEPS_PER_REV);
+                _nextSampleStep = _rotaryStartPos - _stepsPerSample;
+            }
+
+            _sampleIndexPerRev = 0;
             _phase = PHASE_ROTATING;
         }
         return;
@@ -80,17 +95,29 @@ void Scanner::update()
     {
         long rpos = _rotary->getPosition();
 
-        // 追赶采样：每经过一个采样间隔发射一次
-        while (rpos >= _nextSampleStep)
+        // 根据方向采样：CW 等待位置递增，CCW 等待位置递减
+        if (_rotationCW)
         {
-            _emitData();
-            _nextSampleStep += _stepsPerSample;
+            while (rpos >= (long)(_nextSampleStep + 0.5f))
+            {
+                _emitData();
+                _nextSampleStep += _stepsPerSample;
+            }
+        }
+        else
+        {
+            while (rpos <= (long)(_nextSampleStep - 0.5f))
+            {
+                _emitData();
+                _nextSampleStep -= _stepsPerSample;
+            }
         }
 
         // 旋转完成 → 下一步
         if (!_rotary->isMoving())
         {
             _currentStep++;
+            _rotationCW = !_rotationCW;  // 下一圈方向取反
             if (_currentStep < _totalSteps)
             {
                 // 丝杆前进到下一个位置
@@ -136,10 +163,16 @@ void Scanner::processCommand(const String& cmd)
         _cmdConfig(cmd);
     else if (cmdType == "speed")
         _cmdSpeed(cmd);
-    else if (cmdType == "wifi")
-        _cmdWifi(cmd);
     else if (cmdType == "filter")
         _cmdFilter(cmd);
+    else if (cmdType == "release")
+        _cmdRelease();
+    else if (cmdType == "lock")
+        _cmdLock();
+    else if (cmdType == "zero")
+        _cmdZero();
+    else if (cmdType == "origin")
+        _cmdOrigin();
     else if (cmdType.length() > 0)
     {
         Serial.println("ERROR: Unknown command: " + cmdType);
@@ -204,12 +237,16 @@ void Scanner::_cmdScan(const String& cmd, bool homeFirst)
     long samplesPerRev = (long)(360.0f / _sampleIntervalDeg);
     _emittedPoints = 0;
 
-    _stepsPerSample = _degToSteps(_sampleIntervalDeg);
-    if (_stepsPerSample < 1) _stepsPerSample = 1;
+    _stepsPerSample = _sampleIntervalDeg * MOTOR_STEPS_PER_DEGREE;
+    if (_stepsPerSample < 1.0f) _stepsPerSample = 1.0f;
+
+    _sampleIndexPerRev = 0;
 
     // 清除缓冲
     _outputHead = _outputTail = _outputCount = 0;
     _overflowCount = 0;
+
+    _rotationCW = true;  // 首圈顺时针
 
     if (homeFirst)
     {
@@ -236,12 +273,16 @@ void Scanner::_cmdScan(const String& cmd, bool homeFirst)
     }
     else
     {
-        // 从当前位置开始
-        _totalPoints = (int)(_totalSteps * samplesPerRev);
-        _currentStep = 0;
+        // 从当前位置开始扫描（不归零）
+        // 计算当前位置对应的步数，跳过已完成的位置
+        float currentMm = _stepsToMm(_screw->getPosition());
+        _currentStep = (int)floorf(currentMm / _stepMm);  // M: floor 防止负坐标向零截断
+        _totalPoints = (int)((_totalSteps - _currentStep) * samplesPerRev);
+        if (_totalPoints < samplesPerRev) _totalPoints = samplesPerRev;
+
         _screw->enable();
         _screw->setSpeed(speed);
-        long screwTarget = _mmToSteps(_stepMm);  // 第一步：移动到 stepMm 位置
+        long screwTarget = _mmToSteps((_currentStep + 1) * _stepMm);
         if (screwTarget > _mmToSteps(_maxTravelMm))
             screwTarget = _mmToSteps(_maxTravelMm);
         _screw->moveTo(screwTarget);
@@ -285,9 +326,17 @@ void Scanner::_cmdMove(const String& cmd)
     if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
 
     long target = _screw->getPosition() + _mmToSteps(dist);
-    long maxPos = _mmToSteps(_maxTravelMm);
-    if (target < 0) target = 0;
-    if (target > maxPos) target = maxPos;
+
+    // 限位钳位：仅在手动归零校准后生效，上电未归零时允许任意移动
+    if (_homed)
+    {
+        long maxPos = _mmToSteps(_maxTravelMm);
+        // 速度补偿余量：>1000Hz 时 Stepper::moveTo() 会追加 ~5% 步数，预留安全余量
+        if (speed > 1000.0f && target >= maxPos)
+            target = maxPos - (long)((float)maxPos * 0.052f);
+        if (target < 0) target = 0;
+        if (target > maxPos) target = maxPos;
+    }
 
     _screw->enable();
     _screw->setSpeed(speed);
@@ -299,14 +348,22 @@ void Scanner::_cmdMoveTo(const String& cmd)
     if (!_screw) return;
     float pos = _parseFloat(cmd, "x", -1);
     float speed = _parseFloat(cmd, "speed", MOTOR_DEFAULT_FREQ_HZ);
-    if (pos < 0) return;
+    if (pos < 0 && _homed) return;  // 已归零时不允许负坐标
 
     if (speed < MOTOR_MIN_FREQ_HZ) speed = MOTOR_DEFAULT_FREQ_HZ;
     if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
 
     long target = _mmToSteps(pos);
-    long maxPos = _mmToSteps(_maxTravelMm);
-    if (target > maxPos) target = maxPos;
+
+    // 限位钳位：仅在手动归零校准后生效
+    if (_homed)
+    {
+        long maxPos = _mmToSteps(_maxTravelMm);
+        // 速度补偿余量：>1000Hz 时 Stepper::moveTo() 会追加 ~5% 步数
+        if (speed > 1000.0f && target >= maxPos)
+            target = maxPos - (long)((float)maxPos * 0.052f);
+        if (target > maxPos) target = maxPos;
+    }
 
     _screw->enable();
     _screw->setSpeed(speed);
@@ -357,8 +414,8 @@ void Scanner::_cmdRotateTo(const String& cmd)
 void Scanner::_cmdStop()
 {
     _phase = PHASE_IDLE;
-    if (_screw) { _screw->stop(); _screw->disable(); }
-    if (_rotary) { _rotary->stop(); _rotary->disable(); }
+    if (_screw) { _screw->stop(); }
+    if (_rotary) { _rotary->stop(); }
 }
 
 void Scanner::_cmdConfig(const String& cmd)
@@ -387,45 +444,106 @@ void Scanner::_cmdSpeed(const String& cmd)
     }
 }
 
-void Scanner::_cmdWifi(const String& cmd)
-{
-    String ssid = _parseStr(cmd, "ssid");
-    String pass = _parseStr(cmd, "password");
-    if (ssid.length() == 0)
-    {
-        Serial.println("ERROR: WiFi SSID required");
-        return;
-    }
-    if (_wifiReconfigureCb)
-        _wifiReconfigureCb(ssid.c_str(), pass.c_str(), WIFI_TCP_PORT);
-}
-
 void Scanner::_cmdFilter(const String& cmd)
 {
+    // 向后兼容：开关控制 val / enabled
     String val = _parseStr(cmd, "val");
-    bool enable = (val == "1" || val.equalsIgnoreCase("true"));
-    if (_filterToggleCb) _filterToggleCb(enable);
+    String en = _parseStr(cmd, "enabled");
+    if (val.length() > 0 || en.length() > 0)
+    {
+        bool enable;
+        if (val.length() > 0)
+            enable = (val == "1" || val.equalsIgnoreCase("true"));
+        else
+            enable = (en == "1" || en.equalsIgnoreCase("true"));
+        if (_filterToggleCb) _filterToggleCb(enable);
+    }
+
+    // 参数设置
+    float deadzone = _parseFloat(cmd, "deadzone", -1);
+    float spike = _parseFloat(cmd, "spike", -1);
+    float alpha = _parseFloat(cmd, "alpha", -1);
+    if (_filterParamCb && (deadzone >= 0 || spike >= 0 || alpha >= 0))
+        _filterParamCb(deadzone, spike, alpha);
+}
+
+// ==================== 锁轴/松轴 ====================
+
+void Scanner::_cmdRelease()
+{
+    _phase = PHASE_IDLE;  // 松轴同时取消所有运动
+    if (_screw) _screw->releaseShaft();
+    if (_rotary) _rotary->releaseShaft();
+}
+
+void Scanner::_cmdLock()
+{
+    _phase = PHASE_IDLE;
+    if (_screw) _screw->lockShaft();
+    if (_rotary) _rotary->lockShaft();
+}
+
+// ==================== 手动归零 / 原点 ====================
+
+// 手动归零：用户将丝杆推到物理零位后调用，将当前位置设为软件零点并启用限位
+void Scanner::_cmdZero()
+{
+    _cmdStop();
+    if (_screw) _screw->setPosition(0);
+    if (_rotary) _rotary->setPosition(0);
+    _homed = true;  // 启用 [0, SCAN_PLATFORM_MAX_MM] 限位
+}
+
+// 原点移动：从零位自动前进到 100mm（10cm）基准位
+void Scanner::_cmdOrigin()
+{
+    if (!_screw) return;
+    if (!_homed) return;  // 未归零不能去原点（坐标基准未知）
+
+    long target = _mmToSteps(100.0f);  // 10cm = 100mm
+    long maxPos = _mmToSteps(_maxTravelMm);
+    if (target > maxPos) target = maxPos;
+
+    _screw->enable();
+    _screw->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    _screw->moveTo(target);
 }
 
 // ==================== 数据发射 ====================
 
 void Scanner::_emitData()
 {
-    float angle = _stepsToDeg(_rotary->getPosition() - _rotaryStartPos);
-    if (angle > 360.0f) angle = 360.0f;
+    // CW: 0→360 递增, CCW: 360→0 递减
+    float angle;
+    if (_rotationCW)
+        angle = _sampleIndexPerRev * _sampleIntervalDeg;
+    else
+        angle = 360.0f - (_sampleIndexPerRev * _sampleIntervalDeg);
+
+    if (angle >= 360.0f) angle = 0.0f;  // 归一化：CW/CCW 首点均为 0°，避免 360° 边界重复
+    if (angle < 0.0f) angle = 0.0f;
+    _sampleIndexPerRev++;
     float screwMm = _stepsToMm(_screw->getPosition());
 
-    char buf[80];
-    snprintf(buf, sizeof(buf), "%.1f,%.3f,%.3f,%.3f,%.1f",
-             angle, _b1, _b2, _b3, screwMm);
+    // H10: NaN/Inf 防护，防止 snprintf %f 溢出缓冲区
+    if (!isfinite(_b1)) _b1 = 0.0f;
+    if (!isfinite(_b2)) _b2 = 0.0f;
+    if (!isfinite(_b3)) _b3 = 0.0f;
+    if (!isfinite(screwMm)) screwMm = 0.0f;
+
+    char buf[96];
+    snprintf(buf, sizeof(buf), "%.1f,%.3f,%.3f,%.3f,%.1f,%d,%d,%d",
+             angle, _b1, _b2, _b3, screwMm,
+             _s1Spike ? 1 : 0, _s2Spike ? 1 : 0, _s3Spike ? 1 : 0);
     _pushOutput(String(buf));
+    // 尖峰标志不在此处清零，由 setSpikeFlags() 下一个 10ms 周期刷新
     _emittedPoints++;
 }
 
 void Scanner::_completeScan()
 {
-    _screw->disable();
-    _rotary->disable();
+    _screw->stop();
+    _rotary->stop();
     _phase = PHASE_COMPLETE;
 
     if (_overflowCount > 0)
@@ -517,7 +635,10 @@ float Scanner::_parseFloat(const String& json, const char* key, float defVal)
     }
 
     if (valStr.length() == 0) return defVal;
-    return valStr.toFloat();
+    float val = valStr.toFloat();
+    // H11: 拒绝 NaN/Inf，防止超大数值导致电机失控
+    if (!isfinite(val)) return defVal;
+    return val;
 }
 
 String Scanner::_parseStr(const String& json, const char* key)

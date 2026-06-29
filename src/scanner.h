@@ -2,12 +2,14 @@
 //
 // 职责：
 //   1. JSON 命令路由（scan / scan_home / home / move / move_to / rotate / rotate_to /
-//      stop / config / speed / wifi / filter）
+//    stop / config / speed / filter / release / lock / zero / origin）
 //   2. 扫描状态机驱动（5 阶段：IDLE → HOMING → SCREW_MOVING → ROTATING → COMPLETE）
-//   3. 环形输出缓冲区（解耦采集与发送，Serial + WiFi 双通道同步）
+//   3. 环形输出缓冲区（解耦采集与发送，Serial 输出）
 //
-// 扫描模式（螺旋扫描）：
-//   丝杆前进指定步距 → 旋转电机转一圈 (360°) → 每 10° 发射一行采样数据
+// 扫描模式（螺旋扫描，顺逆时针交替）：
+//   丝杆前进指定步距 → 旋转电机转一圈 (360°)
+//   奇圈 (step 0,2,4...): CW 顺时针 0→360°
+//   偶圈 (step 1,3,5...): CCW 逆时针 360→0°
 //   → 丝杆再前进 → 重复至平台限位自动停止
 //
 // 状态机流程：
@@ -38,11 +40,11 @@ enum ScanPhase
     PHASE_COMPLETE       // 扫描完成
 };
 
-// WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
-typedef void (*WifiReconfigureCb)(const char* ssid, const char* pass, uint16_t port);
-
 // 滤波切换回调
 typedef void (*FilterToggleCb)(bool enable);
+
+// 滤波参数回调（上位机动态调整 deadzone / spikeThreshold / alpha）
+typedef void (*FilterParamCb)(float deadzone, float spikeThreshold, float alpha);
 
 class Scanner
 {
@@ -63,8 +65,13 @@ public:
     // 主循环注入当前 3 通道磁场值供 _emitData 使用
     void setFieldValues(float b1, float b2, float b3);
 
-    void setWifiReconfigureCb(WifiReconfigureCb cb) { _wifiReconfigureCb = cb; }
+    // 尖峰标志：由主循环每 FILTER_SAMPLE_INTERVAL_MS 注入
+    // 直接赋值模式：当前采样周期内所有 _emitData() 看到相同标志，避免竞争丢失
+    void setSpikeFlags(bool s1, bool s2, bool s3)
+    { _s1Spike = s1; _s2Spike = s2; _s3Spike = s3; }
+
     void setFilterToggleCb(FilterToggleCb cb) { _filterToggleCb = cb; }
+    void setFilterParamCb(FilterParamCb cb) { _filterParamCb = cb; }
 
     // 环形输出缓冲区接口（由 main.cpp::loop() 消费）
     bool hasOutputData() const;
@@ -83,16 +90,20 @@ private:
     // 扫描步数规划
     long _totalSteps;          // 总丝杆步数 (不含第0位置)
     long _currentStep;         // 当前丝杆步进序号（-1=归零后的第0位置）
-    long _stepsPerSample;      // 旋转采样间隔（步数）
-    long _nextSampleStep;      // 下一个采样位置（旋转步数）
+    float _stepsPerSample;      // 旋转采样间隔（浮点步数，累积避免舍入误差）
+    float _nextSampleStep;      // 下一个采样位置（浮点步数）
     long _rotaryStartPos;      // 本轮旋转起始位置
 
     // 点数统计
     long _totalPoints;         // 预计总采样点数（_cmdScan 预计算）
     long _emittedPoints;       // 已发射点数
+    long _sampleIndexPerRev;   // 当前圈内采样序号（0-based，用于精确角度计算）
 
     // 磁场值缓存（主循环注入）
     float _b1, _b2, _b3;
+
+    // 尖峰标志（主循环注入）
+    bool _s1Spike, _s2Spike, _s3Spike;
 
     // 环形输出缓冲区
     static const int _bufSize = OUTPUT_BUFFER_SIZE;
@@ -102,9 +113,11 @@ private:
     int _outputCount;
     int _overflowCount;        // 溢出丢弃条数
 
-    WifiReconfigureCb _wifiReconfigureCb = nullptr;
     FilterToggleCb _filterToggleCb = nullptr;
+    FilterParamCb _filterParamCb = nullptr;
     bool _homePending = false;   // 非扫描归零中，等待双电机到位后设软件零点
+    bool _rotationCW = true;     // 当前圈旋转方向（true=CW顺时针, false=CCW逆时针）
+    bool _homed = false;         // 是否已完成手动归零校准（上电=未校准，不限位）
 
     // 命令处理
     void _cmdScan(const String& cmd, bool homeFirst);
@@ -116,8 +129,11 @@ private:
     void _cmdStop();
     void _cmdConfig(const String& cmd);
     void _cmdSpeed(const String& cmd);
-    void _cmdWifi(const String& cmd);
     void _cmdFilter(const String& cmd);
+    void _cmdRelease();
+    void _cmdLock();
+    void _cmdZero();
+    void _cmdOrigin();
     void _completeScan();
 
     // 数据发射

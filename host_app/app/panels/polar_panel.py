@@ -4,9 +4,10 @@ import math
 import numpy as np
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QComboBox
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QComboBox,
+    QDoubleSpinBox
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont, QPainterPath
 
 import pyqtgraph as pg
@@ -24,13 +25,22 @@ SENSOR_COLORS_Q = {
 class PolarPanel(QWidget):
     """极坐标图 - QPainter 自绘
 
+    新设计（极径=磁场值）：
     角度: 0-360° (极角)
-    半径: 丝杆位置 0-180mm
-    标注: 落差 >37Gs 处用圆圈标记
+    极径: 磁场值 (Gs)
+    同心圆: 磁场值刻度（动态）
+    参考圆: 丝杆位置（文字标签）
+    丝杆下拉框: 筛选显示哪个丝杆位置的磁场数据
     """
 
-    ANOMALY_THRESHOLD = 37.0
+    ANOMALY_THRESHOLD = 2.0        # 默认阈值：高出局部基线 2Gs 即视为异常
+    LOCAL_HALF_WINDOW = 10         # 局部基线窗口：±10 个邻点（1°采样下 ≈ ±10°）
     MARGIN = 60
+    # 三传感器物理间隔 120°：SEN1=0°, SEN2=+120°, SEN3=+240°
+    SENSOR_ANGLE_OFFSETS = {1: 0.0, 2: 120.0, 3: 240.0}
+
+    # 线程安全信号：B1 修复 — GUI 操作必须回到 GUI 线程
+    _sig_combo_update = pyqtSignal()
 
     # 深色主题配色
     DARK_BG = QColor(25, 25, 35)
@@ -47,11 +57,33 @@ class PolarPanel(QWidget):
 
         self._scan_points: list[ScanPoint] = []
         self._anomalies: dict = {1: [], 2: [], 3: []}
-        self._screw_positions: list[float] = []
-        self._max_screw_mm = 180.0
+        self._defects: list = []          # 交叉验证确认的缺陷列表
+        self._show_defects = True
+        
+        # ── 丝杆位置（用于筛选数据） ──
+        self._screw_positions: set[float] = set()
+        self._selected_screw_mm = 0.0          # 当前选中的丝杆位置
+        self._grouped_screw_keys: list[float] = []  # 分组后的丝杆位置列表
+        self._scan_step = 10.0       # 圈间距(mm)，从数据推断
+        
+        # ── 磁场值范围（极径） ──
+        self._max_gs = 10.0          # 磁场值范围上限 (Gs)，动态更新
+        self._view_range_gs = 10.0   # 视图范围(Gs)：初始10Gs，自动扩张
+        self._max_rings = 10         # 同心圆圈数（磁场刻度）
+        
+        # ── 其他参数 ──
+        self._zoom = 1.0             # 极坐标缩放倍数（>1=放大, <1=缩小）
         self._active_sensors = {1: True, 2: True, 3: True}
         self._show_anomalies = True
-        self._dark_theme = True  # 默认深色
+        self._threshold = self.ANOMALY_THRESHOLD
+        self._dark_theme = True
+        self._anomaly_enabled = True  # 局部基线偏移法异常检测
+
+        # 刷新节流：500ms 定时器，避免逐点重绘 400次/秒
+        self._dirty = False
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setInterval(500)
+        self._refresh_timer.timeout.connect(self._on_refresh_tick)
 
         # 当前配色（深色默认）
         self._bg_color = QColor(self.DARK_BG)
@@ -59,6 +91,7 @@ class PolarPanel(QWidget):
         self._text_color = QColor(self.DARK_TEXT)
 
         self._build_ui()
+        self._sig_combo_update.connect(self._update_screw_combo)
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -78,10 +111,44 @@ class PolarPanel(QWidget):
         chk_anom.setChecked(True)
         chk_anom.toggled.connect(self._toggle_anomalies)
         ctrl.addWidget(chk_anom)
+
+        chk_def = QCheckBox("缺陷")
+        chk_def.setChecked(self._show_defects)
+        chk_def.toggled.connect(self._toggle_defects)
+        ctrl.addWidget(chk_def)
+
+        ctrl.addWidget(QLabel("阈值:"))
+        self._sp_threshold = QDoubleSpinBox()
+        self._sp_threshold.setRange(0.1, 999.0)
+        self._sp_threshold.setValue(self.ANOMALY_THRESHOLD)
+        self._sp_threshold.setSuffix(" Gs")
+        self._sp_threshold.setDecimals(1)
+        self._sp_threshold.setSingleStep(0.5)
+        self._sp_threshold.setMaximumWidth(60)
+        self._sp_threshold.valueChanged.connect(self._on_threshold_changed)
+        ctrl.addWidget(self._sp_threshold)
+
+        ctrl.addWidget(QLabel("  丝杆:"))
+        self._cmb_screw = QComboBox()
+        self._cmb_screw.setMinimumWidth(50)
+        self._cmb_screw.currentIndexChanged.connect(self._on_screw_selected)
+        ctrl.addWidget(self._cmb_screw)
+
+        ctrl.addWidget(QLabel(" 缩放:"))
+        self._sp_zoom = QDoubleSpinBox()
+        self._sp_zoom.setRange(0.1, 10.0)
+        self._sp_zoom.setValue(self._zoom)
+        self._sp_zoom.setSuffix("x")
+        self._sp_zoom.setDecimals(1)
+        self._sp_zoom.setSingleStep(0.1)
+        self._sp_zoom.setMaximumWidth(60)
+        self._sp_zoom.valueChanged.connect(self._on_zoom_changed)
+        ctrl.addWidget(self._sp_zoom)
+
         ctrl.addStretch()
 
         self._lbl_info = QLabel("等待数据...")
-        self._lbl_info.setStyleSheet("font-family: Consolas; font-size: 10px;")
+        self._lbl_info.setStyleSheet("font-size: 10px;")
         ctrl.addWidget(self._lbl_info)
         layout.addLayout(ctrl)
 
@@ -97,45 +164,174 @@ class PolarPanel(QWidget):
         self._show_anomalies = visible
         self._canvas.update()
 
+    def _toggle_defects(self, visible):
+        self._show_defects = visible
+        self._canvas.update()
+
+    def _on_threshold_changed(self, val):
+        self._threshold = float(val)
+        if self._anomaly_enabled and self._scan_points:
+            self._detect_anomalies()
+            self._canvas.update()
+
+    def set_defects(self, defects: list):
+        """设置交叉验证确认的缺陷列表（扫描完成后调用）"""
+        self._defects = defects or []
+        self._canvas.update()
+
+    def _on_screw_selected(self, idx):
+        if 0 <= idx < len(self._grouped_screw_keys):
+            self._selected_screw_mm = self._grouped_screw_keys[idx]
+            self._canvas.update()
+
+    def _on_zoom_changed(self, val):
+        self._zoom = float(val)
+        self._canvas.update()
+
+    def _update_view_range(self):
+        """根据磁场值范围动态更新视图范围（极径=磁场值Gs）"""
+        if self._max_gs > 0:
+            self._max_rings = 10           # 固定10圈磁场刻度
+            self._view_range_gs = self._max_gs * 1.1  # 10% 视觉余量
+        else:
+            self._max_rings = 10
+            self._view_range_gs = 10.0
+
+    def _update_screw_combo(self):
+        """根据已有数据更新丝杆位置下拉框（分组去重），同时推断扫描步距"""
+        if len(self._scan_points) < 30:
+            return
+
+        pts_snap = list(self._scan_points)  # 线程安全快照
+        unique_pos = sorted(set(p.screw_mm for p in pts_snap))
+        if len(unique_pos) < 2:
+            scan_step = 10.0
+        else:
+            diffs = [unique_pos[i + 1] - unique_pos[i] for i in range(len(unique_pos) - 1)]
+            diffs = [d for d in diffs if d > 0.05]
+            scan_step = float(np.median(diffs)) if diffs else 10.0
+
+        self._scan_step = scan_step  # 供丝杆筛选容差使用
+
+        new_keys = sorted(set(
+            round(p.screw_mm / scan_step) * scan_step for p in pts_snap))
+
+        if new_keys == self._grouped_screw_keys:
+            return
+
+        old_selected = self._selected_screw_mm
+        self._grouped_screw_keys = new_keys
+        self._cmb_screw.blockSignals(True)
+        self._cmb_screw.clear()
+        for key in new_keys:
+            self._cmb_screw.addItem(f"{key:.0f} mm", key)
+        if new_keys:
+            if old_selected in new_keys:
+                idx = new_keys.index(old_selected)
+            else:
+                idx = len(new_keys) // 2
+            self._cmb_screw.setCurrentIndex(idx)
+            self._selected_screw_mm = new_keys[idx]
+        self._cmb_screw.blockSignals(False)
+        self._canvas.update()
+
     def set_scan_data(self, points: list[ScanPoint]):
+        """扫描完成后全量加载：停止定时器 + 更新下拉框 + 重绘"""
         self._scan_points = points
-        self._screw_positions = sorted(set(p.screw_mm for p in points))
-        if self._screw_positions:
-            self._max_screw_mm = max(self._screw_positions) + 10
-        self._detect_anomalies()
+        self._screw_positions = {p.screw_mm for p in points}
+        # 从全部数据点计算磁场值范围
+        all_b = []
+        for pt in points:
+            all_b.extend([abs(pt.b1), abs(pt.b2), abs(pt.b3)])
+        self._max_gs = max(all_b) if all_b else 10.0
+        self._update_view_range()
+        self._refresh_timer.stop()
+        self._dirty = False
+        self._update_screw_combo()
+        if self._anomaly_enabled:
+            self._detect_anomalies()
         self._canvas.update()
         self._lbl_info.setText(f"共 {len(points)} 个采样点")
 
     def add_point(self, pt: ScanPoint):
+        """扫描中逐点追加 — 跟踪磁场值范围动态扩张"""
+        # 在 append 前检测新丝杆位置，用于 emit 触发判断
+        is_new_screw = pt.screw_mm not in self._screw_positions
         self._scan_points.append(pt)
-        if pt.screw_mm not in self._screw_positions:
-            self._screw_positions.append(pt.screw_mm)
-        self._max_screw_mm = max(self._max_screw_mm, pt.screw_mm + 10)
+        self._screw_positions.add(pt.screw_mm)
+        # 跟踪磁场值最大值，超出当前视图范围时自动扩张
+        max_b = max(abs(pt.b1), abs(pt.b2), abs(pt.b3))
+        if max_b > self._max_gs:
+            self._max_gs = max_b
+            self._update_view_range()
+        self._dirty = True
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start()
+        # 首个30点后发信号到 GUI 线程推断步距并更新下拉框；后续仅在出现新丝杆位置时触发
+        if len(self._scan_points) >= 30 and (
+            len(self._scan_points) == 30 or is_new_screw
+        ):
+            self._sig_combo_update.emit()
+
+    def _on_refresh_tick(self):
+        """定时器回调"""
+        if not self._dirty:
+            return
+        if self._anomaly_enabled:
+            self._detect_anomalies()
         self._canvas.update()
         self._lbl_info.setText(f"共 {len(self._scan_points)} 个采样点")
+        self._dirty = False
 
     def _detect_anomalies(self):
-        """检测每个传感器的异常点（按丝杆位置分组，组内比较相邻角度差值）"""
+        """局部基线偏移法：每个点与周围邻点的中位数比较，差值 > 阈值即异常
+
+        原理:
+          正常区域  [5.0, 5.1, 5.0, 5.2,  12.0,  5.1, 4.9]
+                         ←—— 邻点中位数 = 5.05 ——→
+          |12.0 - 5.05| = 6.95 > 阈值 → 标记为异常
+
+        窗口: ±10 邻点（1° 采样下约 ±10° 范围）
+        噪声免疫: 正常波动 0.1Gs << 阈值 2Gs，不会误报
+        """
         self._anomalies = {1: [], 2: [], 3: []}
-        if len(self._scan_points) < 2:
+        hw = self.LOCAL_HALF_WINDOW
+        pts = list(self._scan_points)  # B2: 线程安全快照
+        n = len(pts)
+        if n < 2 * hw + 3:
             return
 
-        # 按 screw_mm 分组，组内按 angle 排序
+        # ── 按丝杆位置分组（使用已推断的扫描步距） ──
         groups: dict[float, list[ScanPoint]] = {}
-        for pt in self._scan_points:
-            key = round(pt.screw_mm, 1)  # 四舍五入到 0.1mm 避免浮点误差
+        scan_step = self._scan_step if self._scan_step > 0 else 10.0
+        for pt in pts:
+            key = round(pt.screw_mm / scan_step) * scan_step
             groups.setdefault(key, []).append(pt)
 
         for screw_mm, pts in groups.items():
             pts.sort(key=lambda p: p.angle)
+            gsize = len(pts)
+            if gsize < 2 * hw + 3:
+                continue
+
+            # ── 每圈内每个传感器独立检测 ──
             for idx in (1, 2, 3):
-                prev_val = getattr(pts[0], f'b{idx}')
-                for pt in pts[1:]:
-                    val = getattr(pt, f'b{idx}')
-                    delta = abs(val - prev_val)
-                    if delta > self.ANOMALY_THRESHOLD:
-                        self._anomalies[idx].append((pt.angle, pt.screw_mm, delta))
-                    prev_val = val
+                vals = np.array([getattr(p, f'b{idx}') for p in pts])
+
+                # 循环填充：首尾各补 hw 个点，方便取邻域
+                padded = np.concatenate([vals[-hw:], vals, vals[:hw]])
+                # padded 的索引 hw .. hw+gsize-1 对应原 pts[0..gsize-1]
+                # 邻域是 padded[i-hw : i+hw+1] 去掉中心点 = 2*hw 个邻点
+
+                for i in range(gsize):
+                    pi = hw + i
+                    neighbors = np.concatenate(
+                        [padded[pi - hw:pi], padded[pi + 1:pi + hw + 1]])
+                    baseline = float(np.median(neighbors))
+                    delta = abs(vals[i] - baseline)
+                    if delta > self._threshold:
+                        self._anomalies[idx].append(
+                            (pts[i].angle, pts[i].screw_mm, delta, abs(vals[i])))
 
     def set_dark_theme(self, dark: bool):
         """切换深浅色主题"""
@@ -153,8 +349,19 @@ class PolarPanel(QWidget):
     def clear(self):
         self._scan_points.clear()
         self._anomalies = {1: [], 2: [], 3: []}
+        self._defects.clear()
         self._screw_positions.clear()
-        self._max_screw_mm = 180.0
+        self._max_gs = 10.0           # 重置磁场值范围
+        self._view_range_gs = 10.0    # 重置视图范围
+        self._scan_step = 10.0        # 重置为默认值
+        self._max_rings = 10          # 重置默认圈数
+        self._selected_screw_mm = 0.0
+        self._grouped_screw_keys.clear()
+        self._cmb_screw.blockSignals(True)
+        self._cmb_screw.clear()
+        self._cmb_screw.blockSignals(False)
+        self._refresh_timer.stop()
+        self._dirty = False
         self._canvas.update()
         self._lbl_info.setText("等待数据...")
 
@@ -182,22 +389,34 @@ class _PolarCanvas(QWidget):
             qp.end()
             return
 
-        # ── 网格圆 ──
-        qp.setPen(QPen(p._grid_color, 1, Qt.PenStyle.DotLine))
-        num_rings = min(10, int(p._max_screw_mm / 20) + 1)
-        for i in range(1, num_rings + 1):
-            rr = r * i * 20 / p._max_screw_mm
-            if rr < r:
-                qp.drawEllipse(int(cx - rr), int(cy - rr), int(rr * 2), int(rr * 2))
+        # ── 有效视图范围：_view_range_gs / zoom（极径=磁场值Gs） ──
+        _eff = (p._view_range_gs / p._zoom) if (p._zoom > 0) else p._view_range_gs
+        n_rings = p._max_rings  # 磁场刻度圈数（固定10圈）
+
+        # ── 网格圆（奇数圈实线，偶数圈虚线） ──
+        # 网格圈始终占满整个画布 (r*i/n_rings)，zoom 只影响每圈代表的 Gs 值
+        for i in range(1, n_rings + 1):
+            rr = r * i / n_rings
+            if rr < 1:
+                continue
+            if i % 2 == 1:
+                qp.setPen(QPen(p._grid_color, 1))
+            else:
+                dash_pen = QPen(p._grid_color, 1.2)
+                dash_pen.setStyle(Qt.PenStyle.DashLine)
+                dash_pen.setDashPattern([8, 5])
+                qp.setPen(dash_pen)
+            qp.drawEllipse(int(cx - rr), int(cy - rr), int(rr * 2), int(rr * 2))
 
         # ── 角度线 ──
+        qp.setPen(QPen(p._grid_color, 0.8))
         for ang in range(0, 360, 30):
             rad = math.radians(ang - 90)
             x2 = cx + r * math.cos(rad)
             y2 = cy + r * math.sin(rad)
             qp.drawLine(int(cx), int(cy), int(x2), int(y2))
 
-        # ── 刻度标签 ──
+        # ── 角度刻度标签 ──
         font = QFont("Consolas", 8)
         qp.setFont(font)
         qp.setPen(p._text_color)
@@ -205,33 +424,86 @@ class _PolarCanvas(QWidget):
             rad = math.radians(ang - 90)
             x2 = cx + (r + 15) * math.cos(rad)
             y2 = cy + (r + 15) * math.sin(rad)
-            qp.drawText(int(x2) - 15, int(y2) - 8, 30, 16, Qt.AlignmentFlag.AlignCenter, f"{ang}°")
+            qp.drawText(int(x2) - 15, int(y2) - 8, 30, 16,
+                        Qt.AlignmentFlag.AlignCenter, f"{ang}°")
 
-        # 半径标签
-        for i in range(1, num_rings + 1):
-            mm = i * 20
-            rr = r * mm / p._max_screw_mm
-            qp.drawText(int(cx - rr) - 25, int(cy) + 15, 50, 12,
-                        Qt.AlignmentFlag.AlignRight, f"{mm}mm")
+        # ── 半径标签（磁场值刻度：随 zoom 动态变化） ──
+        if p._view_range_gs > 0:
+            gs_step = _eff / n_rings  # zoom 放大时每圈代表更小的 Gs 值
+            items = []
+            for i in range(1, n_rings + 1):
+                gs_val = i * gs_step
+                rr = r * i / n_rings  # 与网格圈公式一致
+                if rr < 3 or rr > r:
+                    continue
+                label = f"{gs_val:.1f} Gs" if gs_val < 10 else f"{gs_val:.0f} Gs"
+                items.append((rr, label))
+            # 交替上下偏移防止重叠
+            last_ly = -999
+            for i, (rr, label) in enumerate(items):
+                lx = int(cx + rr + 4)
+                ly = int(cy) + (6 if i % 2 == 0 else -10)
+                if abs(ly - last_ly) < 14:
+                    continue
+                last_ly = ly
+                qp.drawText(lx, ly, 50, 12, Qt.AlignmentFlag.AlignLeft, label)
 
-        # ── 数据点 ──
-        if p._scan_points:
+        # ── 丝杆位置文字标签（顶角） ──
+        selected_screw = p._selected_screw_mm
+        if selected_screw <= 0 and p._screw_positions:
+            selected_screw = min(p._screw_positions)
+        if p._screw_positions:
+            qp.setPen(p._text_color)
+            qp.drawText(int(cx - 40), int(cy - r + 16), f"丝杆:{selected_screw:.0f}mm")
+
+        # ── 波形曲线（极径=磁场值，极角=角度+传感器偏移） ──
+        draw_waveform = bool(p._scan_points) and p._view_range_gs > 0 and bool(p._screw_positions)
+        if draw_waveform:
+            # 线程安全快照
+            pts_snap = list(p._scan_points)
+            scan_step_for_eps = p._scan_step if p._scan_step > 0 else 10.0
+            eps = scan_step_for_eps * 0.45
+
+            ring_data: dict[int, list[tuple[float, float]]] = {1: [], 2: [], 3: []}
+            for pt in pts_snap:
+                if abs(pt.screw_mm - selected_screw) > eps:
+                    continue
+                for idx in (1, 2, 3):
+                    ring_data[idx].append((pt.angle, getattr(pt, f'b{idx}')))
+
             for idx in (1, 2, 3):
                 if not p._active_sensors.get(idx, False):
                     continue
-                color = QColor(SENSOR_COLORS_Q[idx])  # 拷贝，避免修改共享 QColor 对象
-                color.setAlpha(120)
-                qp.setPen(QPen(color, 2))
+                # M: 按 angle 排序后用 dict 去重保留首个，避免 set 随机丢弃同角度不同磁场值的点
+                seen = {}
+                for a, b in ring_data[idx]:
+                    if a not in seen:
+                        seen[a] = b
+                pts_sorted = sorted(seen.items(), key=lambda x: x[0])
+                if len(pts_sorted) < 3:
+                    continue
 
-                for pt in p._scan_points:
-                    rad = math.radians(pt.angle - 90)
-                    rr = (pt.screw_mm / p._max_screw_mm) * r if p._max_screw_mm > 0 else 0
-                    px = cx + rr * math.cos(rad)
-                    py = cy + rr * math.sin(rad)
-                    qp.drawPoint(int(px), int(py))
+                offset = p.SENSOR_ANGLE_OFFSETS[idx]
+                color = QColor(SENSOR_COLORS_Q[idx])
+                pen = QPen(color, 1.5)
+                qp.setPen(pen)
 
-        # ── 异常标注 ──
-        if p._show_anomalies:
+                path = QPainterPath()
+                ang0, b0 = pts_sorted[0]
+                rad0 = math.radians((ang0 + offset) % 360 - 90)
+                rr0 = r * abs(b0) / _eff if _eff > 0 else 0
+                path.moveTo(cx + rr0 * math.cos(rad0), cy + rr0 * math.sin(rad0))
+
+                for ang, b_val in pts_sorted[1:]:
+                    rad = math.radians((ang + offset) % 360 - 90)
+                    rr = r * abs(b_val) / _eff if _eff > 0 else 0
+                    path.lineTo(cx + rr * math.cos(rad), cy + rr * math.sin(rad))
+
+                # H13: 不调用 closeSubpath()，避免极坐标首尾用直线穿越闭合产生虚假径向线
+                qp.drawPath(path)
+
+        # ── 异常标注（极径=异常点磁场值） ──
+        if p._show_anomalies and p._view_range_gs > 0:
             for idx in (1, 2, 3):
                 if not p._active_sensors.get(idx, False):
                     continue
@@ -239,13 +511,92 @@ class _PolarCanvas(QWidget):
                 pen = QPen(color, 2.5)
                 qp.setPen(pen)
 
-                for (angle, screw_mm, delta) in p._anomalies[idx]:
-                    rad = math.radians(angle - 90)
-                    rr = (screw_mm / p._max_screw_mm) * r if p._max_screw_mm > 0 else 0
+                scan_step_for_eps = p._scan_step if p._scan_step > 0 else 10.0
+                eps = scan_step_for_eps * 0.45
+                for (angle, screw_mm, delta, b_val) in p._anomalies[idx]:
+                    if selected_screw > 0 and abs(screw_mm - selected_screw) > eps:
+                        continue
+                    offset = p.SENSOR_ANGLE_OFFSETS[idx]
+                    rad = math.radians((angle + offset) % 360 - 90)
+                    # 极径 = 异常点的实际磁场值
+                    rr = r * b_val / _eff if _eff > 0 else 0
+                    if rr > r:
+                        continue
                     px = cx + rr * math.cos(rad)
                     py = cy + rr * math.sin(rad)
                     radius = min(10, max(4, delta // 5))
                     qp.drawEllipse(int(px - radius), int(py - radius),
                                    int(radius * 2), int(radius * 2))
+
+        # ── 缺陷标记（交叉验证确认） ──
+        if p._show_defects and p._defects and p._view_range_gs > 0:
+            scan_step_for_eps = p._scan_step if p._scan_step > 0 else 10.0
+            eps = scan_step_for_eps * 0.45
+            for d in p._defects:
+                # 缺陷现在是区域, screw_mm 为中心位置, 需用跨度扩展筛选范围
+                if selected_screw > 0:
+                    half_span = d.span_mm / 2.0
+                    if abs(d.screw_mm - selected_screw) > (eps + half_span + 0.5):
+                        continue
+                if d.confidence == "high":
+                    color = QColor(0, 180, 0)
+                elif d.confidence == "medium":
+                    color = QColor(255, 165, 0)
+                else:
+                    color = QColor(200, 50, 50)
+
+                pen = QPen(color, 2.5)
+                qp.setPen(pen)
+                rad = math.radians(d.angle_deg - 90)
+                # 缺陷极径使用 DefectRecord.max_gs
+                def_rr = d.max_gs
+                if def_rr is not None and def_rr > 0:
+                    rr = r * def_rr / _eff
+                else:
+                    rr = r * 0.5  # 默认画布中间位置
+                if rr > r:
+                    continue
+                px = cx + rr * math.cos(rad)
+                py = cy + rr * math.sin(rad)
+
+                # 形态自适应标记: 有跨度的缺陷画弧线段, 点状画十字
+                if d.span_deg > 2:
+                    # 画角度跨度弧线 (中心角 d.angle_deg, 跨度 d.span_deg)
+                    half_span = d.span_deg / 2.0
+                    a_start = math.radians(d.angle_deg - half_span - 90)
+                    a_end = math.radians(d.angle_deg + half_span - 90)
+                    # 丝杆跨度: 沿径向画线段
+                    if d.span_mm > 0:
+                        rr1 = r * max(def_rr - d.span_mm * 0.05, 0.01) / _eff
+                        rr2 = r * min(def_rr + d.span_mm * 0.05, _eff) / _eff
+                        rr1 = min(rr1, r)
+                        rr2 = min(rr2, r)
+                    else:
+                        rr1 = rr2 = rr
+                    # 画弧线
+                    arc_width = 3
+                    qp.setPen(QPen(color, arc_width))
+                    rect_x = int(cx - rr)
+                    rect_y = int(cy - rr)
+                    rect_w = int(rr * 2)
+                    # 角度跨度弧
+                    qp.drawArc(rect_x, rect_y, rect_w, rect_w,
+                               int((d.angle_deg - half_span - 90) * 16),
+                               int(d.span_deg * 16))
+                    # 丝杆跨度径向线
+                    if d.span_mm > 1:
+                        qp.setPen(QPen(color, 2))
+                        x1 = cx + rr1 * math.cos(rad)
+                        y1 = cy + rr1 * math.sin(rad)
+                        x2 = cx + rr2 * math.cos(rad)
+                        y2 = cy + rr2 * math.sin(rad)
+                        qp.drawLine(int(x1), int(y1), int(x2), int(y2))
+                else:
+                    # 点状缺陷: 十字标记
+                    cross = 8
+                    qp.drawLine(int(px - cross), int(py - cross),
+                                int(px + cross), int(py + cross))
+                    qp.drawLine(int(px + cross), int(py - cross),
+                                int(px - cross), int(py + cross))
 
         qp.end()

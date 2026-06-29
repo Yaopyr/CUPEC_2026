@@ -799,9 +799,9 @@ _cmdHome():
 | `TMR_SENSITIVITY` | 10.89 | 传感器 |
 | `ADC_USED_ADDR` | 0x49 | 传感器 |
 | `ADC_GAIN` | GAIN_FOUR (±1.024V) | 传感器 |
-| `MOTOR_STEPS_PER_MM_X` | 52.88 | 电机 |
+| `MOTOR_STEPS_PER_MM_X` | 800.0 | 电机 |
 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 电机 |
-| `MOTOR_STEPS_PER_MM_Z` | 52.88 | 电机 |
+| `MOTOR_STEPS_PER_MM_Z` | 800.0 | 电机 |
 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | 电机 |
 | `MOTOR_ACCEL_START_HZ` | 200 | 电机 |
 | `MOTOR_ACCEL_RAMP_MS` | 600 | 电机 |

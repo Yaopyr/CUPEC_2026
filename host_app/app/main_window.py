@@ -1,20 +1,20 @@
 """主窗口：布局 + 数据路由"""
 
+import time
+
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
-    QTabWidget, QSplitter, QMenuBar, QMenu, QFileDialog,
+    QSplitter, QMenuBar, QMenu, QFileDialog,
     QStatusBar, QMessageBox
 )
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QColor
 
 from app.panels.control_panel import ControlPanel
 from app.panels.waveform_panel import WaveformPanel
-from app.panels.heatmap_panel import HeatmapPanel
 from app.panels.polar_panel import PolarPanel
 from app.panels.analysis_panel import AnalysisPanel
 from app.communication.serial_comm import SerialComm
-from app.communication.wifi_comm import WifiComm
 from app.communication.base import BaseComm, CommunicationError
 from app.models.data_store import DataStore
 from app.utils.protocol import DataParser
@@ -23,6 +23,9 @@ from app.utils.protocol import DataParser
 class MainWindow(QMainWindow):
 
     WINDOW_TITLE = "CUPEC 2026 - 3通道 TMR 磁场扫描上位机"
+
+    # B3 修复：扫描完成切回 GUI 线程
+    _sig_scan_done = pyqtSignal()
 
     # 深色 QSS
     QSS_DARK = """
@@ -86,16 +89,12 @@ class MainWindow(QMainWindow):
 
         # 通信模块
         self._serial = SerialComm(self)
-        self._wifi = WifiComm(self)
         self._active_comm: BaseComm | None = None
 
         # 扫描状态
         self._scanning = False
-
-        # 热力图刷新定时器 (扫描中每 500ms)
-        self._hm_timer = QTimer(self)
-        self._hm_timer.setInterval(500)
-        self._hm_timer.timeout.connect(self._on_hm_tick)
+        self._scan_start_time = 0.0  # B4: 扫描开始时刻
+        self._filter_on = True        # B7: 跟踪滤波状态,扫描期间使用
 
         self._build_ui()
         self._build_menu()
@@ -113,18 +112,14 @@ class MainWindow(QMainWindow):
         self._ctrl = ControlPanel()
         root.addWidget(self._ctrl)
 
-        # 中间：波形 + (热力图/极坐标 Tab)
+        # 中间：波形 + 极坐标
         mid = QVBoxLayout()
 
         self._waveform = WaveformPanel()
         mid.addWidget(self._waveform, 2)
 
-        self._tab_plots = QTabWidget()
-        self._heatmap = HeatmapPanel()
         self._polar = PolarPanel()
-        self._tab_plots.addTab(self._heatmap, "热力图")
-        self._tab_plots.addTab(self._polar, "极坐标")
-        mid.addWidget(self._tab_plots, 3)
+        mid.addWidget(self._polar, 3)
 
         root.addLayout(mid, 3)
 
@@ -169,19 +164,19 @@ class MainWindow(QMainWindow):
         # 控制面板
         self._ctrl.sig_serial_connect.connect(self._on_serial_connect)
         self._ctrl.sig_serial_disconnect.connect(self._on_serial_disconnect)
-        self._ctrl.sig_wifi_connect.connect(self._on_wifi_connect)
-        self._ctrl.sig_wifi_disconnect.connect(self._on_wifi_disconnect)
         self._ctrl.sig_send_command.connect(self._on_send_command)
+        self._ctrl.sig_filter_params.connect(self._on_filter_params)
 
         # 串口
         self._serial.data_received.connect(self._on_data)
         self._serial.connection_changed.connect(lambda v: self._on_conn_changed('serial', v))
         self._serial.error_occurred.connect(self._on_error)
 
-        # WiFi
-        self._wifi.data_received.connect(self._on_data)
-        self._wifi.connection_changed.connect(lambda v: self._on_conn_changed('wifi', v))
-        self._wifi.error_occurred.connect(self._on_error)
+        # 数据存储
+        self._store.defect_detected.connect(self._on_defects_found)
+
+        # B3: 扫描完成切回 GUI 线程
+        self._sig_scan_done.connect(self._scan_complete)
 
     # ── 连接处理 ──
 
@@ -197,34 +192,20 @@ class MainWindow(QMainWindow):
         self._active_comm = None
         self._ctrl.set_connection_state('serial', False)
 
-    def _on_wifi_connect(self, host, port):
-        try:
-            self._wifi.connect(host=host, port=port)
-            self._active_comm = self._wifi
-        except CommunicationError as e:
-            QMessageBox.warning(self, "WiFi连接失败", str(e))
-
-    def _on_wifi_disconnect(self):
-        self._wifi.disconnect()
-        self._active_comm = None
-        self._ctrl.set_connection_state('wifi', False)
-
     def _on_conn_changed(self, conn_type, connected):
         self._ctrl.set_connection_state(conn_type, connected)
-        if connected and conn_type == 'serial':
+        if connected:
             self._status.showMessage(f"串口已连接 - 等待设备启动...")
-        elif connected and conn_type == 'wifi':
-            self._status.showMessage(f"WiFi已连接")
         else:
             self._status.showMessage("已断开")
 
     def _on_refresh_ports(self):
-        ports = SerialComm.list_devices()
-        self._ctrl.set_ports(ports)
+        """手动刷新串口列表（视图菜单触发）"""
+        self._ctrl.refresh_ports()
 
     def _on_send_command(self, cmd):
         if not self._active_comm:
-            QMessageBox.warning(self, "未连接", "请先连接串口或WiFi")
+            QMessageBox.warning(self, "未连接", "请先连接串口")
             return
         try:
             self._active_comm.send(cmd)
@@ -234,6 +215,12 @@ class MainWindow(QMainWindow):
 
     def _on_error(self, msg):
         self._status.showMessage(f"错误: {msg}")
+
+    def _on_filter_params(self, deadzone, spike, alpha):
+        """发送滤波器参数到 MCU"""
+        from app.utils.protocol import CommandBuilder
+        cmd = CommandBuilder.filter_params(deadzone=deadzone, spike=spike, alpha=alpha)
+        self._on_send_command(cmd)
 
     # ── 数据解析与路由 ──
 
@@ -254,60 +241,64 @@ class MainWindow(QMainWindow):
             self._store.add_idle(data)
             self._waveform.append(data.b1, data.b2, data.b3, data.filter_on, data.uptime_s)
             self._ctrl.set_filter_state(data.filter_on)
-
-            if self._scanning:
-                self._scanning = False
-                self._hm_timer.stop()
-                self._scan_complete()
+            self._filter_on = data.filter_on  # B7: 记录滤波状态,扫描时使用
 
         elif typ == 'scan':
             self._scanning = True
+            if self._scan_start_time == 0.0:
+                self._scan_start_time = time.monotonic()
             self._store.add_scan_point(data)
             self._polar.add_point(data)
-            if not self._hm_timer.isActive():
-                self._hm_timer.start()
+            elapsed = time.monotonic() - self._scan_start_time
+            self._waveform.append(data.b1, data.b2, data.b3, self._filter_on, elapsed)
+
+        elif typ == 'scan_done':
+            self._scanning = False
+            self._sig_scan_done.emit()  # B3: 切回 GUI 线程
 
         elif typ == 'status':
-            self._ctrl.set_scan_progress(data.scan_progress_pct, data.running)
+            is_running = data.state == "Running"
+            self._ctrl.set_scan_progress(data.scan_progress, is_running)
             self._status.showMessage(
-                f"{'扫描中' if data.running else '空闲'} "
+                f"{data.state} "
                 f"L={data.screw_mm:.1f}mm R={data.rotary_deg:.1f}deg "
-                f"进度={data.scan_progress_pct}%"
+                f"进度={data.scan_progress}%"
             )
-
-    def _on_hm_tick(self):
-        """热力图定时刷新"""
-        if not self._scanning:
-            return
-        sidx = self._heatmap.current_sensor
-        b_mean, ang_vals, screw_vals, _, _ = self._store.get_heatmap_grid(sidx)
-        if b_mean is not None:
-            self._heatmap.update_heatmap(screw_vals, ang_vals, b_mean)
 
     def _scan_complete(self):
         """扫描结束"""
-        self._hm_timer.stop()
-        self._status.showMessage(f"扫描完成 - 共 {len(self._store._scan_data)} 个采样点")
-
-        # 更新热力图
-        sidx = self._heatmap.current_sensor
-        b_mean, ang_vals, screw_vals, _, _ = self._store.get_heatmap_grid(sidx)
-        if b_mean is not None:
-            self._heatmap.update_heatmap(screw_vals, ang_vals, b_mean)
+        self._scan_start_time = 0.0  # B4: 重置计时
+        self._status.showMessage(f"扫描完成 - 共 {len(self._store.scan_points)} 个采样点")
 
         # 更新极坐标图 (完整数据)
-        self._polar.set_scan_data(self._store._scan_data)
+        self._polar.set_scan_data(self._store.scan_points)
 
-        # 更新统计（分析面板根据传感器选择器自行切换）
-        self._analysis.update_scan_data(self._store._scan_data)
+        # 更新分析面板
+        self._analysis.update_scan_data(self._store.scan_points)
+        self._analysis.update_stats(self._store.compute_stats(1))  # sensor_idx=1（ScanPoint 无 b0）
+
+        # 缺陷检测（3传感器交叉验证）
+        self._store.run_defect_detection()
 
         self._ctrl.set_scan_progress(100, False)
 
     # ── 分析请求 ──
 
     def _on_section_request(self, sensor_idx, screw_target):
-        """用户选择截面丝杆位置 → 发送 move_to 命令"""
-        self._on_send_command({"cmd": "move_to", "x": screw_target})
+        """用户选择截面丝杆位置 → 发送 move_to 绝对定位命令"""
+        from app.utils.protocol import CommandBuilder
+        self._on_send_command(CommandBuilder.move_to(screw_target))
+
+    def _on_defects_found(self, defects: list):
+        """交叉验证缺陷检测完成 → 分发结果到各面板"""
+        self._polar.set_defects(defects)
+        self._analysis.update_defects(defects)
+        high = sum(1 for d in defects if d.confidence == "high")
+        mid = sum(1 for d in defects if d.confidence == "medium")
+        self._status.showMessage(
+            f"扫描完成 - 共 {len(self._store.scan_points)} 点 | "
+            f"缺陷: {len(defects)} ({high}高/{mid}中)"
+        )
 
     # ── 菜单操作 ──
 
@@ -328,9 +319,7 @@ class MainWindow(QMainWindow):
     def _on_clear(self):
         self._store.clear_scan()
         self._scanning = False
-        self._hm_timer.stop()
         self._waveform.clear()
-        self._heatmap.clear()
         self._polar.clear()
         self._analysis.clear()
         self._ctrl.set_scan_progress(0, False)
@@ -351,6 +340,5 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._serial.disconnect()
-        self._wifi.disconnect()
-        self._hm_timer.stop()
+        super().closeEvent(event)  # M: 确保 Qt 内部清理机制执行
         event.accept()

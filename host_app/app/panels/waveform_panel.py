@@ -1,5 +1,6 @@
-"""波形面板：3 通道实时磁场曲线"""
+"""波形面板：3 通道实时磁场曲线（滑动窗口，时间轴单调）"""
 
+import time
 import numpy as np
 
 from PyQt6.QtWidgets import (
@@ -23,13 +24,15 @@ SENSOR_LABELS = [
 
 
 class WaveformPanel(QWidget):
-    """3 通道实时波形 (B 随时间变化)"""
+    """3 通道实时波形 (B 随时间变化) — 滑动窗口显示最近 N 点"""
 
-    BUFFER_SIZE = 300  # 30 秒 @100ms
+    BUFFER_SIZE = 12000  # E8: 30秒 @ 400Hz
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._chk = {}   # idx → QCheckBox
+        self._append_count = 0     # 追加计数，用于节流 Y 轴
+        self._t0: float | None = None  # 首个数据点的 wall-clock 时间，用于 offset
         self._build_ui()
 
     def _build_ui(self):
@@ -60,12 +63,14 @@ class WaveformPanel(QWidget):
         self._plot.setYRange(-10, 10, padding=0.1)
 
         self._curves = {}
-        self._buffers = {}
+        self._buffers: dict[int, list[float]] = {}     # E6: list 替代 numpy ring buffer
+        self._times:   dict[int, list[float]] = {}
 
         for idx, color in SENSOR_COLORS.items():
             pen = pg.mkPen(color=color, width=1.5)
             self._curves[idx] = self._plot.plot([], [], pen=pen, name=f"SEN{idx}")
-            self._buffers[idx] = np.full(self.BUFFER_SIZE, np.nan)
+            self._buffers[idx] = []
+            self._times[idx] = []
 
         layout.addWidget(self._plot, 1)
 
@@ -80,31 +85,47 @@ class WaveformPanel(QWidget):
             self._curves[idx].setVisible(checked)
 
     def append(self, b1, b2, b3, filter_on, uptime_s):
-        """添加一组数据点"""
+        """追加数据 — 使用 wall-clock 时间，不受数据速率变化影响"""
         data = {1: b1, 2: b2, 3: b3}
-        pos = uptime_s % self.BUFFER_SIZE
+        self._append_count += 1
+
+        # 首个数据点：记录起始时间作为 offset
+        if self._t0 is None:
+            self._t0 = time.monotonic()
+        current_time = time.monotonic() - self._t0
 
         for idx, val in data.items():
-            self._buffers[idx][pos] = val
-            buf = self._buffers[idx]
-            mask = ~np.isnan(buf)
-            t = np.arange(self.BUFFER_SIZE) * 0.1
-            self._curves[idx].setData(t[mask], buf[mask])
+            self._times[idx].append(current_time)
+            self._buffers[idx].append(val)
+            # 超限时裁掉最旧数据，保证时间轴始终单调递增
+            if len(self._buffers[idx]) > self.BUFFER_SIZE:
+                excess = len(self._buffers[idx]) - self.BUFFER_SIZE
+                del self._times[idx][:excess]
+                del self._buffers[idx][:excess]
 
-        # 自适应 Y 轴
-        all_vals = [v for buf in self._buffers.values() for v in buf if not np.isnan(v)]
-        if all_vals:
-            lo, hi = min(all_vals), max(all_vals)
-            pad = max((hi - lo) * 0.15, 0.5)
-            self._plot.setYRange(lo - pad, hi + pad, padding=0)
+        # H14: 批量 setData 节流 — 每 50 点更新一次绘图，而非逐点更新
+        if self._append_count % 50 == 0 or self._append_count < 10:
+            for idx in (1, 2, 3):
+                self._curves[idx].setData(self._times[idx], self._buffers[idx])
+
+        # 自适应 Y 轴：每 200 点节流一次（E6 优化，400Hz 时 ~0.5s 间隔）
+        if self._append_count % 200 == 0:
+            all_vals = [v for buf in self._buffers.values() for v in buf]
+            if all_vals:
+                lo, hi = min(all_vals), max(all_vals)
+                pad = max((hi - lo) * 0.15, 0.5)
+                self._plot.setYRange(lo - pad, hi + pad, padding=0)
 
         # 更新统计
         self._lbl_stats.setText(
             f"SEN1: {b1: .3f} Gs  |  SEN2: {b2: .3f} Gs  |  SEN3: {b3: .3f} Gs  |  "
-            f"滤波: {'开' if filter_on else '关'}  |  T={uptime_s}s"
+            f"滤波: {'开' if filter_on else '关'}"
         )
 
     def clear(self):
+        self._append_count = 0
+        self._t0 = None
         for idx in (1, 2, 3):
-            self._buffers[idx] = np.full(self.BUFFER_SIZE, np.nan)
+            self._buffers[idx].clear()
+            self._times[idx].clear()
             self._curves[idx].setData([], [])

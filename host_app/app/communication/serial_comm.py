@@ -5,7 +5,7 @@ from typing import Optional
 import serial
 import serial.tools.list_ports
 
-from PyQt6.QtCore import QObject
+from PyQt6.QtCore import QObject, QTimer
 
 from app.communication.base import BaseComm, CommunicationError
 from app.utils.logger import logger
@@ -31,6 +31,9 @@ class SerialComm(BaseComm):
         baud = kwargs.get("baud", self.BAUD_RATE)
         if not port:
             raise CommunicationError("No serial port specified")
+        # F7: 重复连接保护 — 先断开旧连接
+        if self._thread and self._thread.is_alive():
+            self.disconnect()
         self._port = port
         self._reconnect_count = 0
         self._start_connection(port, baud)
@@ -68,23 +71,33 @@ class SerialComm(BaseComm):
             return
         self._reconnect_count += 1
         logger.info(f"Reconnect attempt {self._reconnect_count}/{self.MAX_RECONNECT_ATTEMPTS}")
-        time.sleep(self.RECONNECT_DELAY_S)
-        self._start_connection(port, baud)
+        # F7: 异步重连，避免阻塞 GUI 线程
+        QTimer.singleShot(int(self.RECONNECT_DELAY_S * 1000),
+                          lambda: self._start_connection(port, baud))
 
     def _read_loop(self) -> None:
         buf = ""
         pending_lines: list[str] = []
-        while self._running and self._serial and self._serial.is_open:
+        MAX_BUF_LEN = 65536  # F7: 缓冲区上限 64KB，防止乱码无限累积导致 OOM
+        while self._running:
+            with self._io_lock:
+                ser = self._serial
+                if ser is None or not ser.is_open:
+                    break
             try:
                 raw = ""
                 with self._io_lock:
-                    if self._serial.in_waiting:
-                        raw = self._serial.read(self._serial.in_waiting).decode(
+                    if ser.in_waiting:
+                        raw = ser.read(ser.in_waiting).decode(
                             "utf-8", errors="replace"
                         )
                 # 锁外解析 + 分线，避免长时间持锁阻塞 send()
                 if raw:
                     buf += raw
+                    # F7: 缓冲区超限清空，防止无换行符乱码无限累积
+                    if len(buf) > MAX_BUF_LEN:
+                        logger.warning(f"Serial buffer overflow ({len(buf)}B), clearing")
+                        buf = ""
                     while "\n" in buf or "\r" in buf:
                         line, buf = BaseComm.split_line(buf)
                         if line:

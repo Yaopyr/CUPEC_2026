@@ -28,7 +28,7 @@ void Stepper::begin()
     pinMode(_dirPin, OUTPUT);
     pinMode(_stepPin, OUTPUT);
 
-    digitalWrite(_enPin, LOW);
+    digitalWrite(_enPin, HIGH);  // 上电即锁轴（EN高=锁，低=松），防止自由滑落
     digitalWrite(_dirPin, LOW);
     digitalWrite(_stepPin, LOW);
 
@@ -81,8 +81,28 @@ void Stepper::disable()
     _moving = false;
     _ramping = false;
     _decelerating = false;
-    digitalWrite(_enPin, LOW);
+    // 不释放 EN——保持锁轴扭矩，防止丝杆/旋转台自由滑落
     _enabled = false;
+}
+
+void Stepper::releaseShaft()
+{
+    _stopPWM();
+    _moving = false;
+    _ramping = false;
+    _decelerating = false;
+    _enabled = false;
+    digitalWrite(_enPin, LOW);  // EN低=松轴，释放保持扭矩
+}
+
+void Stepper::lockShaft()
+{
+    _stopPWM();                 // 确保 PWM 停止，单独用 EN 提供保持扭矩
+    _moving = false;
+    _ramping = false;
+    _decelerating = false;
+    _enabled = true;            // 标记为"使能"，moveTo 可用
+    digitalWrite(_enPin, HIGH); // EN高=锁轴
 }
 
 bool Stepper::isEnabled() const
@@ -199,10 +219,14 @@ void Stepper::update()
 
     // ===== 第一步：用上一 interval 的频率计算本 interval 的步数 =====
     long stepsTaken = 0;
-    if (_lastUpdateUs > 0 && nowUs > _lastUpdateUs)
+    if (_lastUpdateUs > 0)
     {
+        // 无符号减法在 micros() 溢出时天然正确，删除 nowUs > _lastUpdateUs 条件
         float dtSec = (float)(nowUs - _lastUpdateUs) / 1000000.0f;
-        stepsTaken = (long)(_actualFreqHz * dtSec + 0.5f);
+        // 浮点累积器：消除低速下 (long)(freq*dt+0.5)=0 的零步数陷阱
+        _stepAccumulator += _actualFreqHz * dtSec;
+        stepsTaken = (long)_stepAccumulator;
+        _stepAccumulator -= (float)stepsTaken;
     }
     _lastUpdateUs = nowUs;
 

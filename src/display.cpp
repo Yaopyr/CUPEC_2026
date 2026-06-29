@@ -118,6 +118,7 @@ void Display::updateScan(float progress, float screwMm, float rotaryDeg,
 
     // Progress bar at bottom
     int barWidth = (int)(progress * SCREEN_WIDTH);
+    if (barWidth > SCREEN_WIDTH) barWidth = SCREEN_WIDTH;  // L: 钳位防止越界
     _oled->drawRect(0, 54, SCREEN_WIDTH, 10, SSD1306_WHITE);
     if (barWidth > 0)
     {

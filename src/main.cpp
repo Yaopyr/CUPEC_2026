@@ -6,7 +6,6 @@
 #include "display.h"
 #include "button.h"
 #include "scanner.h"
-#include "wifi_server.h"
 
 // ── 硬件 ──
 static Stepper motorScrew(MOTOR_SCREW_EN, MOTOR_SCREW_STEP,
@@ -19,8 +18,7 @@ static Filter filter1, filter2, filter3;
 static bool noiseEnabled = true;
 static Button noiseButton(BUTTON_NOISE_PIN);
 
-// ── WiFi / Scanner ──
-static WifiServer wifiServer;
+// ── 扫描器 ──
 static Scanner scanner;
 
 // 滤波切换回调
@@ -36,6 +34,7 @@ void setup()
 {
     // 1. 串口
     Serial.begin(SERIAL_BAUDRATE);
+    Serial.setTimeout(20);  // M: 缩短串口读取超时，防止无换行符输入阻塞主循环 1 秒
     delay(500);
     Serial.println();
     Serial.println(F("BOOT: Serial OK"));
@@ -70,16 +69,12 @@ void setup()
     scanner.begin(&motorScrew, &motorRotary);
     scanner.setFilterToggleCb(onFilterToggle);
 
-    // 8. WiFi (凭据非空才启动)
-    scanner.setWifiReconfigureCb([](const char* ssid, const char* pass, uint16_t port) {
-        wifiServer.reconfigure(ssid, pass, port);
+    // 滤波参数动态调整回调
+    scanner.setFilterParamCb([](float dz, float sp, float al) {
+        if (dz >= 0) { filter1.setDeadzone(dz); filter2.setDeadzone(dz); filter3.setDeadzone(dz); }
+        if (sp >= 0) { filter1.setSpikeThreshold(sp); filter2.setSpikeThreshold(sp); filter3.setSpikeThreshold(sp); }
+        if (al >= 0) { filter1.setAlpha(al); filter2.setAlpha(al); filter3.setAlpha(al); }
     });
-    if (strlen(WIFI_FALLBACK_SSID) > 0)
-    {
-        Serial.print(F("BOOT: Init WiFi...\n  "));
-        wifiServer.begin(WIFI_FALLBACK_SSID, WIFI_FALLBACK_PASSWORD,
-                         WIFI_TCP_PORT);
-    }
 
     Serial.println(F("System ready."));
 }
@@ -106,6 +101,7 @@ void loop()
         float b3 = filter3.update(raw[2]);
 
         scanner.setFieldValues(b1, b2, b3);
+        scanner.setSpikeFlags(filter1.isInSpike(), filter2.isInSpike(), filter3.isInSpike());
     }
 
     // ── 扫描器更新 ──
@@ -115,21 +111,26 @@ void loop()
     float screwMm = scanner.getCurrentScrewMm();
     float rotaryDeg = scanner.getCurrentRotaryDeg();
 
-    // ── 显示更新 ──
-    if (scanner.isScanning())
+    // ── 显示更新（200ms 节流） ──
+    static unsigned long lastDisplayMs = 0;
+    if (now - lastDisplayMs >= DISPLAY_REFRESH_MS)
     {
-        display.updateScan(scanner.getProgress(), screwMm, rotaryDeg,
+        lastDisplayMs = now;
+        if (scanner.isScanning())
+        {
+            display.updateScan(scanner.getProgress(), screwMm, rotaryDeg,
+                               filter1.getFilteredValue(),
+                               filter2.getFilteredValue(),
+                               filter3.getFilteredValue());
+        }
+        else
+        {
+            display.update(runtimeSec,
                            filter1.getFilteredValue(),
                            filter2.getFilteredValue(),
-                           filter3.getFilteredValue());
-    }
-    else
-    {
-        display.update(runtimeSec,
-                       filter1.getFilteredValue(),
-                       filter2.getFilteredValue(),
-                       filter3.getFilteredValue(),
-                       noiseEnabled, screwMm, rotaryDeg);
+                           filter3.getFilteredValue(),
+                           noiseEnabled, screwMm, rotaryDeg);
+        }
     }
 
     // ── 扫描数据输出（由 scanner 缓冲区产出） ──
@@ -137,7 +138,19 @@ void loop()
     {
         String line = scanner.popOutputData();
         Serial.println(line);
-        wifiServer.send(line.c_str());
+    }
+
+    // ── 扫描状态输出（500ms 周期） ──
+    if (scanner.isScanning())
+    {
+        static unsigned long lastStatusMs = 0;
+        if (now - lastStatusMs >= 500)
+        {
+            lastStatusMs = now;
+            int pct = (int)(scanner.getProgress() * 100);
+            Serial.printf("Status: Running L=%.1f R=%.1f Scan=%d%%\n",
+                          screwMm, rotaryDeg, pct);
+        }
     }
 
     // ── 空闲数据输出 ──
@@ -156,7 +169,6 @@ void loop()
                      noiseEnabled ? 1 : 0,
                      runtimeSec, screwMm, rotaryDeg);
             Serial.println(buf);
-            wifiServer.send(buf);
         }
     }
 
@@ -168,13 +180,6 @@ void loop()
         filter1.setEnabled(noiseEnabled);
         filter2.setEnabled(noiseEnabled);
         filter3.setEnabled(noiseEnabled);
-    }
-
-    // ── TCP 命令 ──
-    String cmd = wifiServer.readCommand();
-    if (cmd.length() > 0)
-    {
-        scanner.processCommand(cmd);
     }
 
     // ── 串口命令 ──

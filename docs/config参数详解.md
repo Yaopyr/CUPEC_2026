@@ -223,10 +223,10 @@
 
 ```cpp
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经1000Hz实测校准: X=52.88步/mm, Y=501.6步/mm, Z=52.88步/mm
-#define MOTOR_STEPS_PER_MM_X   52.88f
+// 导程 1mm，800 步/圈 → 800 步/mm
+#define MOTOR_STEPS_PER_MM_X   800.0f
 #define MOTOR_STEPS_PER_MM_Y   501.6f
-#define MOTOR_STEPS_PER_MM_Z   52.88f
+#define MOTOR_STEPS_PER_MM_Z   800.0f
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
 #define MOTOR_MAX_FREQ_HZ      20000
@@ -239,9 +239,9 @@
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **X 轴**实际校准值 |
+| `MOTOR_STEPS_PER_MM_X` | 800.0 | 步/mm | **X 轴**（导程 1mm）× 4 细分 = 800 步/mm |
 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 步/mm | **Y 轴**实际校准值（高值因该轴使用了大减速比） |
-| `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **Z 轴**实际校准值 |
+| `MOTOR_STEPS_PER_MM_Z` | 800.0 | 步/mm | **Z 轴**（导程 1mm）× 4 细分 = 800 步/mm |
 
 **公式**：
 
@@ -272,7 +272,7 @@ $$
 速度(mm/s) = \frac{频率(Hz)}{STEPS\_PER\_MM}
 $$
 
-例如 X 轴 1000Hz → 1000 ÷ 52.88 ≈ 19.0 mm/s
+例如 X 轴 1000Hz → 1000 ÷ 800.0 ≈ 1.25 mm/s
 
 ### 8.3 加速度参数（S-Curve）
 
@@ -357,8 +357,8 @@ $$
 ## 十、扫描平台参数
 
 ```cpp
-// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.88) 步
-// X: 100 × 52.88 = 5288步 | Y: 100 × 501.6 = 50160步 | Z: 186 × 52.88 = 9836步
+// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(800.0) 步
+// X: 100 × 800 = 80000步 | Y: 100 × 501.6 = 50160步 | Z: 186 × 800 = 148800步
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
@@ -491,9 +491,9 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机引脚 | `MOTOR_X_EN/STEP/DIR` | 8/11/12 | GPIO | 引脚 |
 | 电机引脚 | `MOTOR_Y_EN/STEP/DIR` | 15/16/17 | GPIO | 引脚 |
 | 电机引脚 | `MOTOR_Z_EN/STEP/DIR` | 18/21/38 | GPIO | 引脚 |
-| 电机参数 | `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **必校准** |
+| 电机参数 | `MOTOR_STEPS_PER_MM_X` | 800.0 | 步/mm | **必校准** |
 | 电机参数 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 步/mm | **必校准** |
-| 电机参数 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **必校准** |
+| 电机参数 | `MOTOR_STEPS_PER_MM_Z` | 800.0 | 步/mm | **必校准** |
 | 电机参数 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | Hz | 推荐值 |
 | 电机参数 | `MOTOR_MIN_FREQ_HZ` | 10 | Hz | 限制 |
 | 电机参数 | `MOTOR_MAX_FREQ_HZ` | 20000 | Hz | **需校准** |

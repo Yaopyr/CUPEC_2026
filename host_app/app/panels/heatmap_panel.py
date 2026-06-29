@@ -1,7 +1,9 @@
 from typing import Optional
 import numpy as np
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QGridLayout,
+)
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
@@ -16,10 +18,22 @@ class HeatmapPanel(QWidget):
         self._current_data: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
         self._setup_ui()
 
+    @property
+    def current_sensor(self) -> int:
+        """返回当前选中的传感器编号 (1=SEN1, 2=SEN2, 3=SEN3)"""
+        return self._sensor_sel.currentIndex() + 1
+
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
+
+        sensor_row = QGridLayout()
+        sensor_row.addWidget(QLabel("传感器:"), 0, 0)
+        self._sensor_sel = QComboBox()
+        self._sensor_sel.addItems(["SEN1", "SEN2", "SEN3"])
+        sensor_row.addWidget(self._sensor_sel, 0, 1)
+        layout.addLayout(sensor_row)
 
         title = QLabel("磁场热力图")
         f = QFont()
@@ -115,7 +129,8 @@ class HeatmapPanel(QWidget):
         if 0 <= px < grid.shape[1] and 0 <= py < grid.shape[0]:
             val = grid[py, px]
             x_val = x_arr[px] if px < len(x_arr) else 0
-            y_val = y_arr[py] if py < len(y_arr) else 0
+            # H: flipud 后 y 轴反转，需要逆序索引
+            y_val = y_arr[len(y_arr) - 1 - py] if py < len(y_arr) else 0
             txt = f"L={x_val:.1f}mm A={y_val:.1f}°  磁场={val:.3f} Gs" if not np.isnan(val) else ""
             if txt:
                 self._info_label.setText(txt)

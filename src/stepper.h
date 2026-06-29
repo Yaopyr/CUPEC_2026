@@ -11,6 +11,8 @@ public:
     void begin();
     void enable();
     void disable();
+    void releaseShaft();  // 显式松轴：切断保持扭矩，轴可自由转动
+    void lockShaft();     // 显式锁轴：上电保持扭矩，不启动 PWM
     bool isEnabled() const;
 
     void setDirection(bool forward);
@@ -42,6 +44,7 @@ private:
     unsigned long _rampStartUs;    // 加速/降速的计时基准（micros）
     unsigned long _lastLedcSetUs;   // 上次更新 LEDC 硬件频率的时间，20ms 节流避免脉冲毛刺
     unsigned long _lastUpdateUs;   // 上一次 update 的时间戳，用于时间积分步数追踪
+    float _stepAccumulator = 0.0f; // 浮点步数累积器，消除低速下 (long)(freq*dt+0.5)=0 的零步数陷阱
 
     // S-Curve 平滑插值：t=0→0, t=1→1, 一阶导在两端为零，消除加速度突变
     static float _smoothstep(float t);

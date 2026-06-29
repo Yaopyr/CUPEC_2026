@@ -2,10 +2,10 @@
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
-    QPushButton, QComboBox, QLineEdit, QDoubleSpinBox,
+    QPushButton, QComboBox, QDoubleSpinBox,
     QCheckBox, QProgressBar, QScrollArea
 )
-from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtCore import pyqtSignal, Qt, QTimer
 
 from app.communication.serial_comm import SerialComm
 
@@ -15,14 +15,13 @@ class ControlPanel(QScrollArea):
 
     sig_serial_connect = pyqtSignal(str)       # port
     sig_serial_disconnect = pyqtSignal()
-    sig_wifi_connect = pyqtSignal(str, int)     # host, port
-    sig_wifi_disconnect = pyqtSignal()
     sig_send_command = pyqtSignal(str)          # raw JSON
+    sig_filter_params = pyqtSignal(float, float, float)  # deadzone, spike, alpha
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumWidth(280)
-        self.setMaximumWidth(320)
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(360)
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
@@ -37,11 +36,25 @@ class ControlPanel(QScrollArea):
         # 启动时自动扫描串口
         self.refresh_ports()
 
+        # 滚动条 1 秒后自动隐藏，初始不可见
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.timeout.connect(self._hide_scrollbar)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.verticalScrollBar().valueChanged.connect(self._on_scroll)
+
+    def _on_scroll(self):
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll_timer.start(1000)
+
+    def _hide_scrollbar(self):
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
     def _build_ui(self, parent):
         self._inner_lay.addWidget(self._build_connection_group(parent))
         self._inner_lay.addWidget(self._build_motor_group(parent))
         self._inner_lay.addWidget(self._build_scan_group(parent))
-        self._inner_lay.addWidget(self._build_wifi_group(parent))
+        self._inner_lay.addWidget(self._build_filter_group(parent))
         self._inner_lay.addStretch()
 
     # ── 连接 ──
@@ -69,28 +82,6 @@ class ControlPanel(QScrollArea):
         row2.addWidget(self.btn_serial_connect)
         v.addLayout(row2)
 
-        # WiFi
-        v.addWidget(QLabel("WiFi (ESP32 STA)"))
-        row3 = QHBoxLayout()
-        self.edt_host = QLineEdit("192.168.1.100")
-        row3.addWidget(QLabel("IP:"))
-        row3.addWidget(self.edt_host, 1)
-        v.addLayout(row3)
-
-        row4 = QHBoxLayout()
-        self.edt_port = QLineEdit("8888")
-        row4.addWidget(QLabel("端口:"))
-        row4.addWidget(self.edt_port)
-        row4.addStretch()
-        v.addLayout(row4)
-
-        row5 = QHBoxLayout()
-        self.btn_wifi_connect = QPushButton("连接 WiFi")
-        self.btn_wifi_connect.setCheckable(True)
-        self.btn_wifi_connect.toggled.connect(self._on_wifi_toggle)
-        row5.addWidget(self.btn_wifi_connect)
-        v.addLayout(row5)
-
         return g
 
     def _on_serial_toggle(self, checked):
@@ -100,17 +91,6 @@ class ControlPanel(QScrollArea):
                 self.sig_serial_connect.emit(port)
         else:
             self.sig_serial_disconnect.emit()
-
-    def _on_wifi_toggle(self, checked):
-        if checked:
-            host = self.edt_host.text().strip()
-            try:
-                port = int(self.edt_port.text().strip())
-            except ValueError:
-                port = 8888
-            self.sig_wifi_connect.emit(host, port)
-        else:
-            self.sig_wifi_disconnect.emit()
 
     def refresh_ports(self):
         """直接刷新串口列表（不通过信号）"""
@@ -131,13 +111,6 @@ class ControlPanel(QScrollArea):
             self.btn_serial_connect.setText("已连接" if connected else "连接串口")
             self.btn_serial_connect.blockSignals(False)
             self.cmb_port.setEnabled(not connected)
-        elif conn_type == 'wifi':
-            self.btn_wifi_connect.blockSignals(True)
-            self.btn_wifi_connect.setChecked(connected)
-            self.btn_wifi_connect.setText("已连接" if connected else "连接 WiFi")
-            self.btn_wifi_connect.blockSignals(False)
-            self.edt_host.setEnabled(not connected)
-            self.edt_port.setEnabled(not connected)
 
     # ── 电机 ──
 
@@ -150,19 +123,41 @@ class ControlPanel(QScrollArea):
         v.addWidget(QLabel("丝杆 (前后)"))
         row = QHBoxLayout()
         self.sp_screw = QDoubleSpinBox()
-        self.sp_screw.setRange(0, 200)
+        self.sp_screw.setRange(-200, 200)
         self.sp_screw.setValue(10.0)
         self.sp_screw.setSuffix(" mm")
         row.addWidget(self.sp_screw)
-        btn_move = QPushButton("移动")
+        # 方向快捷切换
+        self.btn_screw_dir = QPushButton("▶ 前进")
+        self.btn_screw_dir.setCheckable(True)
+        self.btn_screw_dir.setChecked(True)
+        self.btn_screw_dir.toggled.connect(self._on_screw_dir)
+        row.addWidget(self.btn_screw_dir)
+        btn_move = QPushButton("移动(相对)")
         btn_move.clicked.connect(self._on_move)
         row.addWidget(btn_move)
         v.addLayout(row)
 
+        # 绝对定位
+        row_abs = QHBoxLayout()
+        self.sp_screw_to = QDoubleSpinBox()
+        self.sp_screw_to.setRange(0, 200)
+        self.sp_screw_to.setValue(100.0)
+        self.sp_screw_to.setSuffix(" mm")
+        row_abs.addWidget(self.sp_screw_to)
+        btn_move_to = QPushButton("定位(绝对)")
+        btn_move_to.clicked.connect(self._on_move_to)
+        row_abs.addWidget(btn_move_to)
+        v.addLayout(row_abs)
+
         row_home = QHBoxLayout()
-        btn_zero = QPushButton("归零")
-        btn_zero.clicked.connect(lambda: self.sig_send_command.emit('{"cmd":"home"}'))
+        btn_zero = QPushButton("归零复位")
+        btn_zero.setStyleSheet("QPushButton{background:#27ae60;color:white;font-weight:bold;padding:4px}")
+        btn_zero.clicked.connect(lambda: self.sig_send_command.emit('{"cmd":"zero"}'))
         row_home.addWidget(btn_zero)
+        btn_home = QPushButton("归零")
+        btn_home.clicked.connect(lambda: self.sig_send_command.emit('{"cmd":"home"}'))
+        row_home.addWidget(btn_home)
         row_home.addStretch()
         v.addLayout(row_home)
 
@@ -194,15 +189,15 @@ class ControlPanel(QScrollArea):
         v.addWidget(QLabel("速度设置"))
         row_sp = QHBoxLayout()
         self.sp_linear_speed = QDoubleSpinBox()
-        self.sp_linear_speed.setRange(0, 100)
-        self.sp_linear_speed.setValue(20)
-        self.sp_linear_speed.setSuffix(" mm/s")
+        self.sp_linear_speed.setRange(10, 20000)
+        self.sp_linear_speed.setValue(1000)
+        self.sp_linear_speed.setSuffix(" Hz")
         row_sp.addWidget(self.sp_linear_speed)
         self.sp_rotary_speed = QDoubleSpinBox()
-        self.sp_rotary_speed.setRange(0, 10)
-        self.sp_rotary_speed.setValue(1.0)
+        self.sp_rotary_speed.setRange(10, 20000)
+        self.sp_rotary_speed.setValue(400)
         self.sp_rotary_speed.setSuffix(" Hz")
-        self.sp_rotary_speed.setDecimals(2)
+        self.sp_rotary_speed.setDecimals(0)
         row_sp.addWidget(self.sp_rotary_speed)
         v.addLayout(row_sp)
 
@@ -216,19 +211,45 @@ class ControlPanel(QScrollArea):
         btn_stop.clicked.connect(lambda: self.sig_send_command.emit('{"cmd":"stop"}'))
         v.addWidget(btn_stop)
 
+        # 松轴/锁轴
+        row_hold = QHBoxLayout()
+        btn_release = QPushButton("松轴")
+        btn_release.setStyleSheet("QPushButton{background:#e67e22;color:white;font-weight:bold;padding:4px}")
+        btn_release.clicked.connect(lambda: self.sig_send_command.emit('{"cmd":"release"}'))
+        row_hold.addWidget(btn_release)
+        btn_lock = QPushButton("锁轴")
+        btn_lock.setStyleSheet("QPushButton{background:#27ae60;color:white;font-weight:bold;padding:4px}")
+        btn_lock.clicked.connect(lambda: self.sig_send_command.emit('{"cmd":"lock"}'))
+        row_hold.addWidget(btn_lock)
+        v.addLayout(row_hold)
+
         return g
 
     def _on_move(self):
         x = self.sp_screw.value()
-        self.sig_send_command.emit(f'{{"cmd":"move_to","x":{x}}}')
+        speed = self.sp_linear_speed.value()
+        self.sig_send_command.emit(f'{{"cmd":"move","x":{x},"speed":{speed}}}')
+
+    def _on_move_to(self):
+        x = self.sp_screw_to.value()
+        speed = self.sp_linear_speed.value()
+        self.sig_send_command.emit(f'{{"cmd":"move_to","x":{x},"speed":{speed}}}')
+
+    def _on_screw_dir(self, forward):
+        """方向快捷切换：前进=正值，后退=取绝对值+负号"""
+        val = abs(self.sp_screw.value())
+        self.sp_screw.setValue(val if forward else -val)
+        self.btn_screw_dir.setText("▶ 前进" if forward else "◀ 后退")
 
     def _on_rotate(self):
         ang = self.sp_rotate.value()
-        self.sig_send_command.emit(f'{{"cmd":"rotate","angle":{ang}}}')
+        speed = self.sp_rotary_speed.value()
+        self.sig_send_command.emit(f'{{"cmd":"rotate","angle":{ang},"speed":{speed}}}')
 
     def _on_rotate_to(self):
         ang = self.sp_rotate_to.value()
-        self.sig_send_command.emit(f'{{"cmd":"rotate_to","angle":{ang}}}')
+        speed = self.sp_rotary_speed.value()
+        self.sig_send_command.emit(f'{{"cmd":"rotate_to","angle":{ang},"speed":{speed}}}')
 
     def _on_speed(self):
         lin = self.sp_linear_speed.value()
@@ -244,8 +265,10 @@ class ControlPanel(QScrollArea):
         row = QHBoxLayout()
         row.addWidget(QLabel("步距:"))
         self.sp_step = QDoubleSpinBox()
-        self.sp_step.setRange(5, 100)
-        self.sp_step.setValue(20)
+        self.sp_step.setRange(0.1, 100)
+        self.sp_step.setValue(1)
+        self.sp_step.setDecimals(1)
+        self.sp_step.setSingleStep(0.5)
         self.sp_step.setSuffix(" mm")
         row.addWidget(self.sp_step)
         v.addLayout(row)
@@ -253,9 +276,9 @@ class ControlPanel(QScrollArea):
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("速度:"))
         self.sp_scan_speed = QDoubleSpinBox()
-        self.sp_scan_speed.setRange(0.1, 10)
-        self.sp_scan_speed.setValue(1.0)
-        self.sp_scan_speed.setDecimals(2)
+        self.sp_scan_speed.setRange(10, 20000)
+        self.sp_scan_speed.setValue(400)
+        self.sp_scan_speed.setDecimals(0)
         self.sp_scan_speed.setSuffix(" Hz")
         row2.addWidget(self.sp_scan_speed)
         v.addLayout(row2)
@@ -296,45 +319,73 @@ class ControlPanel(QScrollArea):
         self.bar_progress.setValue(pct)
         self.bar_progress.setFormat(f"{'扫描中' if running else '就绪'} - {pct}%")
 
-    # ── WiFi 配置 + 滤波器 ──
+    # ── 滤波器参数面板 ──
 
-    def _build_wifi_group(self, parent) -> QGroupBox:
-        g = QGroupBox("WiFi 配置", parent)
+    def _build_filter_group(self, parent) -> QGroupBox:
+        g = QGroupBox("滤波器 (死区+滞回EMA)", parent)
         v = QVBoxLayout(g)
+        v.setSpacing(4)
 
-        row = QHBoxLayout()
-        row.addWidget(QLabel("SSID:"))
-        self.edt_wifi_ssid = QLineEdit()
-        row.addWidget(self.edt_wifi_ssid, 1)
-        v.addLayout(row)
-
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("密码:"))
-        self.edt_wifi_pwd = QLineEdit()
-        row2.addWidget(self.edt_wifi_pwd, 1)
-        v.addLayout(row2)
-
-        btn = QPushButton("发送 WiFi 配置")
-        btn.clicked.connect(self._on_wifi_config)
-        v.addWidget(btn)
-
-        v.addWidget(QLabel("滤波器"))
-        row3 = QHBoxLayout()
+        # 启用开关
+        row0 = QHBoxLayout()
         self.btn_filter = QPushButton("滤波器: 开")
         self.btn_filter.setCheckable(True)
         self.btn_filter.setChecked(True)
         self.btn_filter.toggled.connect(lambda v: self.sig_send_command.emit(
             f'{{"cmd":"filter","val":"{1 if v else 0}"}}'))
-        row3.addWidget(self.btn_filter)
+        row0.addWidget(self.btn_filter)
+        v.addLayout(row0)
+
+        # 噪声门限
+        row1 = QHBoxLayout()
+        row1.addWidget(QLabel("噪声门限:"))
+        self.sp_deadzone = QDoubleSpinBox()
+        self.sp_deadzone.setRange(0.0001, 100.0)
+        self.sp_deadzone.setValue(1.0)   # 与固件 FILTER_DEADZONE_GS=1.0 一致
+        self.sp_deadzone.setSingleStep(0.1)
+        self.sp_deadzone.setDecimals(4)
+        self.sp_deadzone.setSuffix(" Gs")
+        self.sp_deadzone.setToolTip("delta<此值: 输出锁死不变, OLED零跳动")
+        row1.addWidget(self.sp_deadzone)
+        v.addLayout(row1)
+
+        # 尖峰判定
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("尖峰判定:"))
+        self.sp_spike = QDoubleSpinBox()
+        self.sp_spike.setRange(0.001, 1000.0)
+        self.sp_spike.setValue(15.0)  # 与固件 FILTER_SPIKE_THRESHOLD_GS=15.0 一致
+        self.sp_spike.setSingleStep(1.0)
+        self.sp_spike.setDecimals(3)
+        self.sp_spike.setSuffix(" Gs")
+        self.sp_spike.setToolTip("delta>此值: 进入尖峰直通, 完整保留缺陷峰值")
+        row2.addWidget(self.sp_spike)
+        v.addLayout(row2)
+
+        # EMA 系数
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel("EMA 系数:"))
+        self.sp_alpha = QDoubleSpinBox()
+        self.sp_alpha.setRange(0.001, 1.0)
+        self.sp_alpha.setValue(0.4)
+        self.sp_alpha.setSingleStep(0.01)
+        self.sp_alpha.setDecimals(3)
+        self.sp_alpha.setToolTip("过渡带平滑系数: 0.001=强平滑, 1.0=完全直通")
+        row3.addWidget(self.sp_alpha)
         v.addLayout(row3)
+
+        # 应用按钮
+        btn_apply = QPushButton("应用参数")
+        btn_apply.clicked.connect(self._on_filter_apply)
+        v.addWidget(btn_apply)
 
         return g
 
-    def _on_wifi_config(self):
-        ssid = self.edt_wifi_ssid.text().strip()
-        pwd = self.edt_wifi_pwd.text().strip()
-        if ssid:
-            self.sig_send_command.emit(f'{{"cmd":"wifi","ssid":"{ssid}","password":"{pwd}"}}')
+    def _on_filter_apply(self):
+        dz = self.sp_deadzone.value()
+        sp = self.sp_spike.value()
+        al = self.sp_alpha.value()
+        self.sig_filter_params.emit(dz, sp, al)
 
     def set_filter_state(self, enabled: bool):
         self.btn_filter.blockSignals(True)
