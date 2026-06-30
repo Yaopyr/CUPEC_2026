@@ -72,6 +72,7 @@ class MainWindow(QMainWindow):
         cp.scan_stop.connect(self._on_stop_scan)
         cp.config_apply.connect(self._on_apply_config)
         cp.export_requested.connect(self._on_export_csv)
+        cp.defect_mode_toggled.connect(self._on_defect_mode_toggled)
 
         ds = self._data_store
         ds.scan_data_added.connect(self._on_scan_point_added)
@@ -265,7 +266,7 @@ class MainWindow(QMainWindow):
 
     def _on_idle_data(self, data: IdleData) -> None:
         self._status_label.setText(
-            f"磁场: {data.field_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'}"
+            f"磁场: {data.field_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'} | 窗口: {data.window_size}"
         )
 
     def _on_connection_changed(self, connected: bool) -> None:
@@ -326,6 +327,18 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "导出失败", str(e))
             logger.error(f"Export failed: {e}")
+
+    def _on_defect_mode_toggled(self, enabled: bool) -> None:
+        if not self._comm or not self._comm.is_connected:
+            return
+        try:
+            cmd = CommandBuilder.defect_mode(enabled)
+            self._comm.send(cmd)
+            mode = "ON" if enabled else "OFF"
+            self._status_bar.showMessage(f"暗伤模式: {mode}", 3000)
+            logger.info(f"Defect mode {mode}")
+        except CommunicationError as e:
+            QMessageBox.critical(self, "发送失败", str(e))
 
     def closeEvent(self, event) -> None:
         if self._comm and self._comm.is_connected:

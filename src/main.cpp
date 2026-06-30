@@ -26,7 +26,8 @@ static Stepper motorZ(MOTOR_Z_EN, MOTOR_Z_STEP, MOTOR_Z_DIR, MOTOR_LEDC_CH_Z);
 static Scanner scanner;
 
 static bool           noiseEnabled = true;
-static float          currentField = 0.0f;
+static float          filteredField = 0.0f;   // 经滤波器处理的值（空闲显示/发送用）
+static float          rawFieldLatest = 0.0f;  // 传感器原始值（扫描时注入，保留缺陷信号）
 static unsigned long  systemStartTime = 0;
 static unsigned long  lastSampleTime = 0;
 static unsigned long  lastDisplayTime = 0;
@@ -40,11 +41,11 @@ static void transmitData(float fieldValue, bool filterStatus, unsigned long runt
 {
     char dataStr[64];
     if (isnan(fieldValue))
-        snprintf(dataStr, sizeof(dataStr), "B=ERR F=%d T=%lus",
-                 filterStatus ? 1 : 0, runtime);
+        snprintf(dataStr, sizeof(dataStr), "B=ERRGs F=%d W=%d T=%lus",
+                 filterStatus ? 1 : 0, filter.getWindowSize(), runtime);
     else
-        snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d T=%lus",
-                 fieldValue, filterStatus ? 1 : 0, runtime);
+        snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d W=%d T=%lus",
+                 fieldValue, filterStatus ? 1 : 0, filter.getWindowSize(), runtime);
     Serial.println(dataStr);
     Serial0.println(dataStr);
     wifiServer.send(dataStr);
@@ -105,8 +106,8 @@ void setup()
 
     Serial.println(F("CUPEC 2026 TMR Magnetometer Ready"));
     Serial0.println(F("CUPEC 2026 TMR Magnetometer Ready"));
-    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
-    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
+    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config, defect, wifi"));
+    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config, defect, wifi"));
 }
 
 void loop()
@@ -202,7 +203,8 @@ void loop()
         }
         else
         {
-            currentField = filter.update(rawField);
+            filteredField = filter.update(rawField);
+            rawFieldLatest = rawField;  // 保留原始值供扫描使用
         }
     }
 
@@ -223,11 +225,11 @@ void loop()
         wifiServer.send(data.c_str());
     }
 
-    // 扫描模式：每帧注入最新磁场值，线扫多点时 _emitData 使用同一帧的值
-    // NAN值不注入扫描器，保留上次有效值避免污染扫描数据
+    // 扫描模式：注入原始传感器值（保留缺陷信号锐度），不经过滤波器
+    // 空闲显示和串口发送使用 filteredField（稳定读数）
     if (scanner.isScanning())
     {
-        if (!isnan(currentField)) scanner.setFieldValue(currentField);
+        if (!isnan(rawFieldLatest)) scanner.setFieldValue(rawFieldLatest);
         scanner.update();
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
@@ -236,7 +238,7 @@ void loop()
             display.updateScan(scanner.getProgress(),
                              scanner.getCurrentX(),
                              scanner.getCurrentY(),
-                             currentField);
+                             filteredField);  // OLED显示滤波值，读数稳定
         }
     }
     else
@@ -247,13 +249,13 @@ void loop()
         if (now - lastTransmitTime >= DATA_SEND_INTERVAL_MS)
         {
             lastTransmitTime = now;
-            transmitData(currentField, noiseEnabled, runtimeSec);
+            transmitData(filteredField, noiseEnabled, runtimeSec);
         }
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
         {
             lastDisplayTime = now;
-            display.update(runtimeSec, currentField, noiseEnabled);
+            display.update(runtimeSec, filteredField, noiseEnabled, filter.getWindowSize());
         }
     }
 }

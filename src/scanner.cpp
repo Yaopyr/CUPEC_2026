@@ -9,6 +9,7 @@
 //   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，≤1000Hz不补偿，高速自动追加步数
 
 #include "scanner.h"
+#include "filter.h"
 
 Scanner::Scanner()
     : _x(nullptr)
@@ -34,6 +35,7 @@ Scanner::Scanner()
     , _dwellStartMs(0)
     , _settleStartMs(0)
     , _lastFieldValue(NAN)
+    , _lastFieldUpdateMs(0)
     , _nextLineSampleX(0)
     , _dwellFieldSum(0)
     , _dwellSampleCount(0)
@@ -205,6 +207,12 @@ void Scanner::update()
             // X轴回零单向扫描：始终正向采集，行间由 PHASE_X_RETURN 快速返回
             // 基于位置的追赶采样：每帧 while(true) 追赶所有已被电机越过的网格位置，
             // 确保每个 _xStepSize 网格点都有数据，不依赖定时器也不遗漏
+            //
+            // 现场值过期保护：若传感器超过 FIELD_TIMEOUT_MS 未更新（如 NAN 跳过），
+            // 暂停发射等待传感器恢复，避免过期值污染多个网格点
+            if (millis() - _lastFieldUpdateMs > FIELD_TIMEOUT_MS)
+                break;
+
             long curX = _x->getPosition();
             while (true)
             {
@@ -276,6 +284,10 @@ void Scanner::processCommand(const String& cmd)
     else if (cmdType == "wifi")
     {
         _cmdWifi(cmd);
+    }
+    else if (cmdType == "defect")
+    {
+        _cmdDefect(cmd);
     }
     else
     {
@@ -552,6 +564,25 @@ void Scanner::_cmdConfig(const String& cmd)
     if (pz > 0) _platformZ = (pz > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : pz;
 }
 
+void Scanner::_cmdDefect(const String& cmd)
+{
+    int mode = (int)_parseFloat(cmd, "enable", -1);
+    if (mode < 0) return;
+
+    if (mode)
+    {
+        filter.setWindowSize(FILTER_WINDOW_SIZE_DEFECT);
+        Serial.println(F("DEFECT_MODE=ON (window=3)"));
+        Serial0.println(F("DEFECT_MODE=ON (window=3)"));
+    }
+    else
+    {
+        filter.setWindowSize(FILTER_WINDOW_SIZE);
+        Serial.println(F("DEFECT_MODE=OFF (window=8)"));
+        Serial0.println(F("DEFECT_MODE=OFF (window=8)"));
+    }
+}
+
 void Scanner::_cmdWifi(const String& cmd)
 {
     String ssid = _parseStr(cmd, "ssid");
@@ -635,7 +666,7 @@ void Scanner::_completeScan()
 
 long Scanner::_mmToSteps(float mm, float spm)
 {
-    return (long)(mm * spm);
+    return (long)(mm * spm + 0.5f);
 }
 
 float Scanner::_stepsToMm(long steps, float spm)

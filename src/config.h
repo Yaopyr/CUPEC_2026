@@ -29,8 +29,10 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define BTN_NOISE_TOGGLE  GPIO_NUM_4
 
 // ==================== 采样与滤波 ====================
-#define FILTER_WINDOW_SIZE      8
-#define FILTER_SAMPLE_INTERVAL_MS  10
+#define FILTER_WINDOW_SIZE      8       // 普通模式窗口大小（默认）
+#define FILTER_WINDOW_SIZE_DEFECT 3     // 暗伤模式窗口大小
+#define FILTER_WINDOW_MAX       8       // 窗口数组最大容量（勿小于上述两者）
+#define FILTER_SAMPLE_INTERVAL_MS  2
 
 // ==================== OLED ====================
 #define SCREEN_WIDTH  128
@@ -98,7 +100,7 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #error "Please copy config_secrets.h.example to config_secrets.h and fill in your WiFi credentials"
 #endif
 #define WIFI_TCP_PORT       8888
-#define OUTPUT_BUFFER_SIZE  64
+#define OUTPUT_BUFFER_SIZE  256
 
 // ==================== 系统定时 ====================
 #define DISPLAY_REFRESH_MS       200

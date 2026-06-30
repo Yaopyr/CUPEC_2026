@@ -72,7 +72,13 @@ public:
     float getCurrentY() const;
     float getCurrentZ() const;
 
-    void setFieldValue(float field) { _lastFieldValue = field; }
+    void setFieldValue(float field)
+    {
+        _lastFieldValue = field;
+        _lastFieldUpdateMs = millis();
+    }
+
+    static const unsigned long FIELD_TIMEOUT_MS = 50;  // 字段超过50ms未更新视为过期
 
     void setWifiReconfigureCb(WifiReconfigureCb cb) { _wifiReconfigureCb = cb; }
 
@@ -112,6 +118,7 @@ private:
     long _nextLineSampleX;   // 线扫中下一个采样的网格 X 位置（步数），纯软件计数器
 
     float _lastFieldValue;   // 主循环注入的最新磁场滤波值
+    unsigned long _lastFieldUpdateMs;  // _lastFieldValue 最近更新时间戳
 
     // 点扫驻留期累积平均（充分利用 200ms 驻留时间）
     float _dwellFieldSum;           // 驻留期内滤波值累加
@@ -147,6 +154,7 @@ private:
     void _cmdMove(const String& cmd);
     void _cmdStop();
     void _cmdConfig(const String& cmd);
+    void _cmdDefect(const String& cmd);
     void _cmdWifi(const String& cmd);
     void _completeScan();
 

@@ -10,7 +10,7 @@ class Display
 {
 public:
     void begin();
-    void update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled);
+    void update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled, uint8_t windowSize);
     void updateScan(float progress, float x, float y, float field);
 
 private:

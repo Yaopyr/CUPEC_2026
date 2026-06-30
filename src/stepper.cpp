@@ -21,6 +21,7 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _lastLedcSetUs(0)
     , _lastUpdateUs(0)
     , _stepFraction(0.0f)
+    , _compensationDrift(0)
 {
 }
 
@@ -116,6 +117,7 @@ void Stepper::stop()
     _moving = false;
     _ramping = false;
     _decelerating = false;
+    _compensationDrift = 0;
 }
 
 void Stepper::moveTo(long targetSteps)
@@ -275,8 +277,10 @@ void Stepper::update()
     _currentPos += stepsTaken * _direction;
 
     // 到达补偿目标（_targetPos）→ 停止 PWM，并将 _currentPos 归位到 _rawTargetPos
+    // 补偿步数差异累积到 _compensationDrift 供外部查询（home = 0 复位）
     if (_direction > 0 && _currentPos >= _targetPos)
     {
+        _compensationDrift += _targetPos - _rawTargetPos;
         _currentPos = _rawTargetPos;
         _stopPWM();
         _moving = false;
@@ -286,6 +290,7 @@ void Stepper::update()
     }
     else if (_direction < 0 && _currentPos <= _targetPos)
     {
+        _compensationDrift -= _rawTargetPos - _targetPos;  // _targetPos < _rawTargetPos
         _currentPos = _rawTargetPos;
         _stopPWM();
         _moving = false;

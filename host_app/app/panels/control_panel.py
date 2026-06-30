@@ -2,7 +2,7 @@ from typing import Optional
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
-    QPushButton, QComboBox, QDoubleSpinBox,
+    QPushButton, QComboBox, QDoubleSpinBox, QCheckBox,
     QRadioButton, QButtonGroup, QTabWidget, QGridLayout,
     QMessageBox,
 )
@@ -21,6 +21,7 @@ class ControlPanel(QWidget):
     scan_stop = pyqtSignal()
     config_apply = pyqtSignal(PlatformConfig)
     export_requested = pyqtSignal()
+    defect_mode_toggled = pyqtSignal(bool)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -191,6 +192,14 @@ class ControlPanel(QWidget):
         type_layout.addWidget(self._point_radio)
         type_layout.addWidget(self._line_radio)
         layout.addLayout(type_layout)
+
+        defect_layout = QHBoxLayout()
+        self._defect_check = QCheckBox("暗伤模式 (窗口=3)")
+        self._defect_check.setToolTip("开启后滤波器窗口从8缩小到3，保留暗伤信号锐度")
+        self._defect_check.toggled.connect(lambda v: self.defect_mode_toggled.emit(v))
+        defect_layout.addWidget(self._defect_check)
+        defect_layout.addStretch()
+        layout.addLayout(defect_layout)
 
         grid = QGridLayout()
         grid.setSpacing(3)

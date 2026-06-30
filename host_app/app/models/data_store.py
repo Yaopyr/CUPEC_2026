@@ -121,7 +121,9 @@ class DataStore(QObject):
         y_unique = np.unique(ys)
         nx, ny = len(x_unique), len(y_unique)
 
-        grid = np.full((ny, nx), np.nan)
+        # 使用累加器+计数器处理重复坐标（同一网格单元多个扫描点取均值）
+        grid_sum = np.zeros((ny, nx))
+        grid_count = np.zeros((ny, nx), dtype=np.int32)
         x_to_idx = {x: i for i, x in enumerate(x_unique)}
         y_to_idx = {y: i for i, y in enumerate(y_unique)}
 
@@ -129,7 +131,13 @@ class DataStore(QObject):
             col = x_to_idx.get(x)
             row = y_to_idx.get(y)
             if col is not None and row is not None:
-                grid[row, col] = b
+                if not np.isnan(b):
+                    grid_sum[row, col] += b
+                    grid_count[row, col] += 1
+
+        grid = np.full((ny, nx), np.nan)
+        mask = grid_count > 0
+        grid[mask] = grid_sum[mask] / grid_count[mask]
 
         return x_unique, y_unique, grid
 
