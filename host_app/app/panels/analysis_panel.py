@@ -2,14 +2,15 @@ from typing import Optional
 import numpy as np
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
-    QLabel, QComboBox, QGridLayout,
+    QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QGridLayout,
 )
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
 
 import pyqtgraph as pg
+from qfluentwidgets import ComboBox
 
+from app.widgets import create_card_section
 from app.utils.logger import logger
 
 
@@ -31,11 +32,10 @@ class AnalysisPanel(QWidget):
         layout.addWidget(self._create_trend_group())
         layout.addStretch()
 
-    def _create_stats_group(self) -> QGroupBox:
-        g = QGroupBox("统计指标")
-        g.setFont(self._section_font())
-        layout = QGridLayout(g)
-        layout.setSpacing(4)
+    def _create_stats_group(self) -> QWidget:
+        card, layout = create_card_section("统计指标")
+        grid = QGridLayout()
+        grid.setSpacing(4)
 
         labels = ["点数", "最小值(Gs)", "最大值(Gs)", "平均值(Gs)",
                    "标准差", "峰峰值(Gs)", "中位数(Gs)"]
@@ -43,50 +43,48 @@ class AnalysisPanel(QWidget):
         for i, name in enumerate(labels):
             row, col = i // 2, (i % 2) * 2
             lb = QLabel(name)
-            layout.addWidget(lb, row, col)
+            grid.addWidget(lb, row, col)
 
             val = QLabel("—")
             val.setAlignment(Qt.AlignmentFlag.AlignRight)
-            layout.addWidget(val, row, col + 1)
+            grid.addWidget(val, row, col + 1)
             self._stat_labels[name] = val
 
-        return g
+        layout.addLayout(grid)
+        return card
 
-    def _create_quality_group(self) -> QGroupBox:
-        g = QGroupBox("拟合质量")
-        g.setFont(self._section_font())
-        layout = QGridLayout(g)
-        layout.setSpacing(4)
+    def _create_quality_group(self) -> QWidget:
+        card, layout = create_card_section("拟合质量")
+        grid = QGridLayout()
+        grid.setSpacing(4)
 
         quality_labels = ["R²", "残差RMS(Gs)", "降权比", "迭代次数"]
         self._quality_labels: dict[str, QLabel] = {}
         for i, name in enumerate(quality_labels):
             row, col = i // 2, (i % 2) * 2
             lb = QLabel(name)
-            layout.addWidget(lb, row, col)
+            grid.addWidget(lb, row, col)
 
             val = QLabel("—")
             val.setAlignment(Qt.AlignmentFlag.AlignRight)
-            layout.addWidget(val, row, col + 1)
+            grid.addWidget(val, row, col + 1)
             self._quality_labels[name] = val
 
-        return g
+        layout.addLayout(grid)
+        return card
 
-    def _create_section_group(self) -> QGroupBox:
-        g = QGroupBox("截面曲线")
-        g.setFont(self._section_font())
-        layout = QVBoxLayout(g)
-        layout.setSpacing(4)
+    def _create_section_group(self) -> QWidget:
+        card, layout = create_card_section("截面曲线")
 
         ctrl = QHBoxLayout()
         ctrl.addWidget(QLabel("方向:"))
-        self._section_dir = QComboBox()
+        self._section_dir = ComboBox()
         self._section_dir.addItems(["X轴截面", "Y轴截面"])
         self._section_dir.currentIndexChanged.connect(self._update_section)
         ctrl.addWidget(self._section_dir)
 
         ctrl.addWidget(QLabel("位置:"))
-        self._section_pos = QComboBox()
+        self._section_pos = ComboBox()
         self._section_pos.currentIndexChanged.connect(self._update_section)
         ctrl.addWidget(self._section_pos)
         layout.addLayout(ctrl)
@@ -98,13 +96,10 @@ class AnalysisPanel(QWidget):
         self._section_plot.setLabel("bottom", "位置 (mm)")
         layout.addWidget(self._section_plot, 1)
 
-        return g
+        return card
 
-    def _create_trend_group(self) -> QGroupBox:
-        g = QGroupBox("实时趋势")
-        g.setFont(self._section_font())
-        layout = QVBoxLayout(g)
-        layout.setSpacing(4)
+    def _create_trend_group(self) -> QWidget:
+        card, layout = create_card_section("实时趋势")
 
         self._trend_plot = pg.PlotWidget()
         self._trend_plot.setBackground("w")
@@ -113,7 +108,7 @@ class AnalysisPanel(QWidget):
         self._trend_plot.setLabel("bottom", "采样序号")
         layout.addWidget(self._trend_plot, 1)
 
-        return g
+        return card
 
     def update_stats(self, stats: dict) -> None:
         key_map = {
@@ -164,7 +159,6 @@ class AnalysisPanel(QWidget):
 
     def _update_section_positions(self) -> None:
         dir_idx = self._section_dir.currentIndex()
-        # save current index before rebuilding
         if self._section_pos.count() > 0:
             cur = self._section_pos.currentIndex()
             if cur >= 0:
@@ -179,7 +173,6 @@ class AnalysisPanel(QWidget):
             for val in self._current_x:
                 self._section_pos.addItem(f"X={val:.1f}")
 
-        # restore previous index
         saved = self._saved_section_idx.get(dir_idx, 0)
         if saved < self._section_pos.count():
             self._section_pos.setCurrentIndex(saved)
@@ -210,7 +203,6 @@ class AnalysisPanel(QWidget):
             else:
                 return
 
-        # 校正后曲线（若可用）
         has_corrected = (
             hasattr(self, "_current_grid_corrected")
             and self._current_grid_corrected is not None
@@ -228,7 +220,6 @@ class AnalysisPanel(QWidget):
         if np.any(valid):
             y_data = profile[valid]
 
-            # 若有校正数据，用校正后的范围确定Y轴（凸显伤信号）
             if has_corrected and profile_corr is not None:
                 valid_corr = ~np.isnan(profile_corr)
                 if np.any(valid_corr):
@@ -243,14 +234,11 @@ class AnalysisPanel(QWidget):
             if data_range < 1e-9:
                 data_range = 0.1
 
-            # 根据数据范围动态设置Y轴范围和刻度，放大微小磁场变化
             padding = data_range * 0.15
             y_low = vmin - padding
             y_high = vmax + padding
 
-            # 计算精细的tick间距：目标 ~6-10 个tick
             raw_tick = data_range / 7.0
-            # 对齐到 1/2/5 序列
             exp = 10 ** np.floor(np.log10(raw_tick))
             mantissa = raw_tick / exp
             if mantissa < 1.5:
@@ -262,14 +250,12 @@ class AnalysisPanel(QWidget):
             else:
                 tick_step = 10 * exp
 
-            # 使y范围对齐到tick的整数倍
             y_low = np.floor(y_low / tick_step) * tick_step
             y_high = np.ceil(y_high / tick_step) * tick_step
 
             self._section_plot.setYRange(y_low, y_high)
             self._section_plot.getAxis("left").setTickSpacing(major=tick_step, minor=tick_step / 2)
 
-            # 校正后曲线：实线（主要显示）
             if has_corrected and profile_corr is not None:
                 if np.any(~np.isnan(profile_corr)):
                     self._section_plot.plot(
@@ -277,7 +263,6 @@ class AnalysisPanel(QWidget):
                         pen=pg.mkPen(color=(25, 118, 210), width=2),
                         symbol="o", symbolSize=5, symbolBrush=(25, 118, 210),
                     )
-                    # 原始曲线：半透明虚线（对比参考）
                     self._section_plot.plot(
                         x_vals[valid], profile[valid],
                         pen=pg.mkPen(color=(150, 150, 150), width=1, style=Qt.PenStyle.DashLine),
@@ -308,10 +293,3 @@ class AnalysisPanel(QWidget):
         self._section_plot.clear()
         self._trend_plot.clear()
         self._current_grid_corrected = None
-
-    @staticmethod
-    def _section_font() -> QFont:
-        f = QFont()
-        f.setBold(True)
-        f.setPointSize(10)
-        return f

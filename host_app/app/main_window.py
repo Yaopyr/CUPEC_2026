@@ -4,11 +4,17 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QSplitter, QMessageBox,
-    QStatusBar, QLabel, QFileDialog,
+    QSplitter, QMessageBox, QLabel, QFileDialog,
+    QWidget, QVBoxLayout, QHBoxLayout,
 )
 from PyQt6.QtCore import Qt, QTimer
 
+from qfluentwidgets import (
+    FluentWindow, NavigationItemPosition, FluentIcon as FIF,
+    SubtitleLabel, BodyLabel, CardWidget,
+)
+
+from app.notifications import notify_error, notify_warning, notify_info
 from app.communication.serial_comm import SerialComm
 from app.communication.wifi_comm import WifiComm
 from app.communication.base import BaseComm, CommunicationError
@@ -16,17 +22,108 @@ from app.models.data_store import DataStore
 from app.panels.control_panel import ControlPanel
 from app.panels.heatmap_panel import HeatmapPanel
 from app.panels.analysis_panel import AnalysisPanel
+from app.panels.data_analysis import DataAnalysisInterface
 from app.utils.protocol import DataParser, CommandBuilder, ScanConfig, PlatformConfig, IdleData
 from app.utils.logger import logger
 
 
-class MainWindow(QMainWindow):
+class _StatusWidget(QWidget):
+    """自定义底部状态栏 — 替代 QStatusBar，兼容 FluentWindow。"""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 3, 12, 3)
+        layout.setSpacing(16)
+
+        self._msg_label = QLabel("")
+        layout.addWidget(self._msg_label, 1)
+
+        self._conn_label = QLabel("未连接")
+        layout.addWidget(self._conn_label)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(lambda: self._msg_label.setText(""))
+
+    def show_message(self, msg: str, timeout: int = 0) -> None:
+        self._msg_label.setText(msg)
+        if timeout > 0:
+            self._timer.start(timeout)
+
+    def set_connection_text(self, text: str) -> None:
+        self._conn_label.setText(text)
+
+
+class MeasurementInterface(QWidget):
+    """测量控制页面 — 三栏 QSplitter 布局 + 状态栏。"""
+
+    def __init__(self, control_panel: ControlPanel, heatmap_panel: HeatmapPanel,
+                 analysis_panel: AnalysisPanel, status: _StatusWidget,
+                 parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("MeasurementInterface")
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(2)
+        splitter.addWidget(control_panel)
+        splitter.addWidget(heatmap_panel)
+        splitter.addWidget(analysis_panel)
+        splitter.setStretchFactor(0, 25)
+        splitter.setStretchFactor(1, 45)
+        splitter.setStretchFactor(2, 30)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(splitter, 1)
+        layout.addWidget(status)
+
+
+class SettingsInterface(QWidget):
+    """设置页面。"""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("SettingsInterface")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+
+        title = SubtitleLabel("应用设置")
+        layout.addWidget(title)
+
+        card = CardWidget()
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 12, 16, 12)
+        card_layout.setSpacing(8)
+        card_layout.addWidget(SubtitleLabel("关于 CUPEC 2026"))
+        about = BodyLabel(
+            "CUPEC 2026 磁场测量控制台\n\n"
+            "用于 CUPEC 2026 研究项目的磁场扫描与数据采集，\n"
+            "支持二维修正多项式曲面拟合基线校正。"
+        )
+        card_layout.addWidget(about)
+        layout.addWidget(card)
+
+        layout.addStretch()
+
+
+class MainWindow(FluentWindow):
     TITLE = "CUPEC 2026 — 磁场测量控制台"
 
     def __init__(self) -> None:
         super().__init__()
         self._comm: Optional[BaseComm] = None
         self._data_store = DataStore(self)
+
+        self._control_panel = ControlPanel()
+        self._heatmap_panel = HeatmapPanel()
+        self._analysis_panel = AnalysisPanel()
+        self._data_analysis = DataAnalysisInterface()
+        self._status_widget = _StatusWidget()
+
         self._setup_ui()
         self._connect_signals()
         self._init_comm()
@@ -35,34 +132,27 @@ class MainWindow(QMainWindow):
         self._max_trend_points = 200
 
         logger.info("Application started")
-        self._status_bar.showMessage("就绪 — 请选择连接方式并连接设备", 5000)
 
     def _setup_ui(self) -> None:
         self.setWindowTitle(self.TITLE)
-        self.setMinimumSize(1200, 750)
         self.resize(1400, 850)
 
-        self._splitter = QSplitter(Qt.Orientation.Horizontal)
-        self._splitter.setHandleWidth(2)
+        # 创建子界面
+        self._measurement = MeasurementInterface(
+            self._control_panel, self._heatmap_panel, self._analysis_panel,
+            self._status_widget, self,
+        )
+        self._settings = SettingsInterface(self)
 
-        self._control_panel = ControlPanel()
-        self._heatmap_panel = HeatmapPanel()
-        self._analysis_panel = AnalysisPanel()
+        # 添加导航项 — Windows 11 风格侧边栏
+        self.addSubInterface(self._measurement, FIF.IOT, "测量控制")
+        self.addSubInterface(self._data_analysis, FIF.DOCUMENT, "数据分析")
+        self.addSubInterface(
+            self._settings, FIF.SETTING, "设置",
+            position=NavigationItemPosition.BOTTOM,
+        )
 
-        self._splitter.addWidget(self._control_panel)
-        self._splitter.addWidget(self._heatmap_panel)
-        self._splitter.addWidget(self._analysis_panel)
-
-        self._splitter.setStretchFactor(0, 25)
-        self._splitter.setStretchFactor(1, 45)
-        self._splitter.setStretchFactor(2, 30)
-
-        self.setCentralWidget(self._splitter)
-
-        self._status_bar = QStatusBar()
-        self._status_label = QLabel("未连接")
-        self._status_bar.addPermanentWidget(self._status_label)
-        self.setStatusBar(self._status_bar)
+        self._status_widget.show_message("就绪 — 请选择连接方式并连接设备", 5000)
 
     def _connect_signals(self) -> None:
         cp = self._control_panel
@@ -96,6 +186,8 @@ class MainWindow(QMainWindow):
 
         QTimer.singleShot(300, lambda: self._on_refresh_devices("serial"))
 
+    # ── 业务逻辑 ──
+
     def _on_connect_requested(self, conn_type: str, params: dict) -> None:
         try:
             if self._comm is not None and self._comm.is_connected:
@@ -107,9 +199,9 @@ class MainWindow(QMainWindow):
                 self._comm = self._wifi_comm
 
             self._comm.connect(**params)
-            self._status_bar.showMessage(f"正在连接 {conn_type}...")
+            self._status_widget.show_message(f"正在连接 {conn_type}...")
         except CommunicationError as e:
-            QMessageBox.critical(self, "连接失败", str(e))
+            notify_error(self, "连接失败", str(e))
             logger.error(f"Connect failed: {e}")
 
     def _on_disconnect(self) -> None:
@@ -117,45 +209,45 @@ class MainWindow(QMainWindow):
             self._comm.disconnect()
             self._comm = None
         self._control_panel.set_connection_status(False)
-        self._status_label.setText("未连接")
-        self._status_bar.showMessage("已断开连接")
+        self._status_widget.set_connection_text("未连接")
+        self._status_widget.show_message("已断开连接")
 
     def _on_refresh_devices(self, conn_type: str) -> None:
         try:
             ports = SerialComm.list_devices()
             self._control_panel.update_serial_ports(ports)
             if ports:
-                self._status_bar.showMessage(f"发现 {len(ports)} 个串口", 3000)
+                self._status_widget.show_message(f"发现 {len(ports)} 个串口", 3000)
             else:
-                self._status_bar.showMessage("未发现串口设备", 3000)
+                self._status_widget.show_message("未发现串口设备", 3000)
         except Exception as e:
             logger.error(f"List serial ports failed: {e}")
 
     def _on_send_command(self, cmd: str) -> None:
         if not self._comm or not self._comm.is_connected:
-            QMessageBox.warning(self, "未连接", "请先连接设备")
+            notify_warning(self, "未连接", "请先连接设备")
             return
         try:
             self._comm.send(cmd)
-            self._status_bar.showMessage(f"已发送: {cmd}", 2000)
+            self._status_widget.show_message(f"已发送: {cmd}", 2000)
         except CommunicationError as e:
-            QMessageBox.critical(self, "发送失败", str(e))
+            notify_error(self, "发送失败", str(e))
 
     def _on_start_scan(self, cfg: ScanConfig) -> None:
         if not self._comm or not self._comm.is_connected:
-            QMessageBox.warning(self, "未连接", "请先连接设备")
+            notify_warning(self, "未连接", "请先连接设备")
             return
         try:
             self._data_store.start_scan()
             self._control_panel.set_scanning(True)
             cmd = CommandBuilder.scan(cfg)
             self._comm.send(cmd)
-            self._status_bar.showMessage(
+            self._status_widget.show_message(
                 f"扫描已启动: X={cfg.x0_mm:.0f}-{cfg.x1_mm:.0f} Y={cfg.y0_mm:.0f}-{cfg.y1_mm:.0f}mm"
             )
             logger.info(f"Scan started: {cfg}")
         except CommunicationError as e:
-            QMessageBox.critical(self, "启动失败", str(e))
+            notify_error(self, "扫描启动失败", str(e))
 
     def _on_stop_scan(self) -> None:
         if self._comm:
@@ -165,18 +257,20 @@ class MainWindow(QMainWindow):
                 pass
         self._data_store.stop_scan()
         self._control_panel.set_scanning(False)
-        self._status_bar.showMessage("扫描已终止")
+        self._status_widget.show_message("扫描已终止")
 
     def _on_apply_config(self, cfg: PlatformConfig) -> None:
         self._data_store.update_platform_config(cfg)
         if self._comm and self._comm.is_connected:
             try:
                 self._comm.send(CommandBuilder.config(cfg))
-                self._status_bar.showMessage(f"平台配置已应用: X={cfg.x_mm} Y={cfg.y_mm} Z={cfg.z_mm}", 3000)
+                self._status_widget.show_message(
+                    f"平台配置已应用: X={cfg.x_mm} Y={cfg.y_mm} Z={cfg.z_mm}", 3000
+                )
             except CommunicationError as e:
-                QMessageBox.critical(self, "配置失败", str(e))
+                notify_error(self, "配置失败", str(e))
         else:
-            self._status_bar.showMessage("未连接设备，配置仅保存在本地", 3000)
+            self._status_widget.show_message("未连接设备，配置仅保存在本地", 3000)
 
     def _on_data_received(self, line: str) -> None:
         logger.debug(f"RX: {line}")
@@ -184,7 +278,7 @@ class MainWindow(QMainWindow):
         if DataParser.is_scan_done(line):
             self._data_store.complete_scan()
             self._control_panel.set_scanning(False)
-            self._status_bar.showMessage(
+            self._status_widget.show_message(
                 f"扫描完成 — 共 {self._data_store.scan_count} 个数据点", 5000
             )
             self._refresh_heatmap()
@@ -205,7 +299,7 @@ class MainWindow(QMainWindow):
         if total % 20 == 0:
             self._refresh_heatmap()
             self._refresh_analysis()
-            self._status_bar.showMessage(f"扫描中... {total} 点")
+            self._status_widget.show_message(f"扫描中... {total} 点")
 
     def _refresh_heatmap(self) -> None:
         if self._data_store.baseline_enabled:
@@ -267,31 +361,30 @@ class MainWindow(QMainWindow):
         self._last_idle_values.append(data.field_gs)
         if len(self._last_idle_values) > self._max_trend_points:
             self._last_idle_values = self._last_idle_values[-self._max_trend_points:]
-        self._status_label.setText(
+        self._status_widget.set_connection_text(
             f"磁场: {data.field_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'}"
         )
 
     def _on_connection_changed(self, connected: bool) -> None:
         self._control_panel.set_connection_status(connected)
         if connected:
-            self._status_label.setText("已连接")
-            self._status_bar.showMessage("设备已连接", 3000)
+            self._status_widget.set_connection_text("已连接")
+            self._status_widget.show_message("设备已连接", 3000)
         else:
-            self._status_label.setText("未连接")
-            self._status_bar.showMessage("设备已断开", 3000)
-            # 断连时若正在扫描，立即通过其他可用通道发送 stop
+            self._status_widget.set_connection_text("未连接")
+            self._status_widget.show_message("设备已断开", 3000)
             if self._data_store.is_scanning:
                 self._on_stop_scan()
                 logger.warning("Auto-stopped scan due to disconnect")
 
     def _on_comm_error(self, msg: str) -> None:
-        self._status_bar.showMessage(f"错误: {msg}", 5000)
+        self._status_widget.show_message(f"错误: {msg}", 5000)
         logger.error(f"Communication error: {msg}")
 
     def _on_export_csv(self) -> None:
         points = self._data_store.scan_points
         if not points:
-            QMessageBox.information(self, "提示", "没有可导出的数据")
+            notify_info(self, "提示", "没有可导出的数据")
             return
 
         save_dir = Path.home() / "磁场数据"
@@ -324,10 +417,10 @@ class MainWindow(QMainWindow):
                         f"{p.x:.1f}", f"{p.y:.1f}", f"{p.z:.1f}",
                         f"{p.b:.3f}", f"{corrected[i]:.3f}",
                     ])
-            self._status_bar.showMessage(f"数据已导出: {path}", 5000)
+            self._status_widget.show_message(f"数据已导出: {path}", 5000)
             logger.info(f"Data exported: {path} ({len(points)} points)")
         except Exception as e:
-            QMessageBox.critical(self, "导出失败", str(e))
+            notify_error(self, "导出失败", str(e))
             logger.error(f"Export failed: {e}")
 
     def closeEvent(self, event) -> None:
@@ -338,4 +431,4 @@ class MainWindow(QMainWindow):
                 pass
             self._comm.disconnect()
         logger.info("Application closed")
-        event.accept()
+        super().closeEvent(event)

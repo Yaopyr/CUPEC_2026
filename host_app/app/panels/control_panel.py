@@ -1,14 +1,19 @@
 from typing import Optional
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
-    QPushButton, QComboBox, QDoubleSpinBox,
-    QRadioButton, QButtonGroup, QTabWidget, QGridLayout,
-    QMessageBox,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QButtonGroup, QTabWidget, QGridLayout,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont
 
+from qfluentwidgets import (
+    PushButton, PrimaryPushButton,
+    EditableComboBox, ComboBox, DoubleSpinBox,
+    RadioButton,
+)
+
+from app.notifications import notify_warning
+from app.widgets import create_card_section
 from app.utils.protocol import CommandBuilder, ScanConfig, PlatformConfig
 
 
@@ -38,11 +43,8 @@ class ControlPanel(QWidget):
         layout.addWidget(self._create_export_group())
         layout.addStretch()
 
-    def _create_connection_group(self) -> QGroupBox:
-        g = QGroupBox("设备连接")
-        g.setFont(self._section_font())
-        layout = QVBoxLayout(g)
-        layout.setSpacing(6)
+    def _create_connection_group(self) -> QWidget:
+        card, layout = create_card_section("设备连接")
 
         self._conn_tabs = QTabWidget()
         self._conn_tabs.addTab(self._create_serial_tab(), "串口")
@@ -51,25 +53,27 @@ class ControlPanel(QWidget):
 
         self._status_label = QLabel("未连接")
         self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._status_label.setProperty("status", "disconnected")
+        self._status_label.setStyleSheet(
+            "color: #757575; font-weight: bold; padding: 6px 12px;"
+            "border: 2px solid #BDBDBD; border-radius: 6px;"
+            "background: #F5F5F5;"
+        )
         layout.addWidget(self._status_label)
 
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(6)
 
-        self._connect_btn = QPushButton("连接")
-        self._connect_btn.setProperty("class", "success")
+        self._connect_btn = PrimaryPushButton("连接")
         self._connect_btn.clicked.connect(self._on_connect)
         btn_layout.addWidget(self._connect_btn)
 
-        self._disconnect_btn = QPushButton("断开")
+        self._disconnect_btn = PushButton("断开")
         self._disconnect_btn.setEnabled(False)
-        self._disconnect_btn.setProperty("class", "danger")
         self._disconnect_btn.clicked.connect(self._on_disconnect)
         btn_layout.addWidget(self._disconnect_btn)
 
         layout.addLayout(btn_layout)
-        return g
+        return card
 
     def _create_serial_tab(self) -> QWidget:
         w = QWidget()
@@ -77,19 +81,18 @@ class ControlPanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
 
         port_layout = QHBoxLayout()
-        self._serial_port_combo = QComboBox()
-        self._serial_port_combo.setEditable(True)
+        self._serial_port_combo = EditableComboBox()
         self._serial_port_combo.setPlaceholderText("选择串口...")
         port_layout.addWidget(self._serial_port_combo, 1)
 
-        refresh_btn = QPushButton("刷新")
+        refresh_btn = PushButton("刷新")
         refresh_btn.clicked.connect(lambda: self.refresh_devices.emit("serial"))
         port_layout.addWidget(refresh_btn)
         layout.addLayout(port_layout)
 
         baud_layout = QHBoxLayout()
         baud_layout.addWidget(QLabel("波特率:"))
-        self._baud_combo = QComboBox()
+        self._baud_combo = ComboBox()
         self._baud_combo.addItems(["115200", "9600", "57600", "230400"])
         self._baud_combo.setCurrentText("115200")
         baud_layout.addWidget(self._baud_combo, 1)
@@ -104,8 +107,7 @@ class ControlPanel(QWidget):
 
         host_layout = QHBoxLayout()
         host_layout.addWidget(QLabel("IP:"), 0)
-        self._wifi_host_combo = QComboBox()
-        self._wifi_host_combo.setEditable(True)
+        self._wifi_host_combo = EditableComboBox()
         self._wifi_host_combo.setPlaceholderText("输入 ESP32 的 IP 地址...")
         self._wifi_host_combo.addItems(["192.168.1.100", "192.168.4.1"])
         host_layout.addWidget(self._wifi_host_combo, 1)
@@ -113,8 +115,7 @@ class ControlPanel(QWidget):
 
         port_layout = QHBoxLayout()
         port_layout.addWidget(QLabel("端口:"))
-        self._wifi_port_combo = QComboBox()
-        self._wifi_port_combo.setEditable(True)
+        self._wifi_port_combo = EditableComboBox()
         self._wifi_port_combo.addItems(["8888"])
         port_layout.addWidget(self._wifi_port_combo, 1)
         layout.addLayout(port_layout)
@@ -125,17 +126,13 @@ class ControlPanel(QWidget):
 
         return w
 
-    def _create_motor_group(self) -> QGroupBox:
-        g = QGroupBox("电机控制")
-        g.setFont(self._section_font())
-        layout = QVBoxLayout(g)
-        layout.setSpacing(4)
+    def _create_motor_group(self) -> QWidget:
+        card, layout = create_card_section("电机控制")
 
         btn_row = QHBoxLayout()
-        home_btn = QPushButton("归零")
+        home_btn = PushButton("归零")
         home_btn.clicked.connect(lambda: self.command_send.emit(CommandBuilder.home()))
-        stop_btn = QPushButton("停止")
-        stop_btn.setProperty("class", "warning")
+        stop_btn = PushButton("停止")
         stop_btn.clicked.connect(lambda: self.command_send.emit(CommandBuilder.stop()))
         btn_row.addWidget(home_btn)
         btn_row.addWidget(stop_btn)
@@ -153,7 +150,7 @@ class ControlPanel(QWidget):
             label = QLabel(axis.upper())
             grid.addWidget(label, row, 0)
 
-            dist = QDoubleSpinBox()
+            dist = DoubleSpinBox()
             dist.setRange(-999, 999)
             dist.setDecimals(2)
             dist.setSingleStep(0.01)
@@ -161,7 +158,7 @@ class ControlPanel(QWidget):
             self._move_spins[axis] = dist
             grid.addWidget(dist, row, 1)
 
-        self._move_speed = QDoubleSpinBox()
+        self._move_speed = DoubleSpinBox()
         self._move_speed.setRange(10, 20000)
         self._move_speed.setDecimals(0)
         self._move_speed.setValue(500)
@@ -169,22 +166,19 @@ class ControlPanel(QWidget):
 
         layout.addLayout(grid)
 
-        move_btn = QPushButton("移动")
+        move_btn = PushButton("移动")
         move_btn.clicked.connect(self._on_move)
         layout.addWidget(move_btn)
 
-        return g
+        return card
 
-    def _create_scan_group(self) -> QGroupBox:
-        g = QGroupBox("扫描控制")
-        g.setFont(self._section_font())
-        layout = QVBoxLayout(g)
-        layout.setSpacing(4)
+    def _create_scan_group(self) -> QWidget:
+        card, layout = create_card_section("扫描控制")
 
         type_layout = QHBoxLayout()
         self._scan_type_group = QButtonGroup(self)
-        self._point_radio = QRadioButton("点扫描")
-        self._line_radio = QRadioButton("线扫描")
+        self._point_radio = RadioButton("点扫描")
+        self._line_radio = RadioButton("线扫描")
         self._point_radio.setChecked(True)
         self._scan_type_group.addButton(self._point_radio, 0)
         self._scan_type_group.addButton(self._line_radio, 1)
@@ -198,7 +192,7 @@ class ControlPanel(QWidget):
         def _add_spin(label, key, default, vmin, vmax, row, col, is_int=False):
             lb = QLabel(label)
             grid.addWidget(lb, row, col)
-            sp = QDoubleSpinBox()
+            sp = DoubleSpinBox()
             sp.setRange(vmin, vmax)
             sp.setDecimals(0 if is_int else 2)
             sp.setSingleStep(100 if is_int else 0.01)
@@ -207,7 +201,6 @@ class ControlPanel(QWidget):
             grid.addWidget(sp, row, col + 1)
 
         self._scan_spins = {}
-        # Row 0: X    Row 1: Y    Row 2: Z + 速度
         _add_spin("X起点(mm)",    "x0",   0.0,   0.0,  999.0,  0, 0)
         _add_spin("X终点(mm)",    "x1", 100.0,   0.01, 999.0,  0, 2)
         _add_spin("X分辨率(mm)",  "resx",  0.1,  0.01,  10.0,  0, 4)
@@ -219,25 +212,20 @@ class ControlPanel(QWidget):
         layout.addLayout(grid)
 
         btn_row = QHBoxLayout()
-        self._start_scan_btn = QPushButton("开始扫描")
-        self._start_scan_btn.setProperty("class", "success")
+        self._start_scan_btn = PrimaryPushButton("开始扫描")
         self._start_scan_btn.clicked.connect(self._on_start_scan)
         btn_row.addWidget(self._start_scan_btn)
 
-        self._stop_scan_btn = QPushButton("终止扫描")
+        self._stop_scan_btn = PushButton("终止扫描")
         self._stop_scan_btn.setEnabled(False)
-        self._stop_scan_btn.setProperty("class", "danger")
         self._stop_scan_btn.clicked.connect(self._on_stop_scan)
         btn_row.addWidget(self._stop_scan_btn)
 
         layout.addLayout(btn_row)
-        return g
+        return card
 
-    def _create_config_group(self) -> QGroupBox:
-        g = QGroupBox("平台配置")
-        g.setFont(self._section_font())
-        layout = QVBoxLayout(g)
-        layout.setSpacing(4)
+    def _create_config_group(self) -> QWidget:
+        card, layout = create_card_section("平台配置")
 
         grid = QGridLayout()
         grid.setSpacing(3)
@@ -245,7 +233,7 @@ class ControlPanel(QWidget):
         for i, axis in enumerate(["x", "y", "z"]):
             lb = QLabel(f"{axis.upper()}行程(mm)")
             grid.addWidget(lb, 0, i * 2)
-            sp = QDoubleSpinBox()
+            sp = DoubleSpinBox()
             sp.setRange(1, 9999)
             sp.setDecimals(1)
             defaults = {"x": 100.0, "y": 100.0, "z": 186.0}
@@ -254,37 +242,34 @@ class ControlPanel(QWidget):
             grid.addWidget(sp, 0, i * 2 + 1)
         layout.addLayout(grid)
 
-        apply_btn = QPushButton("应用配置")
+        apply_btn = PushButton("应用配置")
         apply_btn.clicked.connect(self._on_apply_config)
         layout.addWidget(apply_btn)
 
-        return g
+        return card
 
-    def _create_export_group(self) -> QGroupBox:
-        g = QGroupBox("数据导出")
-        g.setFont(self._section_font())
-        layout = QVBoxLayout(g)
-        layout.setSpacing(4)
+    def _create_export_group(self) -> QWidget:
+        card, layout = create_card_section("数据导出")
 
-        export_btn = QPushButton("导出CSV")
+        export_btn = PushButton("导出CSV")
         export_btn.clicked.connect(self._on_export)
         layout.addWidget(export_btn)
 
-        return g
+        return card
 
     def _on_connect(self) -> None:
         tab_idx = self._conn_tabs.currentIndex()
         if tab_idx == 0:
             port = self._serial_port_combo.currentText().strip()
             if not port:
-                QMessageBox.warning(self, "错误", "请选择串口")
+                notify_warning(self, "错误", "请选择串口")
                 return
             baud = int(self._baud_combo.currentText())
             self.connect_requested.emit("serial", {"port": port, "baud": baud})
         else:
             host = self._wifi_host_combo.currentText().strip()
             if not host:
-                QMessageBox.warning(self, "错误", "请输入 ESP32 的 IP 地址")
+                notify_warning(self, "错误", "请输入 ESP32 的 IP 地址")
                 return
             port = int(self._wifi_port_combo.currentText().strip() or "8888")
             self.connect_requested.emit("wifi", {"host": host, "port": port})
@@ -309,14 +294,13 @@ class ControlPanel(QWidget):
         y0 = self._scan_spins["y0"].value()
         y1 = self._scan_spins["y1"].value()
 
-        # 客户端参数验证，避免发送非法命令到固件
         errors = []
         if x0 >= x1:
             errors.append("X 起点必须小于终点")
         if y0 >= y1:
             errors.append("Y 起点必须小于终点")
         if errors:
-            QMessageBox.warning(self, "扫描参数错误", "\n".join(errors))
+            notify_warning(self, "扫描参数错误", "\n".join(errors))
             return
 
         scan_type = "scan_point" if self._point_radio.isChecked() else "scan_line"
@@ -350,16 +334,20 @@ class ControlPanel(QWidget):
     def set_connection_status(self, connected: bool) -> None:
         if connected:
             self._status_label.setText("已连接")
-            self._status_label.setProperty("status", "connected")
-            self._status_label.style().unpolish(self._status_label)
-            self._status_label.style().polish(self._status_label)
+            self._status_label.setStyleSheet(
+                "color: #2E7D32; font-weight: bold; padding: 6px 12px;"
+                "border: 2px solid #4CAF50; border-radius: 6px;"
+                "background: #E8F5E9;"
+            )
             self._connect_btn.setEnabled(False)
             self._disconnect_btn.setEnabled(True)
         else:
             self._status_label.setText("未连接")
-            self._status_label.setProperty("status", "disconnected")
-            self._status_label.style().unpolish(self._status_label)
-            self._status_label.style().polish(self._status_label)
+            self._status_label.setStyleSheet(
+                "color: #757575; font-weight: bold; padding: 6px 12px;"
+                "border: 2px solid #BDBDBD; border-radius: 6px;"
+                "background: #F5F5F5;"
+            )
             self._connect_btn.setEnabled(True)
             self._disconnect_btn.setEnabled(False)
 
@@ -373,10 +361,3 @@ class ControlPanel(QWidget):
         self._serial_port_combo.addItems(ports)
         if current in ports:
             self._serial_port_combo.setCurrentText(current)
-
-    @staticmethod
-    def _section_font() -> QFont:
-        f = QFont()
-        f.setBold(True)
-        f.setPointSize(10)
-        return f

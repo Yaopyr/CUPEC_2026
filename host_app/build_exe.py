@@ -20,10 +20,9 @@ PyInstaller.__main__.run(
         "--hidden-import=numpy._core.multiarray",
         "--hidden-import=numpy.linalg._linalg",
         "--hidden-import=app.models.baseline",
-        "--hidden-import=qt_material",
-        "--hidden-import=jinja2",
-        # 主题数据
-        "--collect-data=qt_material",
+        "--hidden-import=qfluentwidgets",
+        # Fluent 主题资源
+        "--collect-data=qfluentwidgets",
         # pyqtgraph 的配色表数据和子模块
         "--collect-data=pyqtgraph",
         "--collect-submodules=pyqtgraph",

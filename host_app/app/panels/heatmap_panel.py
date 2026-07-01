@@ -2,47 +2,14 @@ from typing import Optional
 import numpy as np
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QComboBox,
-    QListView,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont, QColor, QPalette
 
 import pyqtgraph as pg
+from qfluentwidgets import CheckBox, ComboBox, SubtitleLabel
 
 from app.utils.logger import logger
-
-
-class _ReadableComboBox(QComboBox):
-    """QComboBox 子类 — 重写 showPopup 修复 qt-material light 主题下弹出列表文字不可见。"""
-
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.setView(QListView())
-
-    def showPopup(self) -> None:
-        v = self.view()
-        v.setStyleSheet("""
-            QListView {
-                color: #212121;
-                background-color: #FFFFFF;
-            }
-            QListView::item {
-                color: #212121;
-                padding: 4px 8px;
-            }
-            QListView::item:selected {
-                color: #FFFFFF;
-                background-color: #1976D2;
-            }
-        """)
-        p = v.palette()
-        p.setColor(QPalette.ColorRole.Text, QColor("#212121"))
-        p.setColor(QPalette.ColorRole.Base, QColor("#FFFFFF"))
-        p.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
-        p.setColor(QPalette.ColorRole.Highlight, QColor("#1976D2"))
-        v.setPalette(p)
-        super().showPopup()
 
 
 class HeatmapPanel(QWidget):
@@ -64,22 +31,17 @@ class HeatmapPanel(QWidget):
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
 
-        title = QLabel("磁场热力图")
-        f = QFont()
-        f.setBold(True)
-        f.setPointSize(10)
-        title.setFont(f)
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title = SubtitleLabel("磁场热力图")
         title_row.addWidget(title)
 
-        self._baseline_cb = QCheckBox("基线校正")
+        self._baseline_cb = CheckBox("基线校正")
         self._baseline_cb.setToolTip(
             "2D 多项式曲面拟合消除金属块残余磁性导致的 X/Y 双向基准漂移"
         )
         self._baseline_cb.toggled.connect(self.baseline_toggled.emit)
         title_row.addWidget(self._baseline_cb)
 
-        self._order_combo = _ReadableComboBox()
+        self._order_combo = ComboBox()
         self._order_combo.addItems(["1", "2", "3", "4"])
         self._order_combo.setCurrentText("3")
         self._order_combo.setToolTip(
@@ -88,7 +50,7 @@ class HeatmapPanel(QWidget):
         self._order_combo.currentTextChanged.connect(self._on_order_changed)
         title_row.addWidget(self._order_combo)
 
-        self._robust_cb = QCheckBox("鲁棒")
+        self._robust_cb = CheckBox("鲁棒")
         self._robust_cb.setChecked(True)
         self._robust_cb.setToolTip(
             "鲁棒迭代加权: 自动识别伤信号区域并降低其对基线拟合的影响"
@@ -207,4 +169,3 @@ class HeatmapPanel(QWidget):
             self.order_changed.emit(int(text))
         except ValueError:
             pass
-
