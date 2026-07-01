@@ -1,7 +1,7 @@
 // 扫描控制器 — 三轴自动扫描平台核心
 //
 // 职责：
-//   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi）
+//   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi / defect）
 //   2. 扫描状态机驱动（10 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
 //   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
 //

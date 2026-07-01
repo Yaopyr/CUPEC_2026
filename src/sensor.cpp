@@ -6,6 +6,14 @@ void Sensor::begin()
 {
     if (_initialized) return;  // 防止重复初始化泄漏内存
 
+    // 重连节流：两次 begin() 之间至少间隔 5 秒，避免硬件故障时 busy-loop
+    unsigned long now = millis();
+    if (_lastRetryMs > 0 && now - _lastRetryMs < 5000) return;
+    _lastRetryMs = now;
+
+    // 重连路径：先释放上次可能残留的硬件对象
+    _cleanup();
+
     // ADS1115使用独立的I2C总线（Wire1）：GPIO9=SDA, GPIO10=SCL
     // 与OLED的I2C总线（Wire）分开，避免冲突
     _adcWire = new TwoWire(1);
@@ -18,6 +26,7 @@ void Sensor::begin()
         _ads = nullptr;
         delete _adcWire;
         _adcWire = nullptr;
+        _lastRetryMs = millis();
         return;
     }
 
@@ -26,6 +35,7 @@ void Sensor::begin()
     // 读一次数据确认连接正常
     _ads->readADC_Differential_0_1();
     _initialized = true;
+    _lastRetryMs = 0;
 }
 
 float Sensor::readRawDifferentialVoltage()
@@ -66,4 +76,42 @@ float Sensor::readMagneticField()
 bool Sensor::isConnected()
 {
     return _initialized;
+}
+
+void Sensor::checkConnection()
+{
+    // 仅已初始化状态需要探测；未初始化时由 loop() → begin() 尝试重连
+    if (!_initialized || !_adcWire) return;
+
+    unsigned long now = millis();
+    // I2C 探测节流：每 1000ms 最多一次
+    if (now - _lastProbeMs < 1000) return;
+    _lastProbeMs = now;
+
+    if (!_probeI2C())
+    {
+        _initialized = false;
+        _cleanup();
+    }
+}
+
+bool Sensor::_probeI2C()
+{
+    // 零长度 I2C 写操作：仅发送地址字节检测设备 ACK，不传输数据
+    _adcWire->beginTransmission(ADC_USED_ADDR);
+    return _adcWire->endTransmission() == 0;
+}
+
+void Sensor::_cleanup()
+{
+    if (_ads)
+    {
+        delete _ads;
+        _ads = nullptr;
+    }
+    if (_adcWire)
+    {
+        delete _adcWire;
+        _adcWire = nullptr;
+    }
 }

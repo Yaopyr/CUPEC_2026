@@ -40,65 +40,64 @@ class WifiComm(BaseComm):
         threading.Thread(target=self._start_connection, daemon=True).start()
 
     def _start_connection(self) -> None:
-        try:
-            self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self._sock.settimeout(5.0)
-            self._sock.connect((self._host, self._port))
-            self._sock.settimeout(self.READ_TIMEOUT)
-            self._running = True
-            self._set_connected(True)
-            self._reconnect_count = 0
-            logger.info(f"WiFi connected: {self._host}:{self._port}")
+        for attempt in range(self.MAX_RECONNECT_ATTEMPTS + 1):
+            if attempt > 0:
+                logger.info(f"WiFi reconnect {attempt}/{self.MAX_RECONNECT_ATTEMPTS}")
+                time.sleep(self.RECONNECT_DELAY_S)
 
-            self._thread = threading.Thread(target=self._read_loop, daemon=True)
-            self._thread.start()
-        except (socket.timeout, ConnectionRefusedError, OSError) as e:
-            logger.error(f"WiFi connect failed: {e}")
-            self.error_occurred.emit(f"WiFi 连接失败: {e}")
+            # 清理上次尝试的残留 socket
+            self._cleanup_resource()
+
+            try:
+                self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self._sock.settimeout(5.0)
+                self._sock.connect((self._host, self._port))
+                self._sock.settimeout(self.READ_TIMEOUT)
+                self._running = True
+                self._set_connected(True)
+                self._reconnect_count = 0
+                logger.info(f"WiFi connected: {self._host}:{self._port}")
+
+                self._thread = threading.Thread(target=self._read_loop, daemon=True)
+                self._thread.start()
+                return
+            except (socket.timeout, ConnectionRefusedError, OSError) as e:
+                logger.error(f"WiFi connect failed: {e}")
+                self.error_occurred.emit(f"WiFi 连接失败: {e}")
+                # continue loop
+            except Exception as e:
+                logger.error(f"WiFi unexpected error: {e}")
+                self.error_occurred.emit(f"WiFi 异常: {e}")
+                # continue loop
+
+        # 所有尝试均耗尽
+        logger.error("Max WiFi reconnect attempts reached, giving up")
+        self._running = False
+        self.error_occurred.emit("WiFi 重连失败，已达最大尝试次数")
+
+    def _cleanup_resource(self) -> None:
+        """关闭并释放 socket（线程安全）"""
+        with self._io_lock:
             if self._sock:
                 try:
                     self._sock.close()
                 except Exception:
                     pass
                 self._sock = None
-            self._try_reconnect()
-        except Exception as e:
-            logger.error(f"WiFi unexpected error: {e}")
-            self.error_occurred.emit(f"WiFi 异常: {e}")
-            if self._sock:
-                try:
-                    self._sock.close()
-                except Exception:
-                    pass
-                self._sock = None
-
-    def _try_reconnect(self) -> None:
-        if self._reconnect_count >= self.MAX_RECONNECT_ATTEMPTS:
-            logger.error("Max WiFi reconnect attempts reached, giving up")
-            self._running = False
-            self.error_occurred.emit("WiFi 重连失败，已达最大尝试次数")
-            return
-        self._reconnect_count += 1
-        logger.info(f"WiFi reconnect {self._reconnect_count}/{self.MAX_RECONNECT_ATTEMPTS}")
-        time.sleep(self.RECONNECT_DELAY_S)
-        self._start_connection()
 
     def _read_loop(self) -> None:
         buf = ""
         pending_lines: list[str] = []
         while self._running:
-            should_disconnect = False
+            # 在锁内捕获 socket 引用，防止 TOCTOU 竞态（disconnect 可能在锁内将 _sock 置空）
             with self._io_lock:
-                if not self._sock:
-                    break
+                sock = self._sock
+            if sock is None:
+                break
+
+            should_disconnect = False
             try:
-                data = self._sock.recv(4096)
-            except socket.timeout:
-                pass
-            except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
-                logger.error(f"WiFi read error: {e}")
-                should_disconnect = True
-            else:
+                data = sock.recv(4096)
                 if not data:
                     should_disconnect = True
                 else:
@@ -107,6 +106,11 @@ class WifiComm(BaseComm):
                         line, buf = BaseComm.split_line(buf)
                         if line:
                             pending_lines.append(line)
+            except socket.timeout:
+                pass
+            except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
+                logger.error(f"WiFi read error: {e}")
+                should_disconnect = True
 
             if should_disconnect:
                 # 先处理已缓冲的数据，再断开

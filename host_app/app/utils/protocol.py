@@ -2,7 +2,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Union
 
 RE_SCAN_DATA = re.compile(
     r"SCAN,X=(-?[\d.]+),Y=(-?[\d.]+),Z=(-?[\d.]+),B=(-?[\d.]+)"
@@ -10,6 +10,8 @@ RE_SCAN_DATA = re.compile(
 RE_IDLE_DATA = re.compile(
     r"B=(-?[\d.]+|ERR)Gs?\s+F=([01]) W=(\d+) T=([\d]+)s"
 )
+RE_FW_MESSAGE = re.compile(r"^(ERROR|WARNING):\s*(.+)$")
+RE_OVERFLOW = re.compile(r"^SCAN,OVERFLOW=(\d+)$")
 
 @dataclass
 class ScanPoint:
@@ -25,6 +27,17 @@ class IdleData:
     filter_on: bool
     window_size: int
     uptime_s: int
+
+
+@dataclass
+class FirmwareMessage:
+    level: str   # "ERROR" | "WARNING"
+    text: str
+
+
+@dataclass
+class OverflowWarning:
+    count: int
 
 
 @dataclass
@@ -112,7 +125,7 @@ def _format_float(v: float) -> str:
 
 class DataParser:
     @staticmethod
-    def parse_line(line: str) -> Optional[ScanPoint | IdleData]:
+    def parse_line(line: str) -> Optional[Union[ScanPoint, IdleData, FirmwareMessage, OverflowWarning]]:
         line = line.strip()
         if not line:
             return None
@@ -145,6 +158,19 @@ class DataParser:
                 filter_on=m.group(2) == "1",
                 window_size=int(m.group(3)),
                 uptime_s=int(m.group(4)),
+            )
+
+        m = RE_FW_MESSAGE.match(line)
+        if m:
+            return FirmwareMessage(
+                level=m.group(1),
+                text=m.group(2).strip(),
+            )
+
+        m = RE_OVERFLOW.match(line)
+        if m:
+            return OverflowWarning(
+                count=int(m.group(1)),
             )
 
         return None

@@ -30,6 +30,7 @@ static float          filteredField = 0.0f;   // 经滤波器处理的值（空�
 static float          rawFieldLatest = 0.0f;  // 传感器原始值（扫描时注入，保留缺陷信号）
 static unsigned long  systemStartTime = 0;
 static unsigned long  lastSampleTime = 0;
+static unsigned long  lastSensorCheckMs = 0;
 static unsigned long  lastDisplayTime = 0;
 static unsigned long  lastTransmitTime = 0;
 static unsigned long  lastSensorErrorTime = 0;
@@ -179,8 +180,19 @@ void loop()
     String wifiCmd = wifiServer.readCommand();
     processIncomingCommand(wifiCmd);
 
-    // 传感器采集（含故障检测，NAN值不输入滤波器避免污染窗口）
+    // 传感器 I2C 健康探测（每秒一次），断连时自动触发重连
     unsigned long now = millis();
+    if (now - lastSensorCheckMs >= 1000)
+    {
+        lastSensorCheckMs = now;
+        sensor.checkConnection();
+        if (!sensor.isConnected())
+        {
+            sensor.begin();  // begin() 内部有 5s 重试节流
+        }
+    }
+
+    // 传感器采集（含故障检测，NAN值不输入滤波器避免污染窗口）
     if (now - lastSampleTime >= FILTER_SAMPLE_INTERVAL_MS)
     {
         lastSampleTime = now;

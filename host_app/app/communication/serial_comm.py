@@ -37,52 +37,70 @@ class SerialComm(BaseComm):
         threading.Thread(target=self._start_connection, args=(port, baud), daemon=True).start()
 
     def _start_connection(self, port: str, baud: int) -> None:
-        try:
-            self._serial = serial.Serial(
-                port=port,
-                baudrate=baud,
-                bytesize=serial.EIGHTBITS,
-                parity=serial.PARITY_NONE,
-                stopbits=serial.STOPBITS_ONE,
-                timeout=self.READ_TIMEOUT,
-            )
-            self._running = True
-            self._set_connected(True)
-            self._reconnect_count = 0
-            logger.info(f"Serial connected: {port} @ {baud}")
+        for attempt in range(self.MAX_RECONNECT_ATTEMPTS + 1):
+            if attempt > 0:
+                logger.info(f"Reconnect attempt {attempt}/{self.MAX_RECONNECT_ATTEMPTS}")
+                time.sleep(self.RECONNECT_DELAY_S)
 
-            self._thread = threading.Thread(target=self._read_loop, daemon=True)
-            self._thread.start()
-        except serial.SerialException as e:
-            logger.error(f"Serial open failed: {e}")
-            self.error_occurred.emit(f"串口打开失败: {e}")
-            self._try_reconnect(port, baud)
-        except Exception as e:
-            logger.error(f"Serial unexpected error: {e}")
-            self.error_occurred.emit(f"串口异常: {e}")
+            # 清理上次尝试的残留串口
+            self._cleanup_resource()
 
-    def _try_reconnect(self, port: str, baud: int) -> None:
-        if self._reconnect_count >= self.MAX_RECONNECT_ATTEMPTS:
-            logger.error("Max reconnect attempts reached, giving up")
-            self._running = False
-            self.error_occurred.emit("串口重连失败，已达最大尝试次数")
-            return
-        self._reconnect_count += 1
-        logger.info(f"Reconnect attempt {self._reconnect_count}/{self.MAX_RECONNECT_ATTEMPTS}")
-        time.sleep(self.RECONNECT_DELAY_S)
-        self._start_connection(port, baud)
+            try:
+                self._serial = serial.Serial(
+                    port=port,
+                    baudrate=baud,
+                    bytesize=serial.EIGHTBITS,
+                    parity=serial.PARITY_NONE,
+                    stopbits=serial.STOPBITS_ONE,
+                    timeout=self.READ_TIMEOUT,
+                )
+                self._running = True
+                self._set_connected(True)
+                self._reconnect_count = 0
+                logger.info(f"Serial connected: {port} @ {baud}")
+
+                self._thread = threading.Thread(target=self._read_loop, daemon=True)
+                self._thread.start()
+                return
+            except serial.SerialException as e:
+                logger.error(f"Serial open failed: {e}")
+                self.error_occurred.emit(f"串口打开失败: {e}")
+                # continue loop
+            except Exception as e:
+                logger.error(f"Serial unexpected error: {e}")
+                self.error_occurred.emit(f"串口异常: {e}")
+                # continue loop
+
+        # 所有尝试均耗尽
+        logger.error("Max reconnect attempts reached, giving up")
+        self._running = False
+        self.error_occurred.emit("串口重连失败，已达最大尝试次数")
+
+    def _cleanup_resource(self) -> None:
+        """关闭并释放串口（线程安全）"""
+        with self._io_lock:
+            if self._serial:
+                try:
+                    if self._serial.is_open:
+                        self._serial.close()
+                except Exception:
+                    pass
+                self._serial = None
 
     def _read_loop(self) -> None:
         buf = ""
         pending_lines: list[str] = []
         while self._running:
-            should_disconnect = False
             with self._io_lock:
-                if not self._serial or not self._serial.is_open:
+                ser = self._serial
+                if ser is None or not ser.is_open:
                     break
-                try:
-                    if self._serial.in_waiting:
-                        data = self._serial.read(self._serial.in_waiting).decode(
+
+            should_disconnect = False
+            try:
+                with self._io_lock:
+                    if ser.in_waiting:
+                        data = ser.read(ser.in_waiting).decode(
                             "utf-8", errors="replace"
                         )
                         buf += data
@@ -90,12 +108,12 @@ class SerialComm(BaseComm):
                             line, buf = BaseComm.split_line(buf)
                             if line:
                                 pending_lines.append(line)
-                except serial.SerialException as e:
-                    logger.error(f"Serial read error: {e}")
-                    should_disconnect = True
-                except Exception as e:
-                    logger.error(f"Serial read unexpected: {e}")
-                    should_disconnect = True
+            except serial.SerialException as e:
+                logger.error(f"Serial read error: {e}")
+                should_disconnect = True
+            except Exception as e:
+                logger.error(f"Serial read unexpected: {e}")
+                should_disconnect = True
 
             if should_disconnect:
                 # 先处理已缓冲的数据，再断开

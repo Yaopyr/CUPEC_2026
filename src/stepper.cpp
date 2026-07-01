@@ -22,6 +22,7 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _lastUpdateUs(0)
     , _stepFraction(0.0f)
     , _compensationDrift(0)
+    , _firstUpdate(true)
 {
 }
 
@@ -170,7 +171,8 @@ void Stepper::moveTo(long targetSteps)
             compFactor = MOTOR_COMPENSATION_1000_2500;    // 1001~2500Hz 补偿
         else
             compFactor = MOTOR_COMPENSATION_OVER_2500;    // >2500Hz 补偿
-        long compSteps = (long)((float)abs(_targetPos - _currentPos) * compFactor);
+        long dist = (_targetPos > _currentPos) ? (_targetPos - _currentPos) : (_currentPos - _targetPos);
+        long compSteps = (long)((float)dist * compFactor);
         if (compSteps > 0)
             _targetPos += _direction * compSteps;
 
@@ -181,6 +183,8 @@ void Stepper::moveTo(long targetSteps)
     }
 
     _lastLedcSetUs = 0;  // 新运动重置节流，确保首次频率设置立即生效
+    _firstUpdate = true; // 新运动重置首次标志，避免 micros() 回绕跳过首个积分周期
+    _stepFraction = 0.0f;
     _ledcSetFreq(MOTOR_ACCEL_START_HZ);
     _startPWM();
 }
@@ -246,7 +250,7 @@ void Stepper::update()
     // === 巡航阶段：检查是否需要开始减速 ===
     else
     {
-        long remaining = abs(_targetPos - _currentPos);
+        long remaining = (_targetPos > _currentPos) ? (_targetPos - _currentPos) : (_currentPos - _targetPos);
         float decelDist = ((float)_rampDurationMs / 1000.0f)
                         * (_actualFreqHz + MOTOR_ACCEL_START_HZ) / 2.0f;
         if (remaining <= (long)decelDist)
@@ -258,8 +262,9 @@ void Stepper::update()
     }
 
     // ===== 第二步：用当前周期的频率计算步数 =====
+    // 使用 _firstUpdate 标志替代 nowUs > _lastUpdateUs 比较，避免 micros() 每 71 分钟回绕时跳过积分周期
     long stepsTaken = 0;
-    if (_lastUpdateUs > 0 && nowUs > _lastUpdateUs)
+    if (!_firstUpdate)
     {
         float dtSec = (float)(nowUs - _lastUpdateUs) / 1000000.0f;
         // 使用小数累加器避免高频 loop 下 freq×dt < 0.5 时截断为 0
@@ -268,10 +273,14 @@ void Stepper::update()
         stepsTaken = (long)_stepFraction;
         _stepFraction -= (float)stepsTaken;
     }
+    else
+    {
+        _firstUpdate = false;
+    }
     _lastUpdateUs = nowUs;
 
     // 更新位置
-    long remaining = abs(_targetPos - _currentPos);
+    long remaining = (_targetPos > _currentPos) ? (_targetPos - _currentPos) : (_currentPos - _targetPos);
     if (stepsTaken > remaining)
         stepsTaken = remaining;
     _currentPos += stepsTaken * _direction;

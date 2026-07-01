@@ -306,6 +306,7 @@ float Scanner::getProgress() const
     if (_phase == PHASE_IDLE) return 0.0f;
     if (_phase == PHASE_COMPLETE) return 1.0f;
     if (_totalPoints <= 0) return 0.0f;
+    if (_xStepSize <= 0 || _yStepSize <= 0) return 0.0f;
 
     long completedPoints = _currentYLine * ((_totalXSteps / _xStepSize) + 1)
                          + (_targetXStep >= 0 ? _targetXStep : 0) / _xStepSize;

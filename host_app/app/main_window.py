@@ -23,7 +23,7 @@ from app.panels.control_panel import ControlPanel
 from app.panels.heatmap_panel import HeatmapPanel
 from app.panels.analysis_panel import AnalysisPanel
 from app.panels.data_analysis import DataAnalysisInterface
-from app.utils.protocol import DataParser, CommandBuilder, ScanConfig, PlatformConfig, IdleData
+from app.utils.protocol import DataParser, CommandBuilder, ScanConfig, PlatformConfig, IdleData, FirmwareMessage, OverflowWarning
 from app.utils.logger import logger
 
 
@@ -290,6 +290,21 @@ class MainWindow(FluentWindow):
 
         parsed = DataParser.parse_line(line)
         if parsed is None:
+            return
+
+        if isinstance(parsed, FirmwareMessage):
+            duration = 0 if parsed.level == "ERROR" else 5000
+            self._status_widget.show_message(
+                f"[固件] {parsed.level}: {parsed.text}", duration
+            )
+            logger.warning(f"FW {parsed.level}: {parsed.text}")
+            return
+
+        if isinstance(parsed, OverflowWarning):
+            self._status_widget.show_message(
+                f"⚠ 扫描缓冲区溢出，丢失 {parsed.count} 个数据点", 0
+            )
+            logger.warning(f"Scan overflow: {parsed.count} points lost")
             return
 
         if isinstance(parsed, IdleData):
