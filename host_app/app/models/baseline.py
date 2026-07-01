@@ -43,7 +43,7 @@ class BaselineCorrector:
     # 2D 模式下最少需要的有效点数 = 多项式项数 × 2
     _MIN_POINTS_FACTOR_2D: int = 2
     # 1D 逐行模式下每行最少需要的有效点数
-    MIN_POINTS_PER_ROW: int = 5
+    _MIN_POINTS_PER_ROW: int = 5
 
     def __init__(
         self,
@@ -265,7 +265,7 @@ class BaselineCorrector:
             residuals = bv - baseline
             ss_res = np.sum(residuals ** 2)
             ss_tot = np.sum((bv - np.mean(bv)) ** 2)
-            r_squared = 1.0 - ss_res / ss_tot if ss_tot > 1e-15 else 0.0
+            r_squared = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 1e-15 else 0.0
             metrics = {
                 "r_squared": float(r_squared),
                 "rms_residual": float(np.sqrt(np.mean(residuals ** 2))),
@@ -358,7 +358,7 @@ class BaselineCorrector:
 
         ss_res = np.sum(final_residuals ** 2)
         ss_tot = np.sum((y_data - np.mean(y_data)) ** 2)
-        r_squared = 1.0 - ss_res / ss_tot if ss_tot > 1e-15 else 0.0
+        r_squared = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 1e-15 else 0.0
 
         rms = float(np.sqrt(np.mean(final_residuals ** 2)))
 
@@ -476,7 +476,7 @@ class BaselineCorrector:
             row_data = grid[row_idx, :]
             valid_mask = ~np.isnan(row_data)
 
-            if np.sum(valid_mask) < max(self._order + 2, self.MIN_POINTS_PER_ROW):
+            if np.sum(valid_mask) < max(self._order + 2, self._MIN_POINTS_PER_ROW):
                 skipped_rows += 1
                 continue
 
@@ -526,7 +526,7 @@ class BaselineCorrector:
         valid = ~np.isnan(b)
         n_valid = np.sum(valid)
 
-        if n_valid < max(self._order + 2, self.MIN_POINTS_PER_ROW):
+        if n_valid < max(self._order + 2, self._MIN_POINTS_PER_ROW):
             return b.copy(), np.zeros_like(b)
 
         x_valid = x[valid]

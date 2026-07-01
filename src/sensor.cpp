@@ -30,21 +30,33 @@ void Sensor::begin()
 
 float Sensor::readRawDifferentialVoltage()
 {
-    if (!_initialized) return 0.0f;
+    // 未初始化或掉线→返回NAN，避免静默输出0 Gs误导用户
+    if (!_initialized) return NAN;
 
     // 差分读取AIN0-AIN1，对应TMR265x的VOUT3-VREF3
     int16_t raw = _ads->readADC_Differential_0_1();
 
+    // 检测饱和（接近满量程 ±32767 时线性度下降）
+    if (raw >= 32700 || raw <= -32700)
+    {
+        Serial.print(F("WARNING: ADS1115 saturation (raw="));
+        Serial.print(raw);
+        Serial.println(F(")"));
+        return NAN;  // 饱和读数标记为无效，避免线性换算引入更大误差
+    }
+
     // GAIN_FOUR 满量程 ±1.024V（config.h 中 ADC_GAIN 可调，需同步修改 FSR）
-    float voltage = raw * (ADC_FSR_VOLTAGE / ADC_MAX_RAW);
+    // 16位有符号ADC, 双极模式有效码值数为 2^15 = 32768
+    float voltage = raw * (ADC_FSR_VOLTAGE / 32768.0f);
     return voltage;
 }
 
 float Sensor::readMagneticField()
 {
-    // 零磁场时VOUT≈VREF，差分电压接近零
     float diffVoltage = readRawDifferentialVoltage();
+    if (isnan(diffVoltage)) return NAN;  // 传播错误状态
 
+    // 零磁场时VOUT≈VREF，差分电压接近零
     // 差分电压(mV) / 灵敏度(mV/Gs) = 磁场(Gs)
     float fieldGs = (diffVoltage * 1000.0f) / TMR_SENSITIVITY;
 

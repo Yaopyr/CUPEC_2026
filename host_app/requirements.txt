@@ -4,3 +4,5 @@ pyqtgraph>=0.13.0
 pyserial>=3.5
 numpy>=2.0.0
 PyInstaller>=6.0.0
+qt-material>=2.14
+jinja2>=3.1

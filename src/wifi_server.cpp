@@ -9,10 +9,13 @@ void WifiServer::begin(const char* ssid, const char* password, uint16_t port)
     _lastAcceptAttempt = 0;
     _disconnectCount = 0;
 
-    if (!_server)  // 仅在首次分配，避免重复 new 泄漏 WiFIServer 堆内存
+    // 端口变更时需重建 server，否则新端口会被静默忽略
+    if (_server)
     {
-        _server = new WiFiServer(port);
+        _server->stop();
+        delete _server;
     }
+    _server = new WiFiServer(port);
 
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid, password);
@@ -97,7 +100,7 @@ void WifiServer::_readCommands()
                 _rxBuffer = "";
             }
         }
-        else
+        else if (_rxBuffer.length() < 512)
         {
             _rxBuffer += c;
         }

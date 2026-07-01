@@ -29,7 +29,7 @@ void Display::begin()
     // 启动画面保持显示直到 loop() 首次刷新主界面
 }
 
-void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled)
+void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled, uint8_t windowSize)
 {
     if (!_oled) return;
 
@@ -58,7 +58,9 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
     _oled->print(F("Filter: "));
     if (noiseEnabled)
     {
-        _oled->print(F("ON "));
+        _oled->print(F("ON("));
+        _oled->print(windowSize);
+        _oled->print(F(")"));
     }
     else
     {
@@ -67,7 +69,7 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
 
     _oled->drawFastHLine(0, 54, SCREEN_WIDTH, SSD1306_WHITE);
     _oled->setCursor(0, 56);
-    _oled->print(F("UART  S:"));
+    _oled->print(F("UART S:"));
     _oled->print(FILTER_SAMPLE_INTERVAL_MS);
     _oled->print(F("ms"));
 

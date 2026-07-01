@@ -72,7 +72,14 @@ public:
     float getCurrentY() const;
     float getCurrentZ() const;
 
-    void setFieldValue(float field);   // 主循环注入当前磁场值供 _emitData 使用
+    void setFieldValue(float field)
+    {
+        _lastFieldValue = field;
+        _lastFieldUpdateMs = millis();
+    }
+
+    static const unsigned long FIELD_TIMEOUT_MS = 50;  // 字段超过50ms未更新视为过期
+
     void setWifiReconfigureCb(WifiReconfigureCb cb) { _wifiReconfigureCb = cb; }
 
     // 环形输出缓冲区接口（由 main.cpp::loop() 消费）
@@ -111,6 +118,11 @@ private:
     long _nextLineSampleX;   // 线扫中下一个采样的网格 X 位置（步数），纯软件计数器
 
     float _lastFieldValue;   // 主循环注入的最新磁场滤波值
+    unsigned long _lastFieldUpdateMs;  // _lastFieldValue 最近更新时间戳
+
+    // 点扫驻留期累积平均（充分利用 200ms 驻留时间）
+    float _dwellFieldSum;           // 驻留期内滤波值累加
+    int   _dwellSampleCount;        // 驻留期内采样次数
 
     // 环形输出缓冲区
     // 采样时 _emitData() 推入 → 主循环 popOutputData() 取出 → 三通道发送
@@ -131,6 +143,7 @@ private:
     // 坐标系统
     // 软件零点由 home 命令设定。扫描时记录 _homeOffset 供 home 恢复
     long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
+    long _startStepsX, _startStepsY, _startStepsZ;  // 扫描起点偏移，归零时需回加
     float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
 
     // 命令处理
@@ -141,13 +154,15 @@ private:
     void _cmdMove(const String& cmd);
     void _cmdStop();
     void _cmdConfig(const String& cmd);
+    void _cmdDefect(const String& cmd);
     void _cmdWifi(const String& cmd);
     void _completeScan();
 
     // 数据发射
-    // xStepsOverride >= 0：线扫使用网格对齐位置
-    // xStepsOverride < 0（默认）：点扫使用电机当前位置并对齐到 _xStepSize 网格
-    void _emitData(long xStepsOverride = -1);
+    // useGridPosition=true：线扫使用网格对齐位置（xStepsOverride 有效）
+    // useGridPosition=false（默认）：点扫使用电机当前位置并对齐到网格
+    // fieldValue: 当前磁场滤波值（线扫时由调用者传入最新值，避免多点共用同一值）
+    void _emitData(bool useGridPosition, long xStepsOverride, float fieldValue);
 
     // 轻量级 JSON 解析（避免依赖完整 JSON 库）
     static float _parseFloat(const String& json, const char* key, float defVal);

@@ -20,6 +20,8 @@ Stepper::Stepper(uint8_t enPin, uint8_t stepPin, uint8_t dirPin, uint8_t ledcCha
     , _rampStartUs(0)
     , _lastLedcSetUs(0)
     , _lastUpdateUs(0)
+    , _stepFraction(0.0f)
+    , _compensationDrift(0)
 {
 }
 
@@ -115,6 +117,7 @@ void Stepper::stop()
     _moving = false;
     _ramping = false;
     _decelerating = false;
+    _compensationDrift = 0;
 }
 
 void Stepper::moveTo(long targetSteps)
@@ -164,16 +167,16 @@ void Stepper::moveTo(long targetSteps)
         if (_freqHz <= 1000.0f)
             compFactor = 0.0f;      // 1000Hz 不补偿
         else if (_freqHz <= 2500.0f)
-            compFactor = 0.050f;    // 1001~2500Hz 补偿 5.0%
+            compFactor = MOTOR_COMPENSATION_1000_2500;    // 1001~2500Hz 补偿
         else
-            compFactor = 0.043f;    // >2500Hz 补偿 4.3%
+            compFactor = MOTOR_COMPENSATION_OVER_2500;    // >2500Hz 补偿
         long compSteps = (long)((float)abs(_targetPos - _currentPos) * compFactor);
         if (compSteps > 0)
             _targetPos += _direction * compSteps;
 
         // 补偿不允许越过零点（平台坐标不允许为负），否则行间返回时物理位置会偏出零位
         // 注意：只钳位 _targetPos（物理驱动目标），_rawTargetPos 保留入参原值用于到站归位
-        if (targetSteps >= 0 && _targetPos < 0)
+        if (_targetPos < 0)
             _targetPos = 0;
     }
 
@@ -200,43 +203,8 @@ void Stepper::update()
 
     unsigned long nowUs = micros();
 
-    // ===== 第一步：用上一 interval 的频率计算本 interval 的步数 =====
-    long stepsTaken = 0;
-    if (_lastUpdateUs > 0 && nowUs > _lastUpdateUs)
-    {
-        float dtSec = (float)(nowUs - _lastUpdateUs) / 1000000.0f;
-        stepsTaken = (long)(_actualFreqHz * dtSec + 0.5f);
-    }
-    _lastUpdateUs = nowUs;
-
-    // 更新位置
-    long remaining = abs(_targetPos - _currentPos);
-    if (stepsTaken > remaining)
-        stepsTaken = remaining;
-    _currentPos += stepsTaken * _direction;
-
-    // 到达补偿目标（_targetPos）→ 停止 PWM，并将 _currentPos 归位到 _rawTargetPos
-    // 归位到原始目标值防止补偿步数随多次 moveTo() 累积漂移
-    if (_direction > 0 && _currentPos >= _targetPos)
-    {
-        _currentPos = _rawTargetPos;
-        _stopPWM();
-        _moving = false;
-        _ramping = false;
-        _decelerating = false;
-        return;
-    }
-    else if (_direction < 0 && _currentPos <= _targetPos)
-    {
-        _currentPos = _rawTargetPos;
-        _stopPWM();
-        _moving = false;
-        _ramping = false;
-        _decelerating = false;
-        return;
-    }
-
-    // ===== 第二步：计算下一 interval 的频率 =====
+    // ===== 第一步：计算本 interval 的频率并更新 LEDC =====
+    // 先算频率再计步数，确保步数追踪使用当前周期的频率而非上一周期
 
     // === 加速阶段 ===
     if (_ramping)
@@ -256,45 +224,80 @@ void Stepper::update()
             float hz = MOTOR_ACCEL_START_HZ + (_freqHz - MOTOR_ACCEL_START_HZ) * s;
             _ledcSetFreq(hz);
         }
-        return;
     }
-
     // === 减速阶段 ===
-    if (_decelerating)
+    else if (_decelerating)
     {
         unsigned long decelElapsed = nowUs - _rampStartUs;
         unsigned long decelUs = (unsigned long)_rampDurationMs * 1000;
 
         if (decelElapsed >= decelUs || _freqHz <= MOTOR_ACCEL_START_HZ)
         {
-            // 减速斜坡结束后不退出 _decelerating，保持低速直到到达目标
-            // 否则巡航检查可能因 remaining ≤ decelDist 重新触发减速，导致频率跳回高速
             _ledcSetFreq(MOTOR_ACCEL_START_HZ);
         }
         else
         {
             float ratio = (float)decelElapsed / (float)decelUs;
             float s = _smoothstep(ratio);
-            // 反向 S-Curve：从巡航速度降到 ACCEL_START_HZ
             float hz = _freqHz - (_freqHz - MOTOR_ACCEL_START_HZ) * s;
             _ledcSetFreq(hz);
         }
-        return;
     }
-
     // === 巡航阶段：检查是否需要开始减速 ===
+    else
     {
         long remaining = abs(_targetPos - _currentPos);
-        // 减速距离 = 斜坡时间 × 平均速度 = T × (f_high + f_low) / 2
         float decelDist = ((float)_rampDurationMs / 1000.0f)
                         * (_actualFreqHz + MOTOR_ACCEL_START_HZ) / 2.0f;
         if (remaining <= (long)decelDist)
         {
             _decelerating = true;
-            _rampStartUs = nowUs;  // 复用 _rampStartUs 作为减速计时起点
+            _rampStartUs = nowUs;
         }
+        // 巡航中频率不变，不需要更新 LEDC
     }
-    // 频率不变，不需要更新 LEDC
+
+    // ===== 第二步：用当前周期的频率计算步数 =====
+    long stepsTaken = 0;
+    if (_lastUpdateUs > 0 && nowUs > _lastUpdateUs)
+    {
+        float dtSec = (float)(nowUs - _lastUpdateUs) / 1000000.0f;
+        // 使用小数累加器避免高频 loop 下 freq×dt < 0.5 时截断为 0
+        // 否则软件位置永不增长，PWM 持续运行导致电机冲过目标位后堵转失步
+        _stepFraction += _actualFreqHz * dtSec;
+        stepsTaken = (long)_stepFraction;
+        _stepFraction -= (float)stepsTaken;
+    }
+    _lastUpdateUs = nowUs;
+
+    // 更新位置
+    long remaining = abs(_targetPos - _currentPos);
+    if (stepsTaken > remaining)
+        stepsTaken = remaining;
+    _currentPos += stepsTaken * _direction;
+
+    // 到达补偿目标（_targetPos）→ 停止 PWM，并将 _currentPos 归位到 _rawTargetPos
+    // 补偿步数差异累积到 _compensationDrift 供外部查询（home = 0 复位）
+    if (_direction > 0 && _currentPos >= _targetPos)
+    {
+        _compensationDrift += _targetPos - _rawTargetPos;
+        _currentPos = _rawTargetPos;
+        _stopPWM();
+        _moving = false;
+        _ramping = false;
+        _decelerating = false;
+        return;
+    }
+    else if (_direction < 0 && _currentPos <= _targetPos)
+    {
+        _compensationDrift -= _rawTargetPos - _targetPos;  // _targetPos < _rawTargetPos
+        _currentPos = _rawTargetPos;
+        _stopPWM();
+        _moving = false;
+        _ramping = false;
+        _decelerating = false;
+        return;
+    }
 }
 
 // ==================== 位置 ====================

@@ -19,6 +19,10 @@ class AnalysisPanel(QWidget):
         super().__init__(parent)
         self._scan_points: list = []
         self._saved_section_idx: dict[int, int] = {0: 0, 1: 0}
+        self._current_grid = np.array([])
+        self._current_grid_corrected: Optional[np.ndarray] = None
+        self._current_x = np.array([])
+        self._current_y = np.array([])
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -180,7 +184,7 @@ class AnalysisPanel(QWidget):
         self._update_section()
 
     def _update_section(self) -> None:
-        if not hasattr(self, "_current_grid") or self._current_grid.size == 0:
+        if self._current_grid.size == 0:
             return
         idx = self._section_pos.currentIndex()
         if idx < 0:
@@ -204,8 +208,7 @@ class AnalysisPanel(QWidget):
                 return
 
         has_corrected = (
-            hasattr(self, "_current_grid_corrected")
-            and self._current_grid_corrected is not None
+            self._current_grid_corrected is not None
             and self._current_grid_corrected.size > 0
         )
         if has_corrected:

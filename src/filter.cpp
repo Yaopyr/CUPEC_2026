@@ -9,8 +9,9 @@ void Filter::begin()
     _sum = 0.0f;
     _filteredValue = 0.0f;
     _enabled = true;
+    _activeWindowSize = FILTER_WINDOW_SIZE;
 
-    for (uint8_t i = 0; i < FILTER_WINDOW_SIZE; i++)
+    for (uint8_t i = 0; i < FILTER_WINDOW_MAX; i++)
     {
         _window[i] = 0.0f;
     }
@@ -29,9 +30,9 @@ float Filter::update(float rawValue)
     _window[_index] = rawValue;
     _sum += rawValue;
 
-    _index = (_index + 1) % FILTER_WINDOW_SIZE;
+    _index = (_index + 1) % _activeWindowSize;
 
-    if (_count < FILTER_WINDOW_SIZE)
+    if (_count < _activeWindowSize)
     {
         _count++;
     }
@@ -58,4 +59,13 @@ bool Filter::isEnabled() const
 float Filter::getFilteredValue() const
 {
     return _filteredValue;
+}
+
+void Filter::setWindowSize(uint8_t size)
+{
+    if (size < 1) size = 1;
+    if (size > FILTER_WINDOW_MAX) size = FILTER_WINDOW_MAX;
+    if (size == _activeWindowSize) return;
+    _activeWindowSize = size;
+    begin();  // 重置窗口，避免旧尺寸数据污染新窗口
 }

@@ -2,7 +2,7 @@ from typing import Optional
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QButtonGroup, QTabWidget, QGridLayout,
+    QButtonGroup, QCheckBox, QTabWidget, QGridLayout,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
@@ -26,6 +26,7 @@ class ControlPanel(QWidget):
     scan_stop = pyqtSignal()
     config_apply = pyqtSignal(PlatformConfig)
     export_requested = pyqtSignal()
+    defect_mode_toggled = pyqtSignal(bool)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -186,6 +187,14 @@ class ControlPanel(QWidget):
         type_layout.addWidget(self._line_radio)
         layout.addLayout(type_layout)
 
+        defect_layout = QHBoxLayout()
+        self._defect_check = QCheckBox("暗伤模式 (窗口=3)")
+        self._defect_check.setToolTip("开启后滤波器窗口从8缩小到3，保留暗伤信号锐度")
+        self._defect_check.toggled.connect(lambda v: self.defect_mode_toggled.emit(v))
+        defect_layout.addWidget(self._defect_check)
+        defect_layout.addStretch()
+        layout.addLayout(defect_layout)
+
         grid = QGridLayout()
         grid.setSpacing(3)
 
@@ -205,7 +214,7 @@ class ControlPanel(QWidget):
         _add_spin("X终点(mm)",    "x1", 100.0,   0.01, 999.0,  0, 2)
         _add_spin("X分辨率(mm)",  "resx",  0.1,  0.01,  10.0,  0, 4)
         _add_spin("Y起点(mm)",    "y0",   0.0,   0.0,  999.0,  1, 0)
-        _add_spin("Y终点(mm)",    "y1", 100.0,   0.01, 999.0,  1, 2)
+        _add_spin("Y终点(mm)",    "y1", 100.0,   0.0,  999.0,  1, 2)
         _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.01,  10.0,  1, 4)
         _add_spin("Z位置(mm)",    "z",     0.0,  0.0,  999.0,  2, 0)
         _add_spin("速度(Hz)",     "speed", 500, 10,  20000,  2, 2, is_int=True)
@@ -297,8 +306,8 @@ class ControlPanel(QWidget):
         errors = []
         if x0 >= x1:
             errors.append("X 起点必须小于终点")
-        if y0 >= y1:
-            errors.append("Y 起点必须小于终点")
+        if y0 > y1:
+            errors.append("Y 起点不能大于 Y 终点")
         if errors:
             notify_warning(self, "扫描参数错误", "\n".join(errors))
             return

@@ -1,15 +1,15 @@
+from __future__ import annotations
+import math
 import re
 from dataclasses import dataclass
 from typing import Optional
 
 RE_SCAN_DATA = re.compile(
-    r"SCAN,X=([\d.]+),Y=([\d.]+),Z=([\d.]+),B=([-\s]?[\d.]+)"
+    r"SCAN,X=(-?[\d.]+),Y=(-?[\d.]+),Z=(-?[\d.]+),B=(-?[\d.]+)"
 )
 RE_IDLE_DATA = re.compile(
-    r"B=([-\s]?[\d.]+)Gs F=([01]) T=([\d]+)s"
+    r"B=(-?[\d.]+|ERR)Gs?\s+F=([01]) W=(\d+) T=([\d]+)s"
 )
-RE_NUMBER = re.compile(r"([-]?[\d.]+)")
-
 
 @dataclass
 class ScanPoint:
@@ -23,6 +23,7 @@ class ScanPoint:
 class IdleData:
     field_gs: float
     filter_on: bool
+    window_size: int
     uptime_s: int
 
 
@@ -97,7 +98,13 @@ class CommandBuilder:
             "}"
         )
 
+    @staticmethod
+    def defect_mode(enable: bool) -> str:
+        return f'{{"cmd":"defect","enable":{1 if enable else 0}}}'
+
 def _format_float(v: float) -> str:
+    if not math.isfinite(v):
+        v = 0.0
     if v == int(v):
         return str(int(v))
     return f"{v:.1f}"
@@ -122,10 +129,22 @@ class DataParser:
         m = RE_IDLE_DATA.match(line)
         if m:
             b_str = m.group(1).strip()
+            try:
+                b_val = float(b_str) if b_str else 0.0
+            except ValueError:
+                b_val = 0.0
+            if m.group(1) == "ERR":
+                return IdleData(
+                    field_gs=float("nan"),
+                    filter_on=m.group(2) == "1",
+                    window_size=int(m.group(3)),
+                    uptime_s=int(m.group(4)),
+                )
             return IdleData(
-                field_gs=float(b_str) if b_str else 0.0,
+                field_gs=b_val,
                 filter_on=m.group(2) == "1",
-                uptime_s=int(m.group(3)),
+                window_size=int(m.group(3)),
+                uptime_s=int(m.group(4)),
             )
 
         return None

@@ -90,11 +90,13 @@ class HeatmapPanel(QWidget):
         self._info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._info_label)
 
-        self._proxy = pg.SignalProxy(
-            self._img_item.scene().sigMouseMoved,
-            rateLimit=30,
-            slot=self._on_mouse_moved,
-        )
+        scene = self._img_item.scene()
+        if scene is not None:
+            self._proxy = pg.SignalProxy(
+                scene.sigMouseMoved,
+                rateLimit=30,
+                slot=self._on_mouse_moved,
+            )
 
     def update_heatmap(self, x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> None:
         if grid.size == 0 or x.size == 0 or y.size == 0:
@@ -122,7 +124,7 @@ class HeatmapPanel(QWidget):
         if vmax - vmin < 1e-9:
             vmax = vmin + 1.0
 
-        self._img_item.setImage(np.flipud(grid), rect=rect)
+        self._img_item.setImage(np.flip(grid, axis=0), rect=rect)
         self._img_item.setLevels((vmin, vmax))
         self._colorbar.setLevels((vmin, vmax))
 

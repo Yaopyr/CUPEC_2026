@@ -26,19 +26,26 @@ static Stepper motorZ(MOTOR_Z_EN, MOTOR_Z_STEP, MOTOR_Z_DIR, MOTOR_LEDC_CH_Z);
 static Scanner scanner;
 
 static bool           noiseEnabled = true;
-static float          currentField = 0.0f;
+static float          filteredField = 0.0f;   // 经滤波器处理的值（空闲显示/发送用）
+static float          rawFieldLatest = 0.0f;  // 传感器原始值（扫描时注入，保留缺陷信号）
 static unsigned long  systemStartTime = 0;
 static unsigned long  lastSampleTime = 0;
 static unsigned long  lastDisplayTime = 0;
 static unsigned long  lastTransmitTime = 0;
+static unsigned long  lastSensorErrorTime = 0;
+static unsigned long  lastReconnectTime = 0;
 static String         serialCmdBuf;
 static String         serial0CmdBuf;
 
 static void transmitData(float fieldValue, bool filterStatus, unsigned long runtime)
 {
     char dataStr[64];
-    snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d T=%lus",
-             fieldValue, filterStatus ? 1 : 0, runtime);
+    if (isnan(fieldValue))
+        snprintf(dataStr, sizeof(dataStr), "B=ERRGs F=%d W=%d T=%lus",
+                 filterStatus ? 1 : 0, filter.getWindowSize(), runtime);
+    else
+        snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d W=%d T=%lus",
+                 fieldValue, filterStatus ? 1 : 0, filter.getWindowSize(), runtime);
     Serial.println(dataStr);
     Serial0.println(dataStr);
     wifiServer.send(dataStr);
@@ -99,8 +106,8 @@ void setup()
 
     Serial.println(F("CUPEC 2026 TMR Magnetometer Ready"));
     Serial0.println(F("CUPEC 2026 TMR Magnetometer Ready"));
-    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
-    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config, wifi"));
+    Serial.println(F("Commands: scan_point, scan_line, home, move, stop, config, defect, wifi"));
+    Serial0.println(F("Commands: scan_point, scan_line, home, move, stop, config, defect, wifi"));
 }
 
 void loop()
@@ -130,6 +137,15 @@ void loop()
         {
             serialCmdBuf += c;
         }
+        else
+        {
+            // 超长命令：丢弃整行，重置缓冲区防止卡住后续命令
+            serialCmdBuf = "";
+            while (Serial.available() > 0) {
+                char skip = Serial.read();
+                if (skip == '\n' || skip == '\r') break;
+            }
+        }
     }
 
     // 串口命令 (UART0 COM口)
@@ -148,24 +164,57 @@ void loop()
         {
             serial0CmdBuf += c;
         }
+        else
+        {
+            // 超长命令：丢弃整行，重置缓冲区防止卡住后续命令
+            serial0CmdBuf = "";
+            while (Serial0.available() > 0) {
+                char skip = Serial0.read();
+                if (skip == '\n' || skip == '\r') break;
+            }
+        }
     }
 
     // WiFi 命令
     String wifiCmd = wifiServer.readCommand();
     processIncomingCommand(wifiCmd);
 
-    // 传感器采集
+    // 传感器采集（含故障检测，NAN值不输入滤波器避免污染窗口）
     unsigned long now = millis();
     if (now - lastSampleTime >= FILTER_SAMPLE_INTERVAL_MS)
     {
         lastSampleTime = now;
-        currentField = filter.update(sensor.readMagneticField());
+        float rawField = sensor.readMagneticField();
+        if (isnan(rawField))
+        {
+            // 传感器异常：保持上次有效值，不更新滤波器
+            if (now - lastSensorErrorTime > 1000)
+            {
+                Serial.println(F("WARNING: Sensor read failed — keeping last valid value"));
+                Serial0.println(F("WARNING: Sensor read failed — keeping last valid value"));
+                lastSensorErrorTime = now;
+            }
+            // 每 30s 尝试重连
+            if (!sensor.isConnected() && now - lastReconnectTime > 30000)
+            {
+                sensor.begin();
+                lastReconnectTime = now;
+            }
+        }
+        else
+        {
+            filteredField = filter.update(rawField);
+            rawFieldLatest = rawField;  // 保留原始值供扫描使用
+        }
     }
 
-    // 电机更新
-    motorX.update();
-    motorY.update();
-    motorZ.update();
+    // 电机更新（扫描期间由 Scanner::update() 内部驱动，避免双重更新）
+    if (!scanner.isScanning())
+    {
+        motorX.update();
+        motorY.update();
+        motorZ.update();
+    }
 
     // 扫描数据发送（环形缓冲区 → Serial + Serial0 + WiFi）
     while (scanner.hasOutputData())
@@ -176,10 +225,11 @@ void loop()
         wifiServer.send(data.c_str());
     }
 
-    // 扫描模式
+    // 扫描模式：注入原始传感器值（保留缺陷信号锐度），不经过滤波器
+    // 空闲显示和串口发送使用 filteredField（稳定读数）
     if (scanner.isScanning())
     {
-        scanner.setFieldValue(currentField);
+        if (!isnan(rawFieldLatest)) scanner.setFieldValue(rawFieldLatest);
         scanner.update();
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
@@ -188,7 +238,7 @@ void loop()
             display.updateScan(scanner.getProgress(),
                              scanner.getCurrentX(),
                              scanner.getCurrentY(),
-                             currentField);
+                             filteredField);  // OLED显示滤波值，读数稳定
         }
     }
     else
@@ -199,13 +249,13 @@ void loop()
         if (now - lastTransmitTime >= DATA_SEND_INTERVAL_MS)
         {
             lastTransmitTime = now;
-            transmitData(currentField, noiseEnabled, runtimeSec);
+            transmitData(filteredField, noiseEnabled, runtimeSec);
         }
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
         {
             lastDisplayTime = now;
-            display.update(runtimeSec, currentField, noiseEnabled);
+            display.update(runtimeSec, filteredField, noiseEnabled, filter.getWindowSize());
         }
     }
 }

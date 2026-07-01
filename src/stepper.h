@@ -24,6 +24,7 @@ public:
     void update();
 
     long getPosition() const;
+    long getCompensationDrift() const { return _compensationDrift; }
     void setPosition(long pos);
 
 private:
@@ -43,6 +44,8 @@ private:
     unsigned long _rampStartUs;    // 加速/降速的计时基准（micros）
     unsigned long _lastLedcSetUs;   // 上次更新 LEDC 硬件频率的时间，20ms 节流避免脉冲毛刺
     unsigned long _lastUpdateUs;   // 上一次 update 的时间戳，用于时间积分步数追踪
+    float _stepFraction;           // 步数小数累加器，消除高频 loop 下截断为 0 的精度问题
+    long _compensationDrift;       // 补偿步数与软件位置的累积偏差（home/stop时清零）
 
     // S-Curve 平滑插值：t=0→0, t=1→1, 一阶导在两端为零，消除加速度突变
     static float _smoothstep(float t);
