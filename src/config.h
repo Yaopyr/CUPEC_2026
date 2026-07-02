@@ -15,7 +15,7 @@
 #define ADC_USED_ADDR     ADC_U2_ADDR
 #define ADC_GAIN          GAIN_FOUR              // 取值来自 Adafruit_ADS1X15 枚举
 #define ADC_FSR_VOLTAGE   1.024f   // GAIN_FOUR 对应满量程 ±1.024V
-#define ADC_MAX_RAW       32767
+#define ADC_MAX_RAW       32767   // 16位有符号ADC正最大值，负满量程为-32768；电压转换用2^15=32768作除数
 // 编译期校验 FSR 与 GAIN 匹配（GAIN_FOUR=1 时 FSR≈1.024V）
 static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
               "ADC_FSR_VOLTAGE mismatch — expected ~1.024V for GAIN_FOUR");

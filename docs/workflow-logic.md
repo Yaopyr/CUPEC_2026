@@ -99,8 +99,15 @@ ESP32-S3-WROOM-1-N16R8
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
-│ wifi_server.begin()           │  初始化 WiFi AP + TCP 服务端
-│   ├─ WiFi.softAP(ssid)       │
+│ display.begin()              │  OLED 初始化 (I2C0) — 先显示启动画面
+│   ├─ Wire.begin(GPIO14,13)   │  WiFi 连接耗时 10+ 秒，OLED 先行
+│   ├─ oled->begin(SSD1306)    │  ← 失败静默（不卡死）
+│   └─ 显示启动画面            │
+└──────────────┬───────────────┘
+               ▼
+┌──────────────────────────────┐
+│ wifi_server.begin()           │  初始化 WiFi STA + TCP 服务端
+│   ├─ WiFi.begin(ssid, pass)   │  连接路由器（STA 模式）
 │   ├─ server.begin(port)      │
 │   └─ 开始监听 TCP 连接       │
 └──────────────┬───────────────┘
@@ -116,18 +123,11 @@ ESP32-S3-WROOM-1-N16R8
        ┌───────┴───────┐
        │ isConnected()? │
        ├─── YES ───────┤
-       │               │ NO → while(1) 死循环
-       ▼               │     打印错误信息后卡死
+       │               │ NO → 打印错误信息，每30s重试
+       ▼               │     重试成功则继续启动
 ┌──────────────────────────────┐
 │ filter.begin()               │  滑动窗口清零
 │ noiseEnabled = true          │  默认开启滤波
-└──────────────┬───────────────┘
-               ▼
-┌──────────────────────────────┐
-│ display.begin()              │  OLED 初始化 (I2C0)
-│   ├─ Wire.begin(GPIO14,13)   │
-│   ├─ oled->begin(SSD1306)    │  ← 失败静默（不卡死）
-│   └─ 显示启动画面 1 秒       │
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
@@ -155,7 +155,7 @@ ESP32-S3-WROOM-1-N16R8
           进入 loop()
 ```
 
-**关键注意点**：如果 ADS1115 初始化失败（`isConnected() == false`），程序在第 49 行进入 `while(1)` 死循环，**不会打印任何信息**（直到本次修复加入错误输出）。这解释了"有线串口只能收到 ESP-ROM 启动日志"的现象——传感器未检测到时，`Serial.println("Ready")` 永远不会执行。
+**关键注意点**：如果 ADS1115 初始化失败（`isConnected() == false`），程序会打印 ERROR 信息，每 30 秒重试一次。Z 轴电机开机即锁定，OLED 先于 WiFi 初始化——即使传感器失败也能看到启动画面，方便排查。
 
 ---
 
@@ -181,7 +181,7 @@ loop() 单次迭代
 │   processIncomingCommand()    // 解析 JSON 命令
 │
 ├─ 4. 传感器采集 (条件触发)
-│   if (now - lastSampleTime >= 10ms)  // FILTER_SAMPLE_INTERVAL_MS
+│   if (now - lastSampleTime >= 2ms)  // FILTER_SAMPLE_INTERVAL_MS
 │       currentField = filter.update(sensor.readMagneticField())
 │
 ├─ 5. 电机状态更新 (每帧必调)
@@ -213,7 +213,7 @@ loop() 单次迭代
 
 | 事件 | 间隔 | 触发条件 |
 |------|------|---------|
-| 传感器采样 + 滤波 | 10ms | `now - lastSampleTime >= 10` |
+| 传感器采样 + 滤波 | 2ms | `now - lastSampleTime >= 2` |
 | 普通模式数据发送 | 100ms | `now - lastTransmitTime >= 100` |
 | 普通模式显示刷新 | 200ms | `now - lastDisplayTime >= 200` |
 | 扫描模式显示刷新 | 200ms | 同上 |
@@ -238,7 +238,7 @@ TMR265x                  ADS1115                    Sensor                   Fil
 ### 5.2 关键公式
 
 ```
-差分电压:  V_diff = raw × (1.024V / 32767)          // raw ∈ [-32768, 32767]
+差分电压:  V_diff = raw × (1.024V / 32768)          // raw ∈ [-32768, 32767]
 磁场强度:  B_Gs   = V_diff × 1000 / TMR_SENSITIVITY  // TMR_SENSITIVITY = 10.89 mV/Gs
 ```
 
@@ -593,7 +593,7 @@ SCAN,DONE
 │                              │
 │ Filter: ON                   │  ← 滤波器状态
 │──────────────────────────────│
-│ UART     S:10ms             │  ← 输出通道 + 采样间隔
+│ UART     S:2ms              │  ← 输出通道 + 采样间隔
 └──────────────────────────────┘
 ```
 
@@ -721,7 +721,7 @@ _cmdHome():
 ```
 时间轴 →
 
-传感器:    |──10ms──|──10ms──|──10ms──|──10ms──|──10ms──|──10ms──|
+传感器:    |──2ms──|──2ms──|──2ms──|──2ms──|──2ms──|──2ms──|
            S1       S2       S3       S4       S5       S6
 
 滤波器:    sum-=old, window[i]=S, sum+=S, avg=sum/count  (每个样本执行一次)
@@ -806,7 +806,7 @@ _cmdHome():
 | `ADC_USED_ADDR` | 0x49 | 传感器 |
 | `ADC_GAIN` | GAIN_FOUR (±1.024V) | 传感器 |
 | `MOTOR_STEPS_PER_MM_X` | 52.88 | 电机 |
-| `MOTOR_STEPS_PER_MM_Y` | 501.6 | 电机 |
+| `MOTOR_STEPS_PER_MM_Y` | 557.3 | 电机 |
 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | 电机 |
 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | 电机 |
 | `MOTOR_ACCEL_START_HZ` | 200 | 电机 |

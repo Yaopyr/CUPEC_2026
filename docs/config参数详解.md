@@ -62,7 +62,7 @@
 **计算公式**（在 `sensor.cpp` 中）：
 
 ```
-差分电压(V) = raw × FSR / 32767
+差分电压(V) = raw × FSR / 32768
 磁场(Gs)    = 差分电压(V) × 1000 / TMR_SENSITIVITY
 ```
 
@@ -121,20 +121,20 @@
 
 ```cpp
 #define FILTER_WINDOW_SIZE      8
-#define FILTER_SAMPLE_INTERVAL_MS  10
+#define FILTER_SAMPLE_INTERVAL_MS  2
 ```
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
 | `FILTER_WINDOW_SIZE` | 8 | 滑动窗口样本数 |
-| `FILTER_SAMPLE_INTERVAL_MS` | 10 | ADC 采样间隔（ms），等效 100 SPS |
+| `FILTER_SAMPLE_INTERVAL_MS` | 2 | ADC 采样间隔（ms），等效 500 SPS |
 
 ### 滤波原理
 
 在 `filter.cpp` 中实现的**滑动窗口均值滤波**：
 
 ```
-每 10ms:
+每 2ms:
   窗口[ 旧, 旧, 旧, ... , 旧, 新 ]
          ↓  剔除最旧值
          ↓  加入新采样值
@@ -145,7 +145,7 @@
 **性能特性**：
 
 - **时间复杂度 O(1)**：不随窗口大小增长，维持 `_sum` 累加器，仅做一次减旧加新和一次除法
-- **等效延迟**：8 样本 × 10ms = 80ms（新数据需要 80ms 才能完全影响输出）
+- **等效延迟**：8 样本 × 2ms = 16ms（新数据需要 16ms 才能完全影响输出）
 - **窗口越大**：滤波越强，噪声越小，但响应越迟钝
 - **窗口越小**：响应越快，但噪声越明显
 - 滤波关闭时，ADC 原始值直接输出，不做任何处理
@@ -223,9 +223,9 @@
 
 ```cpp
 // STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经1000Hz实测校准: X=52.88步/mm, Y=501.6步/mm, Z=52.88步/mm
+// 当前值经实测校准: X=52.88步/mm, Y=557.3步/mm, Z=52.88步/mm
 #define MOTOR_STEPS_PER_MM_X   52.88f
-#define MOTOR_STEPS_PER_MM_Y   501.6f
+#define MOTOR_STEPS_PER_MM_Y   557.3f
 #define MOTOR_STEPS_PER_MM_Z   52.88f
 #define MOTOR_DEFAULT_FREQ_HZ  1000
 #define MOTOR_MIN_FREQ_HZ      10
@@ -240,7 +240,7 @@
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
 | `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **X 轴**实际校准值 |
-| `MOTOR_STEPS_PER_MM_Y` | 501.6 | 步/mm | **Y 轴**实际校准值（高值因该轴使用了大减速比） |
+| `MOTOR_STEPS_PER_MM_Y` | 557.3 | 步/mm | **Y 轴**实际校准值（高值因该轴使用了大减速比） |
 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **Z 轴**实际校准值 |
 
 **公式**：
@@ -358,7 +358,7 @@ $$
 
 ```cpp
 // 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.88) 步
-// X: 100 × 52.88 = 5288步 | Y: 100 × 501.6 = 50160步 | Z: 186 × 52.88 = 9836步
+// X: 100 × 52.88 = 5288步 | Y: 100 × 557.3 = 55730步 | Z: 186 × 52.88 = 9836步
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
@@ -424,7 +424,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
   │  · 电机位置更新（每个电机 < 10μs）
   │  · 扫描数据出队（仅当有数据时）
   │
-  ├─ 每 10ms（FILTER_SAMPLE_INTERVAL_MS）
+  ├─ 每 2ms（FILTER_SAMPLE_INTERVAL_MS）
   │  · ADC 采样 → 滤波 → 更新 currentField
   │
   ├─ 每 100ms（DATA_SEND_INTERVAL_MS）— 仅普通模式
@@ -484,7 +484,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 传感器 | `TMR_SENSITIVITY` | 10.89 | mV/Gs | **必校准** |
 | 按钮 | `BTN_NOISE_TOGGLE` | GPIO 4 | — | 引脚 |
 | 滤波 | `FILTER_WINDOW_SIZE` | 8 | 样本 | 性能调优 |
-| 滤波 | `FILTER_SAMPLE_INTERVAL_MS` | 10 | ms | 性能调优 |
+| 滤波 | `FILTER_SAMPLE_INTERVAL_MS` | 2 | ms | 性能调优 |
 | OLED | `SCREEN_WIDTH` | 128 | px | 固定 |
 | OLED | `SCREEN_HEIGHT` | 64 | px | 固定 |
 | OLED | `OLED_ADDR` | 0x3C | hex | 硬件 |
@@ -492,7 +492,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机引脚 | `MOTOR_Y_EN/STEP/DIR` | 15/16/17 | GPIO | 引脚 |
 | 电机引脚 | `MOTOR_Z_EN/STEP/DIR` | 18/21/38 | GPIO | 引脚 |
 | 电机参数 | `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **必校准** |
-| 电机参数 | `MOTOR_STEPS_PER_MM_Y` | 501.6 | 步/mm | **必校准** |
+| 电机参数 | `MOTOR_STEPS_PER_MM_Y` | 557.3 | 步/mm | **必校准** |
 | 电机参数 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **必校准** |
 | 电机参数 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | Hz | 推荐值 |
 | 电机参数 | `MOTOR_MIN_FREQ_HZ` | 10 | Hz | 限制 |
@@ -509,3 +509,9 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 平台 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 限制 |
 | 定时 | `DISPLAY_REFRESH_MS` | 200 | ms | 推荐值 |
 | 定时 | `DATA_SEND_INTERVAL_MS` | 100 | ms | 性能调优 |
+| WiFi | `WIFI_TCP_PORT` | 8888 | — | 固定 |
+| 缓冲 | `OUTPUT_BUFFER_SIZE` | 256 | 条 | 性能调优 |
+| 补偿 | `MOTOR_COMPENSATION_1000_2500` | 0.050 | 比例 | **需校准** |
+| 补偿 | `MOTOR_COMPENSATION_OVER_2500` | 0.043 | 比例 | **需校准** |
+| 滤波 | `FILTER_WINDOW_SIZE_DEFECT` | 3 | 样本 | 暗伤模式 |
+| 滤波 | `FILTER_WINDOW_MAX` | 8 | 样本 | 固定 |

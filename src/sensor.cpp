@@ -46,7 +46,7 @@ float Sensor::readRawDifferentialVoltage()
     // 差分读取AIN0-AIN1，对应TMR265x的VOUT3-VREF3
     int16_t raw = _ads->readADC_Differential_0_1();
 
-    // 检测饱和（接近满量程 ±32767 时线性度下降）
+    // 检测饱和（接近满量程时线性度下降，阈值 ±32700 留安全余量）
     if (raw >= 32700 || raw <= -32700)
     {
         Serial.print(F("WARNING: ADS1115 saturation (raw="));
