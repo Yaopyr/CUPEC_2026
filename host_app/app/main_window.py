@@ -56,7 +56,7 @@ class _StatusWidget(QWidget):
 
 
 class MeasurementInterface(QWidget):
-    """测量控制页面 — 三栏 QSplitter 布局 + 状态栏。"""
+    """测量控制页面 — 左栏 + 右侧上下分布布局 + 状态栏。"""
 
     def __init__(self, control_panel: ControlPanel, heatmap_panel: HeatmapPanel,
                  analysis_panel: AnalysisPanel, status: _StatusWidget,
@@ -64,14 +64,30 @@ class MeasurementInterface(QWidget):
         super().__init__(parent)
         self.setObjectName("MeasurementInterface")
 
+        # 限制左侧控制面板最小宽度
+        control_panel.setMinimumWidth(240)
+
+        # 右侧面板：上（分析面板）+ 下（热力图）
+        right_panel = QWidget()
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        v_splitter = QSplitter(Qt.Orientation.Vertical)
+        v_splitter.setHandleWidth(2)
+        v_splitter.addWidget(analysis_panel)
+        v_splitter.addWidget(heatmap_panel)
+        v_splitter.setStretchFactor(0, 35)
+        v_splitter.setStretchFactor(1, 65)
+        right_layout.addWidget(v_splitter)
+
+        # 主布局：左侧控制面板 + 右侧区域
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(2)
         splitter.addWidget(control_panel)
-        splitter.addWidget(heatmap_panel)
-        splitter.addWidget(analysis_panel)
-        splitter.setStretchFactor(0, 25)
-        splitter.setStretchFactor(1, 45)
-        splitter.setStretchFactor(2, 30)
+        splitter.addWidget(right_panel)
+        splitter.setStretchFactor(0, 18)
+        splitter.setStretchFactor(1, 82)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

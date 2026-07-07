@@ -156,6 +156,7 @@ class ControlPanel(QWidget):
             dist.setDecimals(2)
             dist.setSingleStep(0.01)
             dist.setValue(0)
+            dist.setSymbolVisible(False)
             self._move_spins[axis] = dist
             grid.addWidget(dist, row, 1)
 
@@ -163,6 +164,7 @@ class ControlPanel(QWidget):
         self._move_speed.setRange(10, 20000)
         self._move_speed.setDecimals(0)
         self._move_speed.setValue(500)
+        self._move_speed.setSymbolVisible(False)
         grid.addWidget(self._move_speed, 1, 2, 3, 1)
 
         layout.addLayout(grid)
@@ -206,6 +208,7 @@ class ControlPanel(QWidget):
             sp.setDecimals(0 if is_int else 2)
             sp.setSingleStep(100 if is_int else 0.01)
             sp.setValue(default)
+            sp.setSymbolVisible(False)
             self._scan_spins[key] = sp
             grid.addWidget(sp, row, col + 1)
 
@@ -245,6 +248,7 @@ class ControlPanel(QWidget):
             sp = DoubleSpinBox()
             sp.setRange(1, 9999)
             sp.setDecimals(1)
+            sp.setSymbolVisible(False)
             defaults = {"x": 100.0, "y": 100.0, "z": 186.0}
             sp.setValue(defaults[axis])
             self._config_spins[axis] = sp

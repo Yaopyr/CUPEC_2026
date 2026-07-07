@@ -3,7 +3,7 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QGridLayout,
+    QLabel, QSplitter,
 )
 from PyQt6.QtCore import Qt
 
@@ -28,53 +28,69 @@ class AnalysisPanel(QWidget):
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(6)
+        layout.setSpacing(0)
 
-        layout.addWidget(self._create_stats_group())
-        layout.addWidget(self._create_quality_group())
-        layout.addWidget(self._create_section_group())
-        layout.addWidget(self._create_trend_group())
-        layout.addStretch()
+        # 横向分布：指标面板 | 截面曲线 | 实时趋势
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(2)
+
+        # 左侧：统计指标 + 拟合质量（纵向堆叠）
+        metrics_widget = QWidget()
+        metrics_layout = QVBoxLayout(metrics_widget)
+        metrics_layout.setContentsMargins(0, 0, 0, 0)
+        metrics_layout.setSpacing(6)
+        metrics_layout.addWidget(self._create_stats_group())
+        metrics_layout.addWidget(self._create_quality_group())
+        metrics_layout.addStretch()
+        splitter.addWidget(metrics_widget)
+
+        # 中间：截面曲线
+        splitter.addWidget(self._create_section_group())
+
+        # 右侧：实时趋势
+        splitter.addWidget(self._create_trend_group())
+
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(2, 2)
+
+        layout.addWidget(splitter)
 
     def _create_stats_group(self) -> QWidget:
         card, layout = create_card_section("统计指标")
-        grid = QGridLayout()
-        grid.setSpacing(4)
 
         labels = ["点数", "最小值(Gs)", "最大值(Gs)", "平均值(Gs)",
                    "标准差", "峰峰值(Gs)", "中位数(Gs)"]
         self._stat_labels: dict[str, QLabel] = {}
-        for i, name in enumerate(labels):
-            row, col = i // 2, (i % 2) * 2
+        for name in labels:
+            row = QHBoxLayout()
+            row.setSpacing(4)
             lb = QLabel(name)
-            grid.addWidget(lb, row, col)
-
+            row.addWidget(lb)
             val = QLabel("—")
             val.setAlignment(Qt.AlignmentFlag.AlignRight)
-            grid.addWidget(val, row, col + 1)
+            row.addWidget(val, 1)
+            layout.addLayout(row)
             self._stat_labels[name] = val
 
-        layout.addLayout(grid)
         return card
 
     def _create_quality_group(self) -> QWidget:
         card, layout = create_card_section("拟合质量")
-        grid = QGridLayout()
-        grid.setSpacing(4)
 
         quality_labels = ["R²", "残差RMS(Gs)", "降权比", "迭代次数"]
         self._quality_labels: dict[str, QLabel] = {}
-        for i, name in enumerate(quality_labels):
-            row, col = i // 2, (i % 2) * 2
+        for name in quality_labels:
+            row = QHBoxLayout()
+            row.setSpacing(4)
             lb = QLabel(name)
-            grid.addWidget(lb, row, col)
-
+            row.addWidget(lb)
             val = QLabel("—")
             val.setAlignment(Qt.AlignmentFlag.AlignRight)
-            grid.addWidget(val, row, col + 1)
+            row.addWidget(val, 1)
+            layout.addLayout(row)
             self._quality_labels[name] = val
 
-        layout.addLayout(grid)
         return card
 
     def _create_section_group(self) -> QWidget:
