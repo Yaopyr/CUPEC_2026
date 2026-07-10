@@ -34,11 +34,9 @@ from app.widgets import create_card_section
 from app.utils.logger import logger
 
 PLOT_SCATTER = "散点图"
-PLOT_LINE = "折线图"
-PLOT_HISTOGRAM = "直方图"
 PLOT_HEATMAP_2D = "2D 热度图"
 PLOT_HEATMAP = "3D 热度图"
-PLOT_TYPES = [PLOT_SCATTER, PLOT_LINE, PLOT_HISTOGRAM, PLOT_HEATMAP_2D, PLOT_HEATMAP]
+PLOT_TYPES = [PLOT_SCATTER, PLOT_HEATMAP_2D, PLOT_HEATMAP]
 
 BLUE = (25, 118, 210)
 BLUE_SEMI = (25, 118, 210, 180)
@@ -513,10 +511,8 @@ class DataAnalysisInterface(QWidget):
             self._render_3d_surface(xv, yv, z_key, c_key, valid, x_key, y_key)
         elif plot_type == PLOT_HEATMAP_2D:
             self._render_2d_heatmap(xv, yv, c_key, valid, x_key, y_key)
-        elif plot_type == PLOT_HISTOGRAM:
-            self._render_histogram(yv, y_key)
         else:
-            self._render_xy_plot(plot_type, xv, yv, x_key, y_key)
+            self._render_scatter(xv, yv, x_key, y_key)
 
         # 更新统计卡片（渲染使用的 Y 列）
         if self._sidebar.stats_col_combo.currentText() == y_key:
@@ -524,7 +520,7 @@ class DataAnalysisInterface(QWidget):
 
     # ── 2D 基础图表 ──
 
-    def _render_xy_plot(self, plot_type: str, xv: np.ndarray, yv: np.ndarray,
+    def _render_scatter(self, xv: np.ndarray, yv: np.ndarray,
                          x_key: str, y_key: str) -> None:
         self._plot_stack.setCurrentIndex(0)
         plot = self._simple_plot
@@ -534,35 +530,9 @@ class DataAnalysisInterface(QWidget):
         plot.showGrid(x=True, y=True, alpha=0.3)
         plot.setAspectLocked(False)
 
-        if plot_type == PLOT_SCATTER:
-            sp = pg.ScatterPlotItem(xv, yv, size=6, pen=None,
-                                    brush=pg.mkBrush(*BLUE_SEMI))
-            plot.addItem(sp)
-        elif plot_type == PLOT_LINE:
-            idx = np.argsort(xv)
-            plot.plot(xv[idx], yv[idx],
-                      pen=pg.mkPen(color=BLUE, width=2),
-                      symbol="o", symbolSize=4, symbolBrush=BLUE)
-
-        plot.autoRange()
-
-    def _render_histogram(self, yv: np.ndarray, y_key: str) -> None:
-        self._plot_stack.setCurrentIndex(0)
-        plot = self._simple_plot
-        plot.clear()
-        plot.setLabel("bottom", y_key)
-        plot.setLabel("left", "频次")
-        plot.showGrid(x=True, y=True, alpha=0.3)
-        plot.setAspectLocked(False)
-
-        n_bins = max(10, min(200, int(np.sqrt(len(yv)))))
-        counts, bins = np.histogram(yv, bins=n_bins)
-        bar = pg.BarGraphItem(
-            x=bins[:-1], height=counts, width=(bins[1] - bins[0]) * 0.9,
-            brush=pg.mkBrush(*BLUE_SEMI),
-            pen=pg.mkPen(color=BLUE, width=1),
-        )
-        plot.addItem(bar)
+        sp = pg.ScatterPlotItem(xv, yv, size=6, pen=None,
+                                brush=pg.mkBrush(*BLUE_SEMI))
+        plot.addItem(sp)
         plot.autoRange()
 
     # ── 2D 热度图 ──
