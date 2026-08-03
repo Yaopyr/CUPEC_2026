@@ -38,6 +38,15 @@ PLOT_HEATMAP_2D = "2D 热度图"
 PLOT_HEATMAP = "3D 热度图"
 PLOT_TYPES = [PLOT_SCATTER, PLOT_HEATMAP_2D, PLOT_HEATMAP]
 
+# 各图表类型的默认轴映射（列名不存在时回退：X→首列，其余→末列）
+# 键为侧边栏控件属性名（x_col/y_col/z_col/color_col），非 "x"/"y"/"z"/"color" —
+# 后者会被 getattr 解析成 QWidget 的坐标方法。
+_AXIS_DEFAULTS = {
+    PLOT_SCATTER: {"x_col": "X", "y_col": "B_corrected"},
+    PLOT_HEATMAP_2D: {"x_col": "X", "y_col": "Y", "color_col": "B_corrected"},
+    PLOT_HEATMAP: {"x_col": "X", "y_col": "Y", "z_col": "B_corrected", "color_col": "B_corrected"},
+}
+
 BLUE = (25, 118, 210)
 BLUE_SEMI = (25, 118, 210, 180)
 
@@ -370,15 +379,35 @@ class DataAnalysisInterface(QWidget):
             cb.addItems(headers)
             cb.blockSignals(False)
 
-        if len(headers) >= 2:
-            self._sidebar.x_col.setCurrentIndex(0)
-            self._sidebar.y_col.setCurrentIndex(len(headers) - 1)
-        if len(headers) >= 3:
-            self._sidebar.z_col.setCurrentIndex(len(headers) - 1)
-            self._sidebar.color_col.setCurrentIndex(len(headers) - 1)
-
         self._sidebar.plot_type_combo.setCurrentText(PLOT_SCATTER)
         self._on_plot_type_changed(PLOT_SCATTER)
+        # 图表类型未变化时 setCurrentText 不触发信号，需显式应用默认映射
+        self._apply_axis_defaults()
+
+    def _column_index(self, headers: list[str], prefer: str) -> int:
+        """精确列名优先，其次按去单位基础名匹配（X(mm)→X）；找不到返回 -1。"""
+        if prefer in self._columns:
+            return headers.index(prefer)
+        for i, h in enumerate(headers):
+            if h.split("(")[0].strip() == prefer:
+                return i
+        return -1
+
+    def _apply_axis_defaults(self) -> None:
+        """按当前图表类型设置默认轴映射；列不存在时回退：X→首列，其余→末列。"""
+        if not self._columns:
+            return
+
+        headers = list(self._columns.keys())
+        defaults = _AXIS_DEFAULTS[self._sidebar.plot_type_combo.currentText()]
+        for combo_name, prefer in defaults.items():
+            combo = getattr(self._sidebar, combo_name)
+            idx = self._column_index(headers, prefer)
+            if idx < 0:
+                idx = 0 if combo_name == "x_col" else len(headers) - 1
+            combo.blockSignals(True)
+            combo.setCurrentIndex(idx)
+            combo.blockSignals(False)
 
     # ── 图表类型切换 ──
 
@@ -394,6 +423,10 @@ class DataAnalysisInterface(QWidget):
 
     def _on_plot_type_changed(self, plot_type: str) -> None:
         self._sidebar.set_controls_for_plot_type(plot_type)
+
+        # 切换到该图表类型时应用其默认轴映射
+        if self._columns:
+            self._apply_axis_defaults()
 
         # 3D 模式需关闭 Mica 效果，避免 GLViewWidget 的 OpenGL
         # 合成器与透明背景冲突导致导航栏/标题栏变黑。
@@ -714,7 +747,7 @@ class DataAnalysisInterface(QWidget):
         axes.translate(float(x_axis[0]), float(y_axis[0]), float(z_min))
         glw.addItem(axes)
 
-        glw.setCameraPosition(distance=gs * 3.5, elevation=35, azimuth=-45)
+        glw.setCameraPosition(distance=gs * 2.5, elevation=35, azimuth=-45)
 
         # 颜色条
         dummy_img = pg.ImageItem()
