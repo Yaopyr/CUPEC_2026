@@ -747,7 +747,11 @@ class DataAnalysisInterface(QWidget):
         axes.translate(float(x_axis[0]), float(y_axis[0]), float(z_min))
         glw.addItem(axes)
 
-        glw.setCameraPosition(distance=gs * 2.5, elevation=35, azimuth=-45)
+        # 相机对准轴线交汇点（与 axes.translate 目标一致），保证轴示意图居中
+        glw.setCameraPosition(
+            pos=QVector3D(float(x_axis[0]), float(y_axis[0]), float(z_min)),
+            distance=gs * 2.5, elevation=35, azimuth=45,
+        )
 
         # 颜色条
         dummy_img = pg.ImageItem()
