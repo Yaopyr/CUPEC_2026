@@ -221,6 +221,15 @@ class MainWindow(FluentWindow):
 
         logger.info("Application started")
 
+    def switchTo(self, interface: QWidget) -> None:
+        """切到测量控制页时禁用过渡动画——3 个 pyqtgraph 场景每帧重绘导致抽动。"""
+        if interface is self._measurement:
+            self.stackedWidget.setAnimationEnabled(False)
+            self.stackedWidget.setCurrentWidget(interface, popOut=False)
+            self.stackedWidget.setAnimationEnabled(True)
+        else:
+            super().switchTo(interface)
+
     def _setup_ui(self) -> None:
         self.setWindowTitle(self.TITLE)
         self.resize(1400, 850)
