@@ -240,6 +240,9 @@ class MainWindow(FluentWindow):
             position=NavigationItemPosition.BOTTOM,
         )
 
+        # 导航栏展开时以悬浮菜单覆盖内容（MENU 模式），不挤压页面
+        self.navigationInterface.setMinimumExpandWidth(1_000_000)
+
         self._status_widget.show_message("就绪 — 请选择连接方式并连接设备", 5000)
 
         # AI 助手：数据分析页面的悬浮纸飞机一体面板（点击切换展开/收起）
