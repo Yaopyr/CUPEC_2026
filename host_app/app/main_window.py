@@ -5,16 +5,18 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QSplitter, QMessageBox, QLabel, QFileDialog,
-    QWidget, QVBoxLayout, QHBoxLayout,
+    QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
 )
 from PyQt6.QtCore import Qt, QTimer
 
 from qfluentwidgets import (
     FluentWindow, NavigationItemPosition, FluentIcon as FIF,
     SubtitleLabel, BodyLabel, CardWidget,
+    LineEdit, PasswordLineEdit, TextEdit, PushButton, PrimaryPushButton,
 )
 
-from app.notifications import notify_error, notify_warning, notify_info
+from app import ai_manager
+from app.notifications import notify_error, notify_warning, notify_info, notify_success
 from app.communication.serial_comm import SerialComm
 from app.communication.wifi_comm import WifiComm
 from app.communication.base import BaseComm, CommunicationError
@@ -23,6 +25,8 @@ from app.panels.control_panel import ControlPanel
 from app.panels.heatmap_panel import HeatmapPanel
 from app.panels.analysis_panel import AnalysisPanel
 from app.panels.data_analysis import DataAnalysisInterface
+from app.panels.ai_chat import FloatingAssistant
+from app.widgets import create_card_section
 from app.utils.protocol import DataParser, CommandBuilder, ScanConfig, PlatformConfig, IdleData, FirmwareMessage, OverflowWarning
 from app.utils.logger import logger
 
@@ -123,7 +127,75 @@ class SettingsInterface(QWidget):
         card_layout.addWidget(about)
         layout.addWidget(card)
 
+        # AI 助手设置
+        ai_card, ai_layout = create_card_section("AI 助手")
+        form = QFormLayout()
+        form.setSpacing(10)
+        self._ai_url_edit = LineEdit()
+        self._ai_url_edit.setPlaceholderText("https://.../v1/chat/completions")
+        self._ai_key_edit = PasswordLineEdit()
+        self._ai_key_edit.setPlaceholderText("sk-...")
+        self._ai_model_edit = LineEdit()
+        self._ai_model_edit.setPlaceholderText("模型名称")
+        self._ai_system_prompt = TextEdit()
+        self._ai_system_prompt.setFixedHeight(110)
+        self._ai_analysis_prompt = TextEdit()
+        self._ai_analysis_prompt.setFixedHeight(150)
+        form.addRow("请求地址", self._ai_url_edit)
+        form.addRow("API Key", self._ai_key_edit)
+        form.addRow("模型", self._ai_model_edit)
+        form.addRow("系统提示词", self._ai_system_prompt)
+        form.addRow("分析提示词", self._ai_analysis_prompt)
+        ai_layout.addLayout(form)
+        ai_layout.addWidget(BodyLabel(
+            "提示：分析提示词中的 {data_summary} 将被替换为扫描数据统计摘要"
+        ))
+        btn_row = QHBoxLayout()
+        self._ai_reset_btn = PushButton("恢复默认")
+        self._ai_save_btn = PrimaryPushButton("保存")
+        btn_row.addStretch(1)
+        btn_row.addWidget(self._ai_reset_btn)
+        btn_row.addWidget(self._ai_save_btn)
+        ai_layout.addLayout(btn_row)
+        layout.addWidget(ai_card)
+
+        self._ai_reset_btn.clicked.connect(self._on_ai_reset)
+        self._ai_save_btn.clicked.connect(self._on_ai_save)
+        self._load_ai_settings()
+
         layout.addStretch()
+
+    # ── AI 设置 ──
+
+    def _load_ai_settings(self) -> None:
+        cfg = ai_manager.load_config()
+        self._ai_url_edit.setText(cfg.get("api_url", ""))
+        self._ai_key_edit.setText(cfg.get("api_key", ""))
+        self._ai_model_edit.setText(cfg.get("model", ""))
+        self._ai_system_prompt.setPlainText(cfg.get("system_prompt", ""))
+        self._ai_analysis_prompt.setPlainText(cfg.get("analysis_prompt", ""))
+
+    def _on_ai_reset(self) -> None:
+        """恢复默认：只回填控件，不保存。"""
+        self._ai_url_edit.clear()
+        self._ai_key_edit.clear()
+        self._ai_model_edit.clear()
+        self._ai_system_prompt.setPlainText(ai_manager.DEFAULT_SYSTEM_PROMPT)
+        self._ai_analysis_prompt.setPlainText(ai_manager.DEFAULT_ANALYSIS_PROMPT)
+
+    def _on_ai_save(self) -> None:
+        cfg = {
+            "api_url": self._ai_url_edit.text().strip(),
+            "api_key": self._ai_key_edit.text().strip(),
+            "model": self._ai_model_edit.text().strip(),
+            "system_prompt": self._ai_system_prompt.toPlainText(),
+            "analysis_prompt": self._ai_analysis_prompt.toPlainText(),
+        }
+        try:
+            ai_manager.save_config(cfg)
+            notify_success(self, "已保存", "AI 设置已保存")
+        except PermissionError as e:
+            notify_error(self, "保存失败", str(e))
 
 
 class MainWindow(FluentWindow):
@@ -169,6 +241,9 @@ class MainWindow(FluentWindow):
         )
 
         self._status_widget.show_message("就绪 — 请选择连接方式并连接设备", 5000)
+
+        # AI 助手：数据分析页面的悬浮纸飞机一体面板（点击切换展开/收起）
+        self._assistant = FloatingAssistant(self._data_analysis, self._data_store)
 
     def _connect_signals(self) -> None:
         cp = self._control_panel
@@ -469,7 +544,14 @@ class MainWindow(FluentWindow):
         except CommunicationError as e:
             notify_error(self, "发送失败", str(e))
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "_assistant"):
+            self._assistant.clamp_to_parent()
+
     def closeEvent(self, event) -> None:
+        if hasattr(self, "_assistant"):
+            self._assistant.shutdown()  # 中止在途 AI 请求
         if self._comm and self._comm.is_connected:
             try:
                 self._comm.send(CommandBuilder.stop())

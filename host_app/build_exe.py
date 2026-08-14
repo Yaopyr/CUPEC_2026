@@ -14,6 +14,9 @@ PyInstaller.__main__.run(
         # 包数据
         "--add-data",
         f"{PROJECT_ROOT / 'app'};app",
+        # AI 助手悬浮图标（运行时经 ai_manager.resource_path 解析）
+        "--add-data",
+        f"{PROJECT_ROOT / '纸飞机.png'};.",
         # 隐式导入 — PyInstaller 无法自动检测的模块
         "--hidden-import=serial.tools.list_ports",
         "--hidden-import=numpy",

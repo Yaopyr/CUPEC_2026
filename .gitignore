@@ -14,6 +14,9 @@ host_app/dist/
 host_app/build/
 host_app/*.spec
 
+# AI 助手配置（含 API Key，勿提交）
+host_app/config.json
+
 # WiFi credentials (REQUIRED: copy config_secrets.h.example → config_secrets.h and fill in)
 src/config_secrets.h
 
