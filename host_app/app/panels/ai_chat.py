@@ -81,6 +81,28 @@ class _StreamSignals(QObject):
     error = pyqtSignal(str)
 
 
+class _PlaneIcon(QLabel):
+    """头部纸飞机图标 — 唯一收起/展开触发点，兼拖动手柄。"""
+
+    def __init__(self, owner: "FloatingAssistant", pixmap) -> None:
+        super().__init__(owner)
+        self._owner = owner
+        self.setPixmap(pixmap)
+
+    def mousePressEvent(self, event) -> None:
+        self._owner._press(event)
+        event.accept()  # 阻止向 header 冒泡
+
+    def mouseMoveEvent(self, event) -> None:
+        self._owner._move(event)
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._owner._release(event):
+            self._owner._toggle()  # 只有纸飞机图标可收起/展开
+        event.accept()
+
+
 class _HeaderBar(QWidget):
     """面板头部 — 纸飞机图标 + 标题，整体为拖动手柄（转发鼠标事件）。"""
 
@@ -94,8 +116,7 @@ class _HeaderBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 0, 10, 0)
         layout.setSpacing(8)
-        icon = QLabel(self)
-        icon.setPixmap(QPixmap(icon_path).scaled(
+        icon = _PlaneIcon(self._owner, QPixmap(icon_path).scaled(
             28, 28,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
@@ -107,13 +128,13 @@ class _HeaderBar(QWidget):
         layout.addStretch(1)
 
     def mousePressEvent(self, event) -> None:
-        self._owner._drag_press(event)
+        self._owner._press(event)
 
     def mouseMoveEvent(self, event) -> None:
-        self._owner._drag_move(event)
+        self._owner._move(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        self._owner._drag_release(event)
+        self._owner._release(event)  # 头部点击不收起，仅图标可收起
 
 
 class FloatingAssistant(QWidget):
@@ -230,14 +251,14 @@ class FloatingAssistant(QWidget):
 
     # ── 拖动与切换（DPI 安全：mapFromGlobal 直接重算，无增量累加） ──
 
-    def _drag_press(self, event) -> None:
+    def _press(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = False
             self._press_offset = self.mapFromGlobal(
                 event.globalPosition().toPoint()
             )
 
-    def _drag_move(self, event) -> None:
+    def _move(self, event) -> None:
         if not (event.buttons() & Qt.MouseButton.LeftButton):
             return
         if self._press_offset is None:
@@ -254,21 +275,26 @@ class FloatingAssistant(QWidget):
         self.move(self._clamp_pos(target))
         self.raise_()
 
-    def _drag_release(self, event) -> None:
+    def _release(self, event) -> bool:
+        """结束拖动；返回是否为未超阈值的干净点击（是否 toggle 由调用方决定）。"""
+        clean = False
         if event.button() == Qt.MouseButton.LeftButton:
-            if not self._dragging:
-                self._toggle()  # 未超拖动阈值 → 点击 = 展开/收起
+            clean = not self._dragging
             self._press_offset = None
             self._dragging = False
+        return clean
 
     def mousePressEvent(self, event) -> None:
-        self._drag_press(event)
+        if not self._expanded:  # 收起态：球面整体可点/可拖；展开态忽略冒泡点击
+            self._press(event)
 
     def mouseMoveEvent(self, event) -> None:
-        self._drag_move(event)
+        if not self._expanded:
+            self._move(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        self._drag_release(event)
+        if not self._expanded and self._release(event):
+            self._toggle()  # 收起态点击球面 → 展开
 
     def _clamp_pos(self, pos: QPoint) -> QPoint:
         p = self.parentWidget()
