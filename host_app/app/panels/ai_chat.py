@@ -33,7 +33,7 @@ _STYLE = f"""
 #assistantBall {{
     background: rgba(255, 255, 255, 0.92);
     border: 1px solid #E0E0E0;
-    border-radius: 28px;
+    border-radius: 56px;
 }}
 #assistantBall:hover {{ background: rgba(235, 245, 255, 0.98); }}
 #assistantPanel {{
@@ -141,7 +141,7 @@ class FloatingAssistant(QWidget):
     """一体悬浮面板：收起 = 纸飞机球，展开 = 气泡聊天面板。"""
 
     PANEL_SIZE = QSize(560, 420)
-    SIZE = 56
+    SIZE = 112
     MARGIN = 20
     BOTTOM_RESERVE = 28  # 数据页底部状态栏高度
     BUBBLE_MAX_WIDTH = 360
@@ -168,7 +168,7 @@ class FloatingAssistant(QWidget):
         ball_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon = QLabel(ball)
         icon.setPixmap(QPixmap(ai_manager.resource_path("纸飞机.png")).scaled(
-            40, 40,
+            80, 80,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         ))
