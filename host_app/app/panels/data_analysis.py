@@ -656,8 +656,10 @@ class DataAnalysisInterface(QWidget):
         z_clean = np.where(z_nan, 0.0, z_grid)
         z_min, z_max = float(np.nanmin(z_grid)), float(np.nanmax(z_grid))
 
-        # 重定心：以数据最小角点为原点，轴交汇点与世界原点 (0,0,0) 重合
+        # 重定心：表面 XY 居中于世界原点（底面贴 z=0），场景绕主体中心对称
         x0, y0, z0 = float(x_axis[0]), float(y_axis[0]), z_min
+        x_range = float(x_axis[-1]) - float(x_axis[0])
+        y_range = float(y_axis[-1]) - float(y_axis[0])
         z_surf = z_clean.T - z0
 
         c_nan = np.isnan(c_grid)
@@ -694,7 +696,7 @@ class DataAnalysisInterface(QWidget):
 
         # 3D 曲面
         surface = GLSurfacePlotItem(
-            x=x_axis - x0, y=y_axis - y0, z=z_surf,
+            x=x_axis - x0 - x_range / 2, y=y_axis - y0 - y_range / 2, z=z_surf,
             colors=colors,
             shader="shaded",
             computeNormals=True,
@@ -702,14 +704,12 @@ class DataAnalysisInterface(QWidget):
         )
         glw.addItem(surface)
 
-        x_range = float(x_axis[-1]) - float(x_axis[0])
-        y_range = float(y_axis[-1]) - float(y_axis[0])
         gs = max(x_range, y_range)
 
         gl_grid = GLGridItem()
         gl_grid.setSize(gs * 1.2, gs * 1.2, 0)
         gl_grid.setSpacing(gs / 10, gs / 10, 0)
-        gl_grid.translate(x_range / 2, y_range / 2, 0)
+        gl_grid.translate(0, 0, 0)
         glw.addItem(gl_grid)
 
         axis_size = gs * 1.2
@@ -717,12 +717,12 @@ class DataAnalysisInterface(QWidget):
             size=QVector3D(axis_size, axis_size,
                            max(axis_size, float(z_max - z_min) * 1.2))
         )
-        axes.translate(0, 0, 0)
+        axes.translate(-axis_size / 2, -axis_size / 2, 0)
         glw.addItem(axes)
 
-        # 相机对准原点：轴交汇点已与世界原点重合
+        # 相机对准主体体中心
         glw.setCameraPosition(
-            pos=QVector3D(0, 0, 0),
+            pos=QVector3D(0, 0, (z_max - z_min) / 2),
             distance=gs * 2.5, elevation=35, azimuth=135,
         )
 
