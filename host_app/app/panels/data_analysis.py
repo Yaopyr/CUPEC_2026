@@ -776,7 +776,7 @@ class DataAnalysisInterface(QWidget):
         # 相机对准主体体中心
         glw.setCameraPosition(
             pos=QVector3D(0, 0, (z_max - z_min) / 2),
-            distance=gs * 2.5, elevation=35, azimuth=180,
+            distance=gs * 2.5, elevation=35, azimuth=90,
         )
 
         # 颜色条
@@ -871,11 +871,8 @@ def _annotate_defects(plot: pg.PlotItem, defects: list[Defect]) -> None:
             path.closeSubpath()
             add_outline(lambda: QGraphicsPathItem(path))
             num_pos = (float(xs.mean()), float(ys.max()) + 0.5)
-        # 序号标注在框顶边上方 0.5mm（白字半透明黑底，深色/亮色区域均可读）
+        # 序号标注在框顶边上方 0.5mm（白字透明底）
         num = chr(0x2460 + d.id - 1) if d.id <= 20 else str(d.id)  # ①..⑳
-        label = pg.TextItem(
-            html=f"<b>{num}</b>", color="w", anchor=(0.5, 1),
-            fill=pg.mkBrush(0, 0, 0, 150),
-        )
+        label = pg.TextItem(html=f"<b>{num}</b>", color="w", anchor=(0.5, 1))
         plot.addItem(label)
         label.setPos(*num_pos)

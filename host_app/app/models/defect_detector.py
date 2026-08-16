@@ -17,7 +17,7 @@ import numpy as np
 
 TARGET_SPACING = 12.0      # 贪心选峰间距 (mm) — 赛题伤位排布
 PROM_FRAC = 0.05           # 局部极小显著度 = 5%·|线最小值|
-ASPECT_CIRCLE = 1.3        # 长宽比 ≤1.3 → 圆形孔
+ASPECT_CIRCLE = 1.6        # 长宽比 ≤1.6 → 圆形孔（放宽以覆盖真实圆孔的测量长宽比波动）
 ASPECT_CRACK = 2.3         # 长宽比 >2.3 → 裂缝
 EDGE_MARGIN_MM = 2.0       # X 边缘候选排除 — 避开插值/校正边缘伪峰
 Y_EDGE_MM = 5.0            # Y 下缘带排除下限 (.m 缝/孔均滤 y<5mm: 磁铁进样边缘伪影)
