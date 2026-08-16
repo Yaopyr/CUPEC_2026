@@ -15,6 +15,7 @@ import numpy as np
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QFileDialog, QScrollArea, QSizePolicy,
+    QGraphicsEllipseItem, QGraphicsRectItem, QGraphicsPathItem,
 )
 from PyQt6.QtCore import Qt
 
@@ -22,16 +23,17 @@ import pyqtgraph as pg
 from pyqtgraph.opengl import (
     GLViewWidget, GLSurfacePlotItem, GLGridItem, GLAxisItem,
 )
-from PyQt6.QtGui import QPainter, QVector3D, QFontMetrics
+from PyQt6.QtGui import QPainter, QVector3D, QFontMetrics, QPainterPath
 
 from qfluentwidgets import (
     PushButton, ComboBox, BodyLabel, CardWidget, DoubleSpinBox,
-    FluentWindow,
+    CheckBox, FluentWindow,
 )
 
 from app.notifications import notify_warning, notify_error
 from app.widgets import create_card_section
 from app.utils.logger import logger
+from app.models.defect_detector import Defect, detect_defects
 
 PLOT_SCATTER = "散点图"
 PLOT_HEATMAP_2D = "2D 热度图"
@@ -74,6 +76,7 @@ class AnalysisSidebar(QWidget):
 
         layout.addWidget(self._create_source_card())
         layout.addWidget(self._create_stats_card())
+        layout.addWidget(self._create_defects_card())
         layout.addStretch()
 
         scroll.setWidget(container)
@@ -124,6 +127,31 @@ class AnalysisSidebar(QWidget):
         layout.addLayout(self._stats_grid)
         return card
 
+    # ── 卡片 3: 缺陷列表 ──
+
+    def _create_defects_card(self) -> CardWidget:
+        card, layout = create_card_section("缺陷列表")
+        self._defects_label = BodyLabel("未检测到缺陷")
+        self._defects_label.setWordWrap(True)
+        layout.addWidget(self._defects_label)
+        return card
+
+    def set_defects(self, defects: list[Defect]) -> None:
+        """更新缺陷列表（来自 2D 热度图检测结果）。"""
+        if not defects:
+            self._defects_label.setText("未检测到缺陷")
+            return
+        lines = []
+        for d in defects:
+            num = chr(0x2460 + d.id - 1) if d.id <= 20 else str(d.id)  # ①..⑳
+            if d.kind == "圆形孔":
+                size_s = f"Ø{d.size_mm[0]:.1f}mm"
+            else:
+                size_s = f"{d.size_mm[0]:.1f}×{d.size_mm[1]:.1f}mm"
+            lines.append(f"{num} {d.kind} {size_s}  ({d.x_mm:.1f},{d.y_mm:.1f})mm  "
+                         f"FWHM {d.fwhm_mm:.1f}mm  B {d.b_peak:.2f}Gs")
+        self._defects_label.setText("\n".join(lines))
+
     def update_stat_values(self, values: dict[str, str]) -> None:
         """更新统计卡片中的数值。"""
         for name, label in self._stat_value_labels.items():
@@ -154,6 +182,7 @@ class DataAnalysisInterface(QWidget):
 
         self._columns: dict[str, np.ndarray] = {}
         self._file_path: str = ""
+        self._defects: list[Defect] = []
 
         self._setup_ui()
 
@@ -205,8 +234,15 @@ class DataAnalysisInterface(QWidget):
         self._hm_x = ComboBox()
         self._hm_y = ComboBox()
         self._hm_c = ComboBox()
+        self._hm_defects_cb = CheckBox("缺陷标注")  # 默认开启 → 热度图渲染即自动检测
+        self._hm_defects_cb.setChecked(True)
+        self._hm_boundary_cb = ComboBox()  # 边界等高线阈值: 自动/37%(缝)/53%(孔)
+        self._hm_boundary_cb.addItems(["自动", "37%", "53%"])
+        self._hm_boundary_cb.setCurrentText("自动")
+        self._hm_boundary_cb.setToolTip("伤边界等高线阈值：自动=圆形孔用53%、裂缝/椭圆用37%")
         hm_body.addWidget(self._create_config_panel(
-            [("X 轴:", self._hm_x), ("Y 轴:", self._hm_y), ("颜色:", self._hm_c)]))
+            [("X 轴:", self._hm_x), ("Y 轴:", self._hm_y), ("颜色:", self._hm_c),
+             ("标注:", self._hm_defects_cb), ("边界:", self._hm_boundary_cb)]))
         hm_layout.addLayout(hm_body)
         right_layout.addWidget(hm_card, 1)
 
@@ -267,6 +303,8 @@ class DataAnalysisInterface(QWidget):
         self._hm_x.currentTextChanged.connect(self._render_2d_heatmap)
         self._hm_y.currentTextChanged.connect(self._render_2d_heatmap)
         self._hm_c.currentTextChanged.connect(self._render_2d_heatmap)
+        self._hm_defects_cb.toggled.connect(self._render_2d_heatmap)
+        self._hm_boundary_cb.currentTextChanged.connect(self._render_2d_heatmap)
         self._gl_z.currentTextChanged.connect(self._update_3d_thresholds)
         self._gl_c.currentTextChanged.connect(self._update_3d_thresholds)
         self._gl_render_btn.clicked.connect(self._render_3d_surface)
@@ -278,21 +316,19 @@ class DataAnalysisInterface(QWidget):
 
     def _create_config_panel(self, fields: list[tuple[str, QWidget]],
                              footer: Optional[QWidget] = None) -> QWidget:
-        """每图表的配置栏：2 列网格（标签+控件），控件两两并排。"""
+        """每图表的配置栏：2 列网格（标签+控件），每行 1 个参数。"""
         panel = QWidget()
         panel.setFixedWidth(220)
         grid = QGridLayout(panel)
         grid.setContentsMargins(4, 4, 4, 4)
         grid.setSpacing(4)
         for i, (label_text, widget) in enumerate(fields):
-            row, col = divmod(i, 2)
-            grid.addWidget(QLabel(label_text), row, col * 2)
-            grid.addWidget(widget, row, col * 2 + 1)
+            grid.addWidget(QLabel(label_text), i, 0)
+            grid.addWidget(widget, i, 1)
         grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
-        n_rows = (len(fields) + 1) // 2
+        n_rows = len(fields)
         if footer is not None:
-            grid.addWidget(footer, n_rows, 0, 1, 4)
+            grid.addWidget(footer, n_rows, 0, 1, 2)
             n_rows += 1
         grid.setRowStretch(n_rows, 1)
         return panel
@@ -540,7 +576,8 @@ class DataAnalysisInterface(QWidget):
             x_axis, y_axis = xi, yi
 
         ny, nx = grid.shape
-        grid_clean = np.where(np.isnan(grid), 0.0, grid)
+        nan_mask = np.isnan(grid)
+        grid_clean = np.where(nan_mask, 0.0, grid)
         vmin, vmax = float(np.nanmin(grid)), float(np.nanmax(grid))
         if vmax - vmin < 1e-9:
             vmax = vmin + 1.0
@@ -551,6 +588,8 @@ class DataAnalysisInterface(QWidget):
         # 大网格同步缩小避免最近邻混叠
         if grid_clean.shape != (400, 400):
             grid_clean = _resample_bilinear(grid_clean, 400, 400)
+            # NaN 掩码同步重采样，供缺陷检测在 400×400 网格上排除无效点
+            nan_mask = _resample_bilinear(nan_mask.astype(np.float64), 400, 400) > 0.5
 
         dx = float(np.mean(np.diff(x_axis))) if len(x_axis) > 1 else 1.0
         dy = float(np.mean(np.diff(y_axis))) if len(y_axis) > 1 else 1.0
@@ -596,6 +635,18 @@ class DataAnalysisInterface(QWidget):
         dummy_img.setLevels((vmin, vmax))
         colorbar.setImageItem(dummy_img)
         glw.addItem(colorbar, row=0, col=1)
+
+        # ── 缺陷检测与标注（feng37/kong53 算法，跑在 400×400 重采样网格上） ──
+        if self._hm_defects_cb.isChecked():
+            self._defects = detect_defects(
+                grid_clean, rect, nan_mask=nan_mask,
+                boundary=self._hm_boundary_cb.currentText(),
+            )
+            _annotate_defects(plot, self._defects)
+            logger.info(f"缺陷检测: {len(self._defects)} 处")
+        else:
+            self._defects = []
+        self._sidebar.set_defects(self._defects)
 
         plot.autoRange()
 
@@ -723,7 +774,7 @@ class DataAnalysisInterface(QWidget):
         # 相机对准主体体中心
         glw.setCameraPosition(
             pos=QVector3D(0, 0, (z_max - z_min) / 2),
-            distance=gs * 2.5, elevation=35, azimuth=135,
+            distance=gs * 2.5, elevation=35, azimuth=45,
         )
 
         # 颜色条
@@ -782,3 +833,36 @@ def _resample_bilinear(grid: np.ndarray, ny_out: int, nx_out: int) -> np.ndarray
     top = grid[y0][:, x0] * (1 - wx) + grid[y0][:, x1] * wx
     bottom = grid[y1][:, x0] * (1 - wx) + grid[y1][:, x1] * wx
     return top * (1 - wy) + bottom * wy
+
+
+def _annotate_defects(plot: pg.PlotItem, defects: list[Defect]) -> None:
+    """在 2D 热度图上叠加缺陷轮廓框（只画框，文字在左侧栏位缺陷列表）。
+
+    标注项随 GraphicsLayoutWidget 每次重建一起销毁，无需手动清理。
+    """
+    kind_color = {"圆形孔": (0, 229, 255), "裂缝": (255, 221, 0),
+                  "椭圆形": (255, 0, 255)}  # 青/黄/品红, inferno 上高对比
+
+    def add_outline(create_item) -> None:
+        # 白 3px 光晕 + 彩色 1.5px 描边，空心
+        for pen, width in (("w", 3), (kind_color[d.kind], 1.5)):
+            item = create_item()
+            item.setPen(pg.mkPen(pen, width=width))
+            item.setBrush(pg.mkBrush(0, 0, 0, 0))
+            plot.vb.addItem(item)
+
+    for d in defects:
+        if d.shape == "circle":
+            cx, cy, r = d.shape_params
+            add_outline(lambda: QGraphicsEllipseItem(cx - r, cy - r, 2 * r, 2 * r))
+        elif d.shape == "rect":
+            x0, y0, w, h = d.shape_params
+            add_outline(lambda: QGraphicsRectItem(x0, y0, w, h))
+        else:  # polygon: 旋转椭圆采样点列，数据坐标精确，避免 Qt 旋转符号问题
+            xs, ys = d.shape_params
+            path = QPainterPath()
+            path.moveTo(float(xs[0]), float(ys[0]))
+            for x, y in zip(xs[1:], ys[1:]):
+                path.lineTo(float(x), float(y))
+            path.closeSubpath()
+            add_outline(lambda: QGraphicsPathItem(path))
