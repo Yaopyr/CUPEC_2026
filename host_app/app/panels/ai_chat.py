@@ -329,15 +329,14 @@ class FloatingAssistant(QWidget):
         if not self._placed:
             self._placed = True
             p = self.parentWidget()
+            # 默认左下角（右侧 3D GL 表面可能遮挡悬浮球）
             self.move(
-                max(0, p.width() - self.width() - self.MARGIN),
+                self.MARGIN,
                 max(0, p.height() - self.height()
                     - self.MARGIN - self.BOTTOM_RESERVE),
             )
         else:
             self.clamp_to_parent()
-        # ponytail: 3D GLViewWidget 页面上 GL 表面可能遮挡本面板；
-        # 若实际渲染被遮挡，可改默认位置为左下角或渲染后 raise_()
         super().showEvent(event)
 
     # ── 聊天逻辑 ──

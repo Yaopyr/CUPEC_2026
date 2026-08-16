@@ -25,6 +25,12 @@ def main() -> None:
     window = MainWindow()
     window.show()
 
+    # 初始位置居中（show 后 frameGeometry 含窗口边框，居中准确）
+    screen = app.primaryScreen()
+    if screen is not None:
+        window.move(screen.availableGeometry().center()
+                    - window.frameGeometry().center())
+
     sys.exit(app.exec())
 
 

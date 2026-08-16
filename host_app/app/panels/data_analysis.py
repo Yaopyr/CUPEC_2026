@@ -776,7 +776,7 @@ class DataAnalysisInterface(QWidget):
         # 相机对准主体体中心
         glw.setCameraPosition(
             pos=QVector3D(0, 0, (z_max - z_min) / 2),
-            distance=gs * 2.5, elevation=35, azimuth=90,
+            distance=gs * 2.5, elevation=35, azimuth=-90,
         )
 
         # 颜色条
