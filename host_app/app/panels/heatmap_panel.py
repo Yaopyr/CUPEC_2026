@@ -124,7 +124,8 @@ class HeatmapPanel(QWidget):
         if vmax - vmin < 1e-9:
             vmax = vmin + 1.0
 
-        self._img_item.setImage(np.flip(grid, axis=0), rect=rect)
+        # row-major 下数组行即数据 y，flip 会令图像相对 mm 坐标垂直倒置（同 CSV 页已修）
+        self._img_item.setImage(grid, rect=rect)
         self._img_item.setLevels((vmin, vmax))
         self._colorbar.setLevels((vmin, vmax))
 
