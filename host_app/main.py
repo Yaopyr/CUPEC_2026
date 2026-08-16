@@ -3,6 +3,7 @@ import os
 
 os.environ["QT_LOGGING_RULES"] = "qt.qpa.fonts.warning=false"
 
+from PyQt6.QtCore import QPoint
 from PyQt6.QtWidgets import QApplication
 
 from app.theme import apply_theme
@@ -23,13 +24,16 @@ def main() -> None:
     logger.info("Fluent theme applied")
 
     window = MainWindow()
-    window.show()
 
-    # 初始位置居中（show 后 frameGeometry 含窗口边框，居中准确）
+    # 初始位置居中：show 前按最终尺寸定位。布局最小高度约束（minimumSizeHint）
+    # 在 show 时才生效，若按 resize 尺寸居中，show 后窗口会变高并下跳。
     screen = app.primaryScreen()
     if screen is not None:
+        sz = window.size().expandedTo(window.minimumSizeHint())
         window.move(screen.availableGeometry().center()
-                    - window.frameGeometry().center())
+                    - QPoint(sz.width() // 2, sz.height() // 2))
+
+    window.show()
 
     sys.exit(app.exec())
 
