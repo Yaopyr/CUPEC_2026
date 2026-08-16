@@ -621,7 +621,9 @@ class DataAnalysisInterface(QWidget):
         rgba = cmap.map(normed).astype(np.uint8)
         img = pg.ImageItem()
         img.setOpts(axisOrder="row-major")
-        img.setImage(np.flipud(rgba), rect=rect)
+        # row-major 下数组行即数据 y（ImageItem 内部 (x,y)→(y,x) 变换，无翻转），
+        # flipud 会令图像相对 mm 数据坐标垂直倒置，与叠加标注错位
+        img.setImage(rgba, rect=rect)
         plot.addItem(img)
 
         # 颜色条绑定 dummy 图：ColorBarItem.setImageItem 会重设绑定图的
@@ -774,7 +776,7 @@ class DataAnalysisInterface(QWidget):
         # 相机对准主体体中心
         glw.setCameraPosition(
             pos=QVector3D(0, 0, (z_max - z_min) / 2),
-            distance=gs * 2.5, elevation=35, azimuth=45,
+            distance=gs * 2.5, elevation=35, azimuth=180,
         )
 
         # 颜色条
@@ -855,9 +857,11 @@ def _annotate_defects(plot: pg.PlotItem, defects: list[Defect]) -> None:
         if d.shape == "circle":
             cx, cy, r = d.shape_params
             add_outline(lambda: QGraphicsEllipseItem(cx - r, cy - r, 2 * r, 2 * r))
+            num_pos = (cx, cy + r + 0.5)
         elif d.shape == "rect":
             x0, y0, w, h = d.shape_params
             add_outline(lambda: QGraphicsRectItem(x0, y0, w, h))
+            num_pos = (x0 + w / 2, y0 + h + 0.5)
         else:  # polygon: 旋转椭圆采样点列，数据坐标精确，避免 Qt 旋转符号问题
             xs, ys = d.shape_params
             path = QPainterPath()
@@ -866,3 +870,12 @@ def _annotate_defects(plot: pg.PlotItem, defects: list[Defect]) -> None:
                 path.lineTo(float(x), float(y))
             path.closeSubpath()
             add_outline(lambda: QGraphicsPathItem(path))
+            num_pos = (float(xs.mean()), float(ys.max()) + 0.5)
+        # 序号标注在框顶边上方 0.5mm（白字半透明黑底，深色/亮色区域均可读）
+        num = chr(0x2460 + d.id - 1) if d.id <= 20 else str(d.id)  # ①..⑳
+        label = pg.TextItem(
+            html=f"<b>{num}</b>", color="w", anchor=(0.5, 1),
+            fill=pg.mkBrush(0, 0, 0, 150),
+        )
+        plot.addItem(label)
+        label.setPos(*num_pos)
