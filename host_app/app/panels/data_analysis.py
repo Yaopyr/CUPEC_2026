@@ -1,7 +1,7 @@
 """可视化数据分析面板 — CSV 导入 + pyqtgraph 图表。
 
 侧边栏 + 主内容区布局：
-  左侧: AnalysisSidebar (数据源 / 数据统计)
+  左侧: AnalysisSidebar (数据源 / 数据统计 / 缺陷列表)
   右侧: 一列 3 行图表卡片（散点图 / 2D 热度图 / 3D 热度图），各带配置栏
   底部: 状态栏
 """
@@ -57,7 +57,7 @@ SIDEBAR_WIDTH = 280
 # ═══════════════════════════════════════════════════════════════
 
 class AnalysisSidebar(QWidget):
-    """数据分析左侧边栏 — 数据源 / 数据统计 2 张卡片。"""
+    """数据分析左侧边栏 — 数据源 / 数据统计 / 缺陷列表 3 张卡片。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -174,7 +174,7 @@ class AnalysisSidebar(QWidget):
 # ═══════════════════════════════════════════════════════════════
 
 class DataAnalysisInterface(QWidget):
-    """数据分析页面 — 侧边栏（数据源/统计）+ 右侧一列 3 行图表（各带配置栏）。"""
+    """数据分析页面 — 侧边栏（数据源/统计/缺陷列表）+ 右侧一列 3 行图表（各带配置栏）。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)

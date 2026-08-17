@@ -84,7 +84,7 @@ ESP32-S3-WROOM-1-N16R8
 | Wire1 (I2C1) | GPIO9 | GPIO10 | ADS1115 ADC | 0x49 | 400kHz |
 | Wire (I2C0) | GPIO14 | GPIO13 | SSD1306 OLED | 0x3C | 400kHz |
 
-**设计原因**：ADS1115 和 SSD1306 默认地址冲突（均为 0x3C 附近），使用独立 I2C 总线避免地址冲突，同时隔离 ADC 高速采样总线与 OLED 低速显示总线。
+**设计原因**：使用独立 I2C 总线隔离 ADC 高速连续采样与 OLED 低速显示刷新，避免相互阻塞。
 
 ---
 
@@ -254,7 +254,7 @@ begin()
   │
   └─ 返回后，调用方检查 isConnected()
       ├─ true  → 继续启动
-      └─ false → while(1) 死循环
+      └─ false → 打印错误信息，每 30s 重试一次
 ```
 
 **readMagneticField() 容错**：如果 `_initialized == false`，`readRawDifferentialVoltage()` 直接返回 `0.0f`，不会崩溃。
@@ -431,7 +431,7 @@ processIncomingCommand(cmd)
 |------|---------------------|---------------------|
 | X 轴移动方式 | 步进→停止→采集→步进 | 连续移动→定时采集 |
 | 数据采集时机 | 每个点停留 200ms 后 | 位置追赶采样——每经过一个网格点采样一次 |
-| X 轴返回方式 | 降速后走完 (反向步进) | 反转方向连续扫描 |
+| X 轴返回方式 | X_RETURN 快速返回零点（不采样） | X_RETURN 快速返回零点（不采样） |
 | 采样密度 | 由 resolution 决定 | 由 resolution + 速度决定 |
 | 适用场景 | 精确磁场分布测量 | 快速大面积巡扫 |
 
@@ -459,17 +459,24 @@ processIncomingCommand(cmd)
                               │SETTLE    │
                               └──────────┘
                                     │
+                                    ▼  (线扫与点扫统一)
+                              ┌──────────────┐
+                              │PHASE_X_      │  X轴快速返回零点
+                              │RETURN        │  (期间不采集)
+                              └──────────────┘
+                                    │ X归零
+                                    ▼
+                              ┌──────────────┐
+                              │PHASE_X_      │  150ms等待机械振荡衰减
+                              │RETURN_SETTLE │
+                              └──────────────┘
+                                    │
                          ┌─────────┴─────────┐
-                         │                   │
                     scan_line            scan_point
                          │                   │
                          ▼                   ▼
-                   PHASE_LINE_X         PHASE_X_RETURN
-                   (反向扫描)           (X快速返回零点)
-                         │                   │
-                         │                   ▼
-                         │              PHASE_MOVE_X
-                         │              (正向点扫新行)
+                   PHASE_LINE_X         PHASE_MOVE_X
+                   (正向扫新行)         (正向点扫新行)
                          │                   │
                          │    ┌──────────────┘
                          │    │
@@ -544,16 +551,16 @@ processIncomingCommand(cmd)
 
 **普通模式**（每 100ms）：
 ```
-B=+125.300Gs F=1 T=000:05:30
+B=+125.300Gs F=1 T=123s
 │          │   │
-│          │   └── 系统运行时间 (时:分:秒)
+│          │   └── 系统运行时间 (秒)
 │          └────── 滤波状态 (1=开启, 0=关闭)
 └───────────────── 磁场值 (高斯, 3位小数)
 ```
 
 **扫描模式**（点扫: 每点一次; 线扫: 每个网格点）：
 ```
-SCAN,X=10.0,Y=5.0,Z=2.0,B=125.300
+SCAN,X=10.000,Y=5.000,Z=2.000,B=125.300
      │      │      │      │
      │      │      │      └── 磁场值
      │      │      └───────── Z 坐标 (mm)
@@ -626,9 +633,11 @@ SCAN,DONE
 | `home` | — | 所有轴移动到软件零点 |
 | `stop` | — | 立即停止所有电机并释放使能 |
 | `move` | x, y, z, speed | 相对位移（mm），speed 可选 |
-| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed | S形点扫 |
-| `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed | S形线扫 |
+| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed | 单向回零点扫 |
+| `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed | 单向回零线扫 |
 | `config` | x, y, z | 运行时修改平台尺寸限位 |
+| `wifi` | ssid, password | 运行时修改 WiFi 凭据 |
+| `defect` | enable (0/1) | 切换暗伤模式（滤波窗口 8↔3） |
 
 ### 11.2 JSON 简易解析器
 
@@ -698,8 +707,9 @@ _parseStr(json, key)
        ├─ _emitData() → 最后一次采样
        ├─ STEP_Y → Y 轴前进一步
        ├─ SETTLE → 等待 150ms
-       ├─ 切换 xDirection
-       └─ LINE_X → X 轴反向连续扫描
+       ├─ X_RETURN → X 轴快速返回零点（不采样）
+       ├─ X_RETURN_SETTLE → 等待 150ms 机械稳定
+       └─ LINE_X → 下一行从零点正向扫描
        ...
 最后一行完成 → COMPLETE
 ```
@@ -755,7 +765,7 @@ _cmdHome():
 
 | 场景 | 处理方式 |
 |------|---------|
-| ADS1115 初始化失败 | `while(1)` 死循环，打印错误信息 |
+| ADS1115 初始化失败 | 打印错误信息，每 30s 重试一次 |
 | ADC 读取时未初始化 | `readRawDifferentialVoltage()` 返回 0 |
 | I2C 通信超时 | Adafruit 库内部处理，返回值无效 |
 
@@ -801,7 +811,7 @@ _cmdHome():
 | 宏 | 值 | 所属子系统 |
 |----|-----|-----------|
 | `FILTER_WINDOW_SIZE` | 8 | 滤波 |
-| `FILTER_SAMPLE_INTERVAL_MS` | 10 | 滤波 |
+| `FILTER_SAMPLE_INTERVAL_MS` | 2 | 采样间隔 (ms) |
 | `TMR_SENSITIVITY` | 10.89 | 传感器 |
 | `ADC_USED_ADDR` | 0x49 | 传感器 |
 | `ADC_GAIN` | GAIN_FOUR (±1.024V) | 传感器 |
