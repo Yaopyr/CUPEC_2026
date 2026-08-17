@@ -20,8 +20,10 @@ from PyQt6.QtWidgets import (
 )
 
 from qfluentwidgets import (
-    IndeterminateProgressRing, LineEdit, PrimaryPushButton, PushButton,
+    FluentIcon, IndeterminateProgressRing, LineEdit, PrimaryPushButton,
+    PushButton,
 )
+from qfluentwidgets.components.widgets.button import TransparentToolButton
 
 from app import ai_manager
 from app.notifications import notify_warning
@@ -70,6 +72,15 @@ _STYLE = f"""
     padding: 8px 12px;
 }}
 #thinkingText {{ color: #808080; font-size: 12px; }}
+"""
+
+# 全屏态：后追加规则覆盖字号（QSS 同选择器后写者胜）
+_STYLE_FULL = _STYLE + """
+#headerTitle { font-size: 18px; }
+#bubbleUser { font-size: 17px; }
+#bubbleAI { font-size: 17px; }
+#bubbleError { font-size: 17px; }
+#thinkingText { font-size: 15px; }
 """
 
 
@@ -126,6 +137,18 @@ class _HeaderBar(QWidget):
         layout.addWidget(icon)
         layout.addWidget(title)
         layout.addStretch(1)
+        self._fullscreen_btn = TransparentToolButton(FluentIcon.FULL_SCREEN, self)
+        self._fullscreen_btn.setFixedSize(28, 28)
+        self._fullscreen_btn.setIconSize(QSize(16, 16))
+        self._fullscreen_btn.setToolTip("全屏")
+        self._fullscreen_btn.clicked.connect(owner._toggle_fullscreen)
+        layout.addWidget(self._fullscreen_btn)
+
+    def set_fullscreen_state(self, fullscreen: bool) -> None:
+        self._fullscreen_btn.setIcon(
+            FluentIcon.ZOOM_OUT if fullscreen else FluentIcon.FULL_SCREEN
+        )
+        self._fullscreen_btn.setToolTip("退出全屏" if fullscreen else "全屏")
 
     def mousePressEvent(self, event) -> None:
         self._owner._press(event)
@@ -145,6 +168,7 @@ class FloatingAssistant(QWidget):
     MARGIN = 20
     BOTTOM_RESERVE = 28  # 数据页底部状态栏高度
     BUBBLE_MAX_WIDTH = 360
+    BUBBLE_MAX_WIDTH_FULL = 560
     MAX_HISTORY = 20
 
     def __init__(self, data_analysis, data_store) -> None:
@@ -228,6 +252,9 @@ class FloatingAssistant(QWidget):
         # 状态
         self._expanded = False
         self._placed = False
+        self._fullscreen = False
+        self._saved_pos: Optional[QPoint] = None  # 全屏前位置，退出时恢复
+        self._bubbles: list[QLabel] = []  # 气泡标签，全屏切换时改最大宽度
         self._dragging = False
         self._press_offset: Optional[QPoint] = None
         self._history: list[dict] = []
@@ -252,6 +279,8 @@ class FloatingAssistant(QWidget):
     # ── 拖动与切换（DPI 安全：mapFromGlobal 直接重算，无增量累加） ──
 
     def _press(self, event) -> None:
+        if self._fullscreen:  # 全屏态不可拖动
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = False
             self._press_offset = self.mapFromGlobal(
@@ -259,6 +288,8 @@ class FloatingAssistant(QWidget):
             )
 
     def _move(self, event) -> None:
+        if self._fullscreen:
+            return
         if not (event.buttons() & Qt.MouseButton.LeftButton):
             return
         if self._press_offset is None:
@@ -309,10 +340,19 @@ class FloatingAssistant(QWidget):
         )
 
     def clamp_to_parent(self) -> None:
-        """窗口缩放时保持面板在页面内。"""
-        self.move(self._clamp_pos(self.pos()))
+        """窗口缩放时保持面板在页面内（全屏态始终填满页面）。"""
+        p = self.parentWidget()
+        if p is None:
+            return
+        if self._fullscreen:
+            self.setFixedSize(p.size())
+            self.move(0, 0)
+        else:
+            self.move(self._clamp_pos(self.pos()))
 
     def _toggle(self) -> None:
+        if self._fullscreen:  # 全屏态先恢复，再正常收起
+            self._toggle_fullscreen()
         self._expanded = not self._expanded
         anchor = QPoint(2, 6)  # 展开/收起时图标中心的视觉偏差
         pos = self.pos() + (anchor if self._expanded else -anchor)
@@ -324,6 +364,23 @@ class FloatingAssistant(QWidget):
         self.raise_()
         if self._expanded:
             self._input.setFocus()
+
+    def _toggle_fullscreen(self) -> None:
+        """全屏：填满数据分析页面并放大字号；再点恢复。"""
+        self._fullscreen = not self._fullscreen
+        self.setStyleSheet(_STYLE_FULL if self._fullscreen else _STYLE)
+        width = self._bubble_max_width()
+        for bubble in self._bubbles:
+            bubble.setMaximumWidth(width)
+        self._header.set_fullscreen_state(self._fullscreen)
+        if self._fullscreen:
+            self._saved_pos = self.pos()
+            self.setFixedSize(self.parentWidget().size())
+            self.move(0, 0)
+        else:
+            self.setFixedSize(self.PANEL_SIZE)
+            self.move(self._clamp_pos(self._saved_pos))
+        self.raise_()
 
     def showEvent(self, event) -> None:
         if not self._placed:
@@ -424,7 +481,8 @@ class FloatingAssistant(QWidget):
         row_layout.setSpacing(0)
         label = QLabel(text)
         label.setWordWrap(True)
-        label.setMaximumWidth(self.BUBBLE_MAX_WIDTH)
+        label.setMaximumWidth(self._bubble_max_width())
+        self._bubbles.append(label)
         label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
@@ -440,6 +498,9 @@ class FloatingAssistant(QWidget):
         self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
         self._scroll_bottom()
         return label
+
+    def _bubble_max_width(self) -> int:
+        return self.BUBBLE_MAX_WIDTH_FULL if self._fullscreen else self.BUBBLE_MAX_WIDTH
 
     def _show_thinking(self) -> None:
         row = QWidget()

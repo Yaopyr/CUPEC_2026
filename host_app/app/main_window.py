@@ -69,7 +69,7 @@ class MeasurementInterface(QWidget):
         self.setObjectName("MeasurementInterface")
 
         # 限制左侧控制面板最小宽度
-        control_panel.setMinimumWidth(240)
+        control_panel.setMinimumWidth(480)
 
         # 右侧面板：上（分析面板）+ 下（热力图）
         right_panel = QWidget()
@@ -90,7 +90,7 @@ class MeasurementInterface(QWidget):
         splitter.setHandleWidth(2)
         splitter.addWidget(control_panel)
         splitter.addWidget(right_panel)
-        splitter.setStretchFactor(0, 18)
+        splitter.setStretchFactor(0, 36)
         splitter.setStretchFactor(1, 82)
 
         layout = QVBoxLayout(self)
