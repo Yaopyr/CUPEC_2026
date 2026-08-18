@@ -55,18 +55,21 @@ _STYLE = f"""
 #bubbleUser {{
     background: {THEME_COLOR};
     color: #FFFFFF;
+    font-size: 12px;
     border-radius: 12px;
     padding: 8px 12px;
 }}
 #bubbleAI {{
     background: #F2F2F2;
     color: #1A1A1A;
+    font-size: 12px;
     border-radius: 12px;
     padding: 8px 12px;
 }}
 #bubbleError {{
     background: #FFF3E0;
     color: #B45309;
+    font-size: 12px;
     border: 1px solid #F5C89A;
     border-radius: 12px;
     padding: 8px 12px;
@@ -76,11 +79,11 @@ _STYLE = f"""
 
 # 全屏态：后追加规则覆盖字号（QSS 同选择器后写者胜）
 _STYLE_FULL = _STYLE + """
-#headerTitle { font-size: 18px; }
-#bubbleUser { font-size: 17px; }
-#bubbleAI { font-size: 17px; }
-#bubbleError { font-size: 17px; }
-#thinkingText { font-size: 15px; }
+#headerTitle { font-size: 28px; }
+#bubbleUser { font-size: 24px; }
+#bubbleAI { font-size: 24px; }
+#bubbleError { font-size: 24px; }
+#thinkingText { font-size: 24px; }
 """
 
 
