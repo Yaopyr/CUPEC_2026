@@ -6,20 +6,22 @@
 //   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
 //
 // 扫描模式：
-//   点扫描 (scan_point)：X 轴逐网格点移动，每点驻留 200ms 采集一次
-//   线扫描 (scan_line)：X 轴连续移动，基于位置追赶采样（每经过一个网格点采集一次）
-//   两种模式均采用 X 轴回零单向扫描（每行从零点正向扫描，行间快速返回零不采集）
+//   点扫描 (scan_point)：快速轴逐网格点移动，每点驻留 200ms 采集一次
+//   线扫描 (scan_line)：快速轴连续移动，基于位置追赶采样（每经过一个网格点采集一次）
+//   两种模式均采用快速轴回零单向扫描（每行从零点正向扫描，行间快速返回零不采集）
+//   扫描方向由命令参数 "dir" 选择："x"=沿X轴（默认），"y"=沿Y轴；
+//   快速轴 = dir 指定的轴，慢速轴 = 另一轴（逐行/逐列步进）
 //
 // 状态机流程：
 //   PHASE_IDLE
 //     → PHASE_MOVE_Z  三轴同时移动到扫描原点
-//     → PHASE_LINE_X  线扫描：X 连续正向移动，追赶采样（线扫）
-//       或 PHASE_MOVE_X  点扫描：X 逐点移动（点扫）
+//     → PHASE_LINE_FAST  线扫描：快速轴连续正向移动，追赶采样（线扫）
+//       或 PHASE_MOVE_FAST  点扫描：快速轴逐点移动（点扫）
 //     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
-//     → PHASE_STEP_Y   Y 轴前进一行
+//     → PHASE_STEP_SLOW  慢速轴前进一行
 //     → PHASE_SETTLE   等待 150ms 机械稳定
-//     → PHASE_X_RETURN X 轴快速返回零点（不采样）
-//     → PHASE_X_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
+//     → PHASE_FAST_RETURN 快速轴快速返回零点（不采样）
+//     → PHASE_FAST_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
 //     → PHASE_COMPLETE 扫描完成，发送 "SCAN,DONE"，释放电机
 //
 // 输出缓冲：
@@ -37,14 +39,14 @@ enum ScanPhase
 {
     PHASE_IDLE,        // 空闲，等待命令
     PHASE_MOVE_Z,      // 三轴同时移动到扫描原点 (x0, y0, z)
-    PHASE_MOVE_X,      // X 轴点动到下一个网格点（仅点扫）
+    PHASE_MOVE_FAST,   // 快速轴点动到下一个网格点（仅点扫）
     PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
-    PHASE_STEP_Y,      // Y 轴前进一行
-    PHASE_SETTLE,           // Y 走完后等待 150ms 机械振荡衰减
-    PHASE_X_RETURN,         // X 轴快速返回零点，不采集数据
-    PHASE_X_RETURN_SETTLE,  // X 归零后等待 150ms 机械稳定再反转，避免未归零就正转
-    PHASE_LINE_X,           // X 轴连续正向移动 + 位置追赶采样（仅线扫）
-    PHASE_COMPLETE          // 扫描完成
+    PHASE_STEP_SLOW,   // 慢速轴前进一行
+    PHASE_SETTLE,             // 慢速轴走完后等待 150ms 机械振荡衰减
+    PHASE_FAST_RETURN,        // 快速轴快速返回零点，不采集数据
+    PHASE_FAST_RETURN_SETTLE, // 快速轴归零后等待 150ms 机械稳定再反转，避免未归零就正转
+    PHASE_LINE_FAST,          // 快速轴连续正向移动 + 位置追赶采样（仅线扫）
+    PHASE_COMPLETE            // 扫描完成
 };
 
 // WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
@@ -90,23 +92,27 @@ private:
     Stepper *_x, *_y, *_z;
     ScanPhase _phase;
 
+    // 扫描方向与模式标志
+    bool _scanAlongY;        // 扫描方向：false=沿X轴（快轴X），true=沿Y轴（快轴Y）
+    bool _pointScan;         // 点扫描进行中
+    bool _lineScanActive;    // 线扫描进行中
+
+    // 角色访问器：快速轴=扫描轴，慢速轴=逐行步进轴
+    Stepper* _fast() { return _scanAlongY ? _y : _x; }
+    Stepper* _slow() { return _scanAlongY ? _x : _y; }
+
     // 平台参数
     float _platformX, _platformY, _platformZ;
     float _resolution;
     float _speed;           // 扫描移动速度（Hz），同时也是返回速度
 
-    // 扫描步数规划
-    long _totalXSteps, _totalYSteps;   // X/Y 轴总扫描步数
-    long _xStepSize, _yStepSize;       // 网格步长（steps）
-    long _targetXStep;                 // 当前目标 X 网格位置（点扫）
-    long _targetYStep;                 // 当前 Y 行位置（用于 _emitData 同行动态 Y）
-    long _currentYLine;                // 当前行号（0 起始）
-    long _totalYLines;                 // 总行数
-
-    // 扫描方向与模式标志
-    int _xDirection;         // X 移动方向：+1=正向，-1=反向
-    bool _pointScan;         // 点扫描进行中
-    bool _lineScanActive;    // 线扫描进行中
+    // 扫描步数规划（角色坐标：fast=扫描轴，slow=步进轴）
+    long _totalFastSteps, _totalSlowSteps;  // 快/慢轴总扫描步数
+    long _fastStepSize, _slowStepSize;      // 网格步长（steps）
+    long _targetFastStep;                   // 当前目标快速轴网格位置（点扫）
+    long _targetSlowStep;                   // 当前慢速轴行位置（用于 _emitData 同行稳定坐标）
+    long _currentLine;                      // 当前行号（0 起始）
+    long _totalLines;                       // 总行数
 
     // 时序相关
     unsigned long _dwellStartMs;
@@ -115,7 +121,7 @@ private:
     unsigned long _settleStartMs;
     static const unsigned long SETTLE_MS = 150;
 
-    long _nextLineSampleX;   // 线扫中下一个采样的网格 X 位置（步数），纯软件计数器
+    long _nextLineSample;    // 线扫中下一个采样的网格快速轴位置（步数），纯软件计数器
 
     float _lastFieldValue;   // 主循环注入的最新磁场滤波值
     unsigned long _lastFieldUpdateMs;  // _lastFieldValue 最近更新时间戳
@@ -159,10 +165,10 @@ private:
     void _completeScan();
 
     // 数据发射
-    // useGridPosition=true：线扫使用网格对齐位置（xStepsOverride 有效）
-    // useGridPosition=false（默认）：点扫使用电机当前位置并对齐到网格
+    // useGridPosition=true：线扫使用网格对齐位置（fastStepsOverride 有效）
+    // useGridPosition=false（默认）：点扫使用快速轴电机当前位置并对齐到网格
     // fieldValue: 当前磁场滤波值（线扫时由调用者传入最新值，避免多点共用同一值）
-    void _emitData(bool useGridPosition, long xStepsOverride, float fieldValue);
+    void _emitData(bool useGridPosition, long fastStepsOverride, float fieldValue);
 
     // 轻量级 JSON 解析（避免依赖完整 JSON 库）
     static float _parseFloat(const String& json, const char* key, float defVal);

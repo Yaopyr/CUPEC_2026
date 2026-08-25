@@ -58,6 +58,7 @@ class ScanConfig:
     res_x_mm: float = 0.1
     res_y_mm: float = 0.1
     speed_hz: float = 1000
+    dir: str = "x"  # 扫描方向："x"=沿X轴（默认），"y"=沿Y轴
 
 
 class CommandBuilder:
@@ -98,6 +99,7 @@ class CommandBuilder:
             f'"resx":{_format_float(cfg.res_x_mm)}',
             f'"resy":{_format_float(cfg.res_y_mm)}',
             f'"speed":{_format_float(cfg.speed_hz)}',
+            f'"dir":"{cfg.dir}"',
         ]
         return f'{{"cmd":"{cfg.cmd}",' + ",".join(parts) + "}"
 

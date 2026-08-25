@@ -19,7 +19,6 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("CUPEC 2026 Controller")
     app.setOrganizationName("CUPEC")
-
     apply_theme(app)
     logger.info("Fluent theme applied")
 

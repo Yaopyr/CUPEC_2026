@@ -141,15 +141,11 @@ class ControlPanel(QWidget):
 
         grid = QGridLayout()
         grid.setSpacing(3)
-        headers = ["轴", "位移(mm)", "速度(Hz)"]
-        for i, h in enumerate(headers):
-            lb = QLabel(h)
-            grid.addWidget(lb, 0, i)
 
         self._move_spins = {}
-        for row, axis in enumerate(["x", "y", "z"], 1):
+        for (axis, row, col) in [("x", 0, 0), ("y", 0, 2), ("z", 1, 0)]:
             label = QLabel(axis.upper())
-            grid.addWidget(label, row, 0)
+            grid.addWidget(label, row, col)
 
             dist = DoubleSpinBox()
             dist.setRange(-999, 999)
@@ -157,15 +153,19 @@ class ControlPanel(QWidget):
             dist.setSingleStep(0.01)
             dist.setValue(0)
             dist.setSymbolVisible(False)
+            dist.setSuffix(" mm")
             self._move_spins[axis] = dist
-            grid.addWidget(dist, row, 1)
+            grid.addWidget(dist, row, col + 1)
 
+        speed_label = QLabel("速度")
+        grid.addWidget(speed_label, 1, 2)
         self._move_speed = DoubleSpinBox()
         self._move_speed.setRange(10, 20000)
         self._move_speed.setDecimals(0)
         self._move_speed.setValue(500)
         self._move_speed.setSymbolVisible(False)
-        grid.addWidget(self._move_speed, 1, 2, 3, 1)
+        self._move_speed.setSuffix(" Hz")
+        grid.addWidget(self._move_speed, 1, 3)
 
         layout.addLayout(grid)
 
@@ -188,6 +188,17 @@ class ControlPanel(QWidget):
         type_layout.addWidget(self._point_radio)
         type_layout.addWidget(self._line_radio)
         layout.addLayout(type_layout)
+
+        dir_layout = QHBoxLayout()
+        self._dir_group = QButtonGroup(self)
+        self._dir_x_radio = RadioButton("沿X轴")
+        self._dir_y_radio = RadioButton("沿Y轴")
+        self._dir_x_radio.setChecked(True)
+        self._dir_group.addButton(self._dir_x_radio, 0)
+        self._dir_group.addButton(self._dir_y_radio, 1)
+        dir_layout.addWidget(self._dir_x_radio)
+        dir_layout.addWidget(self._dir_y_radio)
+        layout.addLayout(dir_layout)
 
         defect_layout = QHBoxLayout()
         self._defect_check = QCheckBox("暗伤模式 (窗口=3)")
@@ -307,11 +318,20 @@ class ControlPanel(QWidget):
         y0 = self._scan_spins["y0"].value()
         y1 = self._scan_spins["y1"].value()
 
+        along_y = self._dir_y_radio.isChecked()
+
         errors = []
-        if x0 >= x1:
-            errors.append("X 起点必须小于终点")
-        if y0 > y1:
-            errors.append("Y 起点不能大于 Y 终点")
+        if along_y:
+            # 快轴（Y）严格递增；慢轴（X）允许单列
+            if y0 >= y1:
+                errors.append("Y 起点必须小于终点")
+            if x0 > x1:
+                errors.append("X 起点不能大于 X 终点")
+        else:
+            if x0 >= x1:
+                errors.append("X 起点必须小于终点")
+            if y0 > y1:
+                errors.append("Y 起点不能大于 Y 终点")
         if errors:
             notify_warning(self, "扫描参数错误", "\n".join(errors))
             return
@@ -327,6 +347,7 @@ class ControlPanel(QWidget):
             res_x_mm=self._scan_spins["resx"].value(),
             res_y_mm=self._scan_spins["resy"].value(),
             speed_hz=self._scan_spins["speed"].value(),
+            dir="y" if along_y else "x",
         )
         self.scan_start.emit(cfg)
 

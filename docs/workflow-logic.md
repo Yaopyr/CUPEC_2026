@@ -429,9 +429,9 @@ processIncomingCommand(cmd)
 
 | 特性 | scan_point (点扫描) | scan_line (线扫描) |
 |------|---------------------|---------------------|
-| X 轴移动方式 | 步进→停止→采集→步进 | 连续移动→定时采集 |
+| 快速轴移动方式 | 步进→停止→采集→步进 | 连续移动→定时采集 |
 | 数据采集时机 | 每个点停留 200ms 后 | 位置追赶采样——每经过一个网格点采样一次 |
-| X 轴返回方式 | X_RETURN 快速返回零点（不采样） | X_RETURN 快速返回零点（不采样） |
+| 快速轴返回方式 | FAST_RETURN 快速返回零点（不采样） | FAST_RETURN 快速返回零点（不采样） |
 | 采样密度 | 由 resolution 决定 | 由 resolution + 速度决定 |
 | 适用场景 | 精确磁场分布测量 | 快速大面积巡扫 |
 
@@ -444,15 +444,15 @@ processIncomingCommand(cmd)
 
     ┌─────────┐   MOVE_Z完成   ┌──────────┐
     │PHASE_   │──────────────►│PHASE_    │  (scan_line)
-    │MOVE_Z   │               │LINE_X    │──连续移动+定时采集──┐
+    │MOVE_Z   │               │LINE_FAST │──连续移动+定时采集──┐
     └─────────┘               └──────────┘                    │
-                                    │ X完成                    │
+                                    │ 快速轴完成                │
                                     ▼                          │
                               ┌──────────┐                    │
                               │PHASE_    │                    │
-                              │STEP_Y    │◄───────────────────┘
+                              │STEP_SLOW │◄───────────────────┘
                               └──────────┘
-                                    │ Y完成
+                                    │ 慢速轴完成
                                     ▼
                               ┌──────────┐
                               │PHASE_    │  150ms等待机械振荡衰减
@@ -461,13 +461,13 @@ processIncomingCommand(cmd)
                                     │
                                     ▼  (线扫与点扫统一)
                               ┌──────────────┐
-                              │PHASE_X_      │  X轴快速返回零点
+                              │PHASE_FAST_   │  快速轴快速返回零点
                               │RETURN        │  (期间不采集)
                               └──────────────┘
-                                    │ X归零
+                                    │ 快速轴归零
                                     ▼
                               ┌──────────────┐
-                              │PHASE_X_      │  150ms等待机械振荡衰减
+                              │PHASE_FAST_   │  150ms等待机械振荡衰减
                               │RETURN_SETTLE │
                               └──────────────┘
                                     │
@@ -475,16 +475,17 @@ processIncomingCommand(cmd)
                     scan_line            scan_point
                          │                   │
                          ▼                   ▼
-                   PHASE_LINE_X         PHASE_MOVE_X
+                   PHASE_LINE_FAST      PHASE_MOVE_FAST
                    (正向扫新行)         (正向点扫新行)
                          │                   │
                          │    ┌──────────────┘
                          │    │
                          ▼    ▼
-                    ┌──────────────┐  X移动到目标点
-                    │ PHASE_MOVE_X │◄────────────────
+                    ┌──────────────┐  快速轴移动到目标点
+                    │PHASE_MOVE_   │◄────────────────
+                    │    FAST      │
                     └──────────────┘
-                         │ X到达
+                         │ 快速轴到达
                          ▼
                     ┌──────────────┐  停留200ms采集
                     │ PHASE_DWELL  │
@@ -497,8 +498,8 @@ processIncomingCommand(cmd)
                     │              │                                       │
                     └──────────────┘                                       ▼
                          │ NO                                       发送 "SCAN,DONE"
-                         │ 更新目标X                                  释放所有电机
-                         └──► PHASE_MOVE_X
+                         │ 更新目标快速轴                              释放所有电机
+                         └──► PHASE_MOVE_FAST
 ```
 
 ### 8.4 扫描参数解析
@@ -513,6 +514,7 @@ processIncomingCommand(cmd)
 | `z` | 0 | Z 轴高度 (mm) |
 | `res` / `resx` / `resy` | 1.0 | 分辨率 (mm) |
 | `speed` | 1000 Hz | 扫描步进频率 |
+| `dir` | "x" | 扫描方向："x"=沿X轴（默认），"y"=沿Y轴，指定轴为快速扫描轴 |
 
 参数容错：
 - 超出平台范围自动钳位到 `[0, platformSize]`
@@ -633,8 +635,8 @@ SCAN,DONE
 | `home` | — | 所有轴移动到软件零点 |
 | `stop` | — | 立即停止所有电机并释放使能 |
 | `move` | x, y, z, speed | 相对位移（mm），speed 可选 |
-| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed | 单向回零点扫 |
-| `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed | 单向回零线扫 |
+| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向回零点扫 |
+| `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向回零线扫 |
 | `config` | x, y, z | 运行时修改平台尺寸限位 |
 | `wifi` | ssid, password | 运行时修改 WiFi 凭据 |
 | `defect` | enable (0/1) | 切换暗伤模式（滤波窗口 8↔3） |
@@ -672,24 +674,24 @@ _parseStr(json, key)
 帧N:  MOVE_Z完成
        ├─ setPosition(0,0,0) ← 到达后归零位置计数器
        │
-帧N+1: MOVE_X  → 移动到 x0 + 0×resX (即 x0，第一个点)
+帧N+1: MOVE_FAST  → 移动到快速轴起点 + 0×resFast (第一个点)
        ...
-帧M:  MOVE_X完成
+帧M:  MOVE_FAST完成
        │
 帧M+1: DWELL  → 停留 200ms (等待机械稳定 + 传感器建立时间)
        ...
 帧M+K: DWELL完成 (200ms到)
        ├─ _emitData() → 输出 "SCAN,X=...,Y=...,B=..."
-       ├─ targetX += resX
-       ├─ 本行未完成? → MOVE_X (移动到下一个点)
+       ├─ targetFast += resFast
+       ├─ 本行未完成? → MOVE_FAST (移动到下一个点)
        └─ 本行完成?
            ├─ 最后一行? → COMPLETE
            └─ 非最后行:
-               ├─ STEP_Y → Y 轴前进一步
-               ├─ SETTLE → 等待 150ms (Y 轴机械稳定)
-               ├─ X_RETURN → X 轴快速返回
-               │             (不采集数据)
-               └─ MOVE_X → 开始新一行
+               ├─ STEP_SLOW → 慢速轴前进一步
+               ├─ SETTLE → 等待 150ms (慢速轴机械稳定)
+               ├─ FAST_RETURN → 快速轴快速返回
+               │                (不采集数据)
+               └─ MOVE_FAST → 开始新一行
 ```
 
 ### 12.2 线扫完整时序
@@ -700,16 +702,16 @@ _parseStr(json, key)
 帧N:  MOVE_Z完成
        ├─ setPosition(0,0,0)
        │
-帧N+1: LINE_X  → X 轴连续移动到 totalXSteps
+帧N+1: LINE_FAST → 快速轴连续移动到 totalFastSteps
        ├─ 位置追赶采样: _emitData() (每经过一个网格点采样一次)
        ...
-帧M:  LINE_X完成 (X 到达终点)
+帧M:  LINE_FAST完成 (快速轴到达终点)
        ├─ _emitData() → 最后一次采样
-       ├─ STEP_Y → Y 轴前进一步
+       ├─ STEP_SLOW → 慢速轴前进一步
        ├─ SETTLE → 等待 150ms
-       ├─ X_RETURN → X 轴快速返回零点（不采样）
-       ├─ X_RETURN_SETTLE → 等待 150ms 机械稳定
-       └─ LINE_X → 下一行从零点正向扫描
+       ├─ FAST_RETURN → 快速轴快速返回零点（不采样）
+       ├─ FAST_RETURN_SETTLE → 等待 150ms 机械稳定
+       └─ LINE_FAST → 下一行从零点正向扫描
        ...
 最后一行完成 → COMPLETE
 ```

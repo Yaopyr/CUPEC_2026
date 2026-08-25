@@ -2,8 +2,9 @@
 // 核心状态机驱动三轴自动扫描平台，支持点扫描和线扫描两种模式
 //
 // 关键设计：
-//   1. X 轴回零单向扫描 — 每行从零点正向扫描，行间快速返回不采样，消除蛇形锯齿
-//   2. 线扫描位置追赶采样 — 用纯软件计数器 _nextLineSampleX 决定采样时机，
+//   1. 快速轴回零单向扫描 — 每行从零点正向扫描，行间快速返回不采样，消除蛇形锯齿；
+//      快速轴由命令参数 "dir" 选择（"x"=X轴/"y"=Y轴），状态机按角色（快/慢轴）运转
+//   2. 线扫描位置追赶采样 — 用纯软件计数器 _nextLineSample 决定采样时机，
 //      不依赖电机位置反馈或定时器，确保每个网格点都有数据且坐标精确
 //   3. 环形输出缓冲 — 解耦采样线程和发送线程，避免串口阻塞导致丢步
 //   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，≤1000Hz不补偿，高速自动追加步数
@@ -21,22 +22,22 @@ Scanner::Scanner()
     , _platformZ(SCAN_PLATFORM_Z_MM)
     , _resolution(SCAN_DEFAULT_RESOLUTION_MM)
     , _speed(MOTOR_DEFAULT_FREQ_HZ)
-    , _totalXSteps(0)
-    , _totalYSteps(0)
-    , _xStepSize(1)
-    , _yStepSize(1)
-    , _targetXStep(0)
-    , _targetYStep(0)
-    , _currentYLine(0)
-    , _totalYLines(0)
-    , _xDirection(1)
+    , _scanAlongY(false)
     , _pointScan(false)
     , _lineScanActive(false)
+    , _totalFastSteps(0)
+    , _totalSlowSteps(0)
+    , _fastStepSize(1)
+    , _slowStepSize(1)
+    , _targetFastStep(0)
+    , _targetSlowStep(0)
+    , _currentLine(0)
+    , _totalLines(0)
     , _dwellStartMs(0)
     , _settleStartMs(0)
     , _lastFieldValue(NAN)
     , _lastFieldUpdateMs(0)
-    , _nextLineSampleX(0)
+    , _nextLineSample(0)
     , _dwellFieldSum(0)
     , _dwellSampleCount(0)
     , _outputHead(0)
@@ -85,20 +86,20 @@ void Scanner::update()
             _y->setSpeed(_speed);
             if (_lineScanActive)
             {
-                _phase = PHASE_LINE_X;
-                _x->moveTo(_totalXSteps);
-                _nextLineSampleX = 0;  // 从原点开始采样
+                _phase = PHASE_LINE_FAST;
+                _fast()->moveTo(_totalFastSteps);
+                _nextLineSample = 0;  // 从原点开始采样
             }
             else
             {
-                _phase = PHASE_MOVE_X;
-                _x->moveTo(0);
+                _phase = PHASE_MOVE_FAST;
+                _fast()->moveTo(0);
             }
         }
         break;
 
-    case PHASE_MOVE_X:
-        if (!_x->isMoving())
+    case PHASE_MOVE_FAST:
+        if (!_fast()->isMoving())
         {
             _dwellStartMs = millis();
             _dwellFieldSum = 0.0f;
@@ -123,34 +124,34 @@ void Scanner::update()
                     : _lastFieldValue;
                 _emitData(false, 0, avgField);
 
-                _targetXStep += _xDirection * _xStepSize;
+                _targetFastStep += _fastStepSize;
 
-                // X 轴回零单向扫描：始终正向移动，_xDirection 恒为 1
-                if (_targetXStep > _totalXSteps)
+                // 快速轴回零单向扫描：始终正向移动
+                if (_targetFastStep > _totalFastSteps)
                 {
-                    _phase = PHASE_STEP_Y;
-                    _currentYLine++;
-                    if (_currentYLine >= _totalYLines)
+                    _phase = PHASE_STEP_SLOW;
+                    _currentLine++;
+                    if (_currentLine >= _totalLines)
                     {
                         _completeScan();
                     }
                     else
                     {
-                        _targetYStep += _yStepSize;
-                        _y->moveTo(_targetYStep);
+                        _targetSlowStep += _slowStepSize;
+                        _slow()->moveTo(_targetSlowStep);
                     }
                 }
                 else
                 {
-                    _phase = PHASE_MOVE_X;
-                    _x->moveTo(_targetXStep);
+                    _phase = PHASE_MOVE_FAST;
+                    _fast()->moveTo(_targetFastStep);
                 }
             }
         }
         break;
 
-    case PHASE_STEP_Y:
-        if (!_y->isMoving())
+    case PHASE_STEP_SLOW:
+        if (!_slow()->isMoving())
         {
             _settleStartMs = millis();
             _phase = PHASE_SETTLE;
@@ -158,91 +159,90 @@ void Scanner::update()
         break;
 
     case PHASE_SETTLE:
-        // Y走完后等150ms让X电机机械振荡衰减再反转，避免三声连续冲击
+        // 慢速轴走完后等150ms让快速轴电机机械振荡衰减再反转，避免三声连续冲击
         if (millis() - _settleStartMs >= SETTLE_MS)
         {
-            // 线扫描与点扫描统一：X轴快速返回零点，下一行重新正向扫描
+            // 线扫描与点扫描统一：快速轴快速返回零点，下一行重新正向扫描
             // 单向扫描消除蛇形锯齿，且返回期间不采集数据
-            _phase = PHASE_X_RETURN;
-            _x->setSpeed(_speed);
-            _x->moveTo(0);
+            _phase = PHASE_FAST_RETURN;
+            _fast()->setSpeed(_speed);
+            _fast()->moveTo(0);
         }
         break;
 
-    case PHASE_X_RETURN:
-        // X轴快速返回零点，期间不采集数据
-        if (!_x->isMoving())
+    case PHASE_FAST_RETURN:
+        // 快速轴快速返回零点，期间不采集数据
+        if (!_fast()->isMoving())
         {
             // 等待机械稳定后再反转方向，避免未完全归零就开始正转记录数据
             _settleStartMs = millis();
-            _phase = PHASE_X_RETURN_SETTLE;
+            _phase = PHASE_FAST_RETURN_SETTLE;
         }
         break;
 
-    case PHASE_X_RETURN_SETTLE:
-        // X归零后等待机械振荡衰减再正转，避免带着残余动量开始扫描
+    case PHASE_FAST_RETURN_SETTLE:
+        // 快速轴归零后等待机械振荡衰减再正转，避免带着残余动量开始扫描
         if (millis() - _settleStartMs >= SETTLE_MS)
         {
-            _x->setSpeed(_speed);
-            _xDirection = 1;
+            _fast()->setSpeed(_speed);
             if (_lineScanActive)
             {
                 // 线扫描：返回零点后开始下一行正向扫描
-                _phase = PHASE_LINE_X;
-                _x->moveTo(_totalXSteps);
-                _nextLineSampleX = 0;
+                _phase = PHASE_LINE_FAST;
+                _fast()->moveTo(_totalFastSteps);
+                _nextLineSample = 0;
             }
             else
             {
                 // 点扫描：返回零点后进入逐点移动
-                _targetXStep = 0;
-                _phase = PHASE_MOVE_X;
-                _x->moveTo(0);
+                _targetFastStep = 0;
+                _phase = PHASE_MOVE_FAST;
+                _fast()->moveTo(0);
             }
         }
         break;
 
-    case PHASE_LINE_X:
+    case PHASE_LINE_FAST:
         {
-            // X轴回零单向扫描：始终正向采集，行间由 PHASE_X_RETURN 快速返回
+            // 快速轴回零单向扫描：始终正向采集，行间由 PHASE_FAST_RETURN 快速返回
             // 基于位置的追赶采样：每帧 while(true) 追赶所有已被电机越过的网格位置，
-            // 确保每个 _xStepSize 网格点都有数据，不依赖定时器也不遗漏
+            // 确保每个 _fastStepSize 网格点都有数据，不依赖定时器也不遗漏
             //
             // 现场值过期保护：若传感器超过 FIELD_TIMEOUT_MS 未更新（如 NAN 跳过），
             // 暂停发射等待传感器恢复，避免过期值污染多个网格点
             if (millis() - _lastFieldUpdateMs > FIELD_TIMEOUT_MS)
                 break;
 
-            long curX = _x->getPosition();
+            long curFast = _fast()->getPosition();
             while (true)
             {
-                if (curX < _nextLineSampleX) break;
+                if (curFast < _nextLineSample) break;
 
-                _emitData(true, _nextLineSampleX, _lastFieldValue);
-                _nextLineSampleX += _xStepSize;
+                _emitData(true, _nextLineSample, _lastFieldValue);
+                _nextLineSample += _fastStepSize;
 
-                if (_nextLineSampleX > _totalXSteps)
+                if (_nextLineSample > _totalFastSteps)
                 {
-                    _nextLineSampleX = _totalXSteps + 1;
+                    _nextLineSample = _totalFastSteps + 1;
                     break;
                 }
             }
 
-            if (!_x->isMoving())
+            if (!_fast()->isMoving())
             {
-                _phase = PHASE_STEP_Y;
-                _currentYLine++;
-                if (_currentYLine >= _totalYLines)
+                _phase = PHASE_STEP_SLOW;
+                _currentLine++;
+                if (_currentLine >= _totalLines)
                 {
                     _completeScan();
                 }
                 else
                 {
-                    if (_currentYLine == _totalYLines - 1)
-                        _targetYStep = _totalYSteps;
+                    if (_currentLine == _totalLines - 1)
+                        _targetSlowStep = _totalSlowSteps;
                     else
-                        _targetYStep += _yStepSize;
-                    _y->moveTo(_targetYStep);
+                        _targetSlowStep += _slowStepSize;
+                    _slow()->moveTo(_targetSlowStep);
                 }
             }
         }
@@ -306,10 +306,10 @@ float Scanner::getProgress() const
     if (_phase == PHASE_IDLE) return 0.0f;
     if (_phase == PHASE_COMPLETE) return 1.0f;
     if (_totalPoints <= 0) return 0.0f;
-    if (_xStepSize <= 0 || _yStepSize <= 0) return 0.0f;
+    if (_fastStepSize <= 0 || _slowStepSize <= 0) return 0.0f;
 
-    long completedPoints = _currentYLine * ((_totalXSteps / _xStepSize) + 1)
-                         + (_targetXStep >= 0 ? _targetXStep : 0) / _xStepSize;
+    long completedPoints = _currentLine * ((_totalFastSteps / _fastStepSize) + 1)
+                         + (_targetFastStep >= 0 ? _targetFastStep : 0) / _fastStepSize;
     if (completedPoints > _totalPoints) completedPoints = _totalPoints;
     return (float)completedPoints / (float)_totalPoints;
 }
@@ -398,6 +398,7 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     float resX = _parseFloat(cmd, "resx", _parseFloat(cmd, "res", _resolution));
     float resY = _parseFloat(cmd, "resy", _parseFloat(cmd, "res", _resolution));
     float spd = _parseFloat(cmd, "speed", _speed);
+    String dirStr = _parseStr(cmd, "dir");
 
     if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
     if (y1 < 0) y1 = _parseFloat(cmd, "y", _platformY);
@@ -412,25 +413,31 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
 
     setSpeed(spd);
 
-    _totalXSteps = _mmToSteps(x1 - x0, _stepsPerMmX);
-    _totalYSteps = _mmToSteps(y1 - y0, _stepsPerMmY);
-    _xStepSize = _mmToSteps(resX, _stepsPerMmX);
-    _yStepSize = _mmToSteps(resY, _stepsPerMmY);
+    _scanAlongY = (dirStr == "y");
 
-    if (_xStepSize < 1) _xStepSize = 1;
-    if (_yStepSize < 1) _yStepSize = 1;
+    long xSteps = _mmToSteps(x1 - x0, _stepsPerMmX);
+    long ySteps = _mmToSteps(y1 - y0, _stepsPerMmY);
+    long xStep = _mmToSteps(resX, _stepsPerMmX);
+    long yStep = _mmToSteps(resY, _stepsPerMmY);
 
-    // X 总步数截断到步进网格，消除锯齿状错位
-    _totalXSteps = (_totalXSteps / _xStepSize) * _xStepSize;
-    if (_totalXSteps == 0) _totalXSteps = _xStepSize;
+    if (xStep < 1) xStep = 1;
+    if (yStep < 1) yStep = 1;
 
-    _totalYLines = (_totalYSteps / _yStepSize) + 1;
-    _totalPoints = _totalYLines * ((_totalXSteps / _xStepSize) + 1);
+    _totalFastSteps = _scanAlongY ? ySteps : xSteps;
+    _totalSlowSteps = _scanAlongY ? xSteps : ySteps;
+    _fastStepSize = _scanAlongY ? yStep : xStep;
+    _slowStepSize = _scanAlongY ? xStep : yStep;
 
-    _targetXStep = 0;
-    _targetYStep = 0;
-    _currentYLine = 0;
-    _xDirection = 1;
+    // 快速轴总步数截断到步进网格，消除锯齿状错位（慢速轴不截断，末行钳位）
+    _totalFastSteps = (_totalFastSteps / _fastStepSize) * _fastStepSize;
+    if (_totalFastSteps == 0) _totalFastSteps = _fastStepSize;
+
+    _totalLines = (_totalSlowSteps / _slowStepSize) + 1;
+    _totalPoints = _totalLines * ((_totalFastSteps / _fastStepSize) + 1);
+
+    _targetFastStep = 0;
+    _targetSlowStep = 0;
+    _currentLine = 0;
     _pointScan = !isLineScan;
     _lineScanActive = isLineScan;
 
@@ -603,38 +610,44 @@ void Scanner::_cmdWifi(const String& cmd)
     }
 }
 
-void Scanner::_emitData(bool useGridPosition, long xStepsOverride, float fieldValue)
+void Scanner::_emitData(bool useGridPosition, long fastStepsOverride, float fieldValue)
 {
-    // 优先使用调用者传入的目标网格位置（PHASE_LINE_X 追赶采样），
-    // 否则读取电机当前位置并对齐到分辨率网格
-    long xSteps;
+    // 优先使用调用者传入的目标网格位置（PHASE_LINE_FAST 追赶采样），
+    // 否则读取快速轴电机当前位置并对齐到分辨率网格
+    long fastSteps;
     if (useGridPosition)
     {
-        xSteps = xStepsOverride;  // 已经是网格对齐的位置
+        fastSteps = fastStepsOverride;  // 已经是网格对齐的位置
     }
     else
     {
-        xSteps = _x->getPosition();
+        fastSteps = _fast()->getPosition();
         // 将位置对齐到分辨率网格，确保采样点坐标落在预定网格上
-        if (_xStepSize > 0)
+        if (_fastStepSize > 0)
         {
-            long half = _xStepSize / 2;
-            if (xSteps >= 0)
-                xSteps = ((xSteps + half) / _xStepSize) * _xStepSize;
+            long half = _fastStepSize / 2;
+            if (fastSteps >= 0)
+                fastSteps = ((fastSteps + half) / _fastStepSize) * _fastStepSize;
             else
-                xSteps = -(((-xSteps + half) / _xStepSize) * _xStepSize);
+                fastSteps = -(((-fastSteps + half) / _fastStepSize) * _fastStepSize);
         }
     }
 
-    float x = _stepsToMm(xSteps, _stepsPerMmX);
+    float fastSpm = _scanAlongY ? _stepsPerMmY : _stepsPerMmX;
+    float slowSpm = _scanAlongY ? _stepsPerMmX : _stepsPerMmY;
 
-    // 线扫描时 Y 电机静止，直接用目标位置避免 getPosition() 的 ±1 步抖动
-    // 保证同行所有点 Y 坐标完全一致，热力图连续无隙
-    float y;
+    float fastMm = _stepsToMm(fastSteps, fastSpm);
+
+    // 线扫描时慢速轴电机静止，直接用目标位置避免 getPosition() 的 ±1 步抖动
+    // 保证同行所有点慢速轴坐标完全一致，热力图连续无隙
+    float slowMm;
     if (_lineScanActive)
-        y = _stepsToMm(_targetYStep, _stepsPerMmY);
+        slowMm = _stepsToMm(_targetSlowStep, slowSpm);
     else
-        y = _stepsToMm(_y->getPosition(), _stepsPerMmY);
+        slowMm = _stepsToMm(_slow()->getPosition(), slowSpm);
+
+    float x = _scanAlongY ? slowMm : fastMm;
+    float y = _scanAlongY ? fastMm : slowMm;
 
     float z = _stepsToMm(_z->getPosition(), _stepsPerMmZ);
 
