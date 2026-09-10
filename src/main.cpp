@@ -20,9 +20,9 @@
 #include "scanner.h"
 #include "wifi_server.h"
 
-static Stepper motorX(MOTOR_X_EN, MOTOR_X_STEP, MOTOR_X_DIR, MOTOR_LEDC_CH_X);
-static Stepper motorY(MOTOR_Y_EN, MOTOR_Y_STEP, MOTOR_Y_DIR, MOTOR_LEDC_CH_Y);
-static Stepper motorZ(MOTOR_Z_EN, MOTOR_Z_STEP, MOTOR_Z_DIR, MOTOR_LEDC_CH_Z);
+static Stepper motorX(MOTOR_ADDR_X, 'X');
+static Stepper motorY(MOTOR_ADDR_Y, 'Y');
+static Stepper motorZ(MOTOR_ADDR_Z, 'Z');
 static Scanner scanner;
 
 static bool           noiseEnabled = true;
@@ -91,14 +91,15 @@ void setup()
 
     noiseButton.begin();
 
+    Stepper::beginBus();  // 共用 UART1 总线,必须在各电机 begin() 前初始化
     motorX.begin();
     motorY.begin();
-    motorY.invertDirection(true);
+    motorY.invertDirection(MOTOR_Y_INVERTED);
     motorZ.begin();
     motorZ.enable();  // Z 轴开机即锁定，全程保持使能防止重力下坠
 
     scanner.begin(&motorX, &motorY, &motorZ);
-    scanner.setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    scanner.setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
     scanner.setWifiReconfigureCb([](const char* ssid, const char* pass, uint16_t port) {
         wifiServer.reconfigure(ssid, pass, port);
     });

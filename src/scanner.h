@@ -67,7 +67,7 @@ public:
     // 运行时配置（可通过命令动态修改）
     void setPlatformSize(float x, float y, float z);
     void setResolution(float mm);
-    void setSpeed(float freqHz);
+    void setSpeed(float mmPerSec);
 
     // 当前位置查询（mm，用于 OLED 显示）
     float getCurrentX() const;
@@ -104,7 +104,7 @@ private:
     // 平台参数
     float _platformX, _platformY, _platformZ;
     float _resolution;
-    float _speed;           // 扫描移动速度（Hz），同时也是返回速度
+    float _speed;           // 扫描移动速度（mm/s），同时也是返回速度
 
     // 扫描步数规划（角色坐标：fast=扫描轴，slow=步进轴）
     long _totalFastSteps, _totalSlowSteps;  // 快/慢轴总扫描步数

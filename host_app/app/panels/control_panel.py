@@ -160,11 +160,12 @@ class ControlPanel(QWidget):
         speed_label = QLabel("速度")
         grid.addWidget(speed_label, 1, 2)
         self._move_speed = DoubleSpinBox()
-        self._move_speed.setRange(10, 20000)
-        self._move_speed.setDecimals(0)
-        self._move_speed.setValue(500)
+        self._move_speed.setRange(0.5, 100)
+        self._move_speed.setDecimals(1)
+        self._move_speed.setSingleStep(1.0)
+        self._move_speed.setValue(10)
         self._move_speed.setSymbolVisible(False)
-        self._move_speed.setSuffix(" Hz")
+        self._move_speed.setSuffix(" mm/s")
         grid.addWidget(self._move_speed, 1, 3)
 
         layout.addLayout(grid)
@@ -231,7 +232,9 @@ class ControlPanel(QWidget):
         _add_spin("Y终点(mm)",    "y1", 100.0,   0.0,  999.0,  1, 2)
         _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.01,  10.0,  1, 4)
         _add_spin("Z位置(mm)",    "z",     0.0,  0.0,  999.0,  2, 0)
-        _add_spin("速度(Hz)",     "speed", 500, 10,  20000,  2, 2, is_int=True)
+        _add_spin("速度(mm/s)",  "speed", 10.0, 0.5, 100.0,  2, 2)
+        self._scan_spins["speed"].setDecimals(1)
+        self._scan_spins["speed"].setSingleStep(1.0)
         layout.addLayout(grid)
 
         btn_row = QHBoxLayout()
@@ -346,7 +349,7 @@ class ControlPanel(QWidget):
             z_mm=self._scan_spins["z"].value(),
             res_x_mm=self._scan_spins["resx"].value(),
             res_y_mm=self._scan_spins["resy"].value(),
-            speed_hz=self._scan_spins["speed"].value(),
+            speed_mmps=self._scan_spins["speed"].value(),
             dir="y" if along_y else "x",
         )
         self.scan_start.emit(cfg)

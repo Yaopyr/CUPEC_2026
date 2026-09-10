@@ -7,7 +7,8 @@
 //   2. 线扫描位置追赶采样 — 用纯软件计数器 _nextLineSample 决定采样时机，
 //      不依赖电机位置反馈或定时器，确保每个网格点都有数据且坐标精确
 //   3. 环形输出缓冲 — 解耦采样线程和发送线程，避免串口阻塞导致丢步
-//   4. Stepper 速度补偿 — 与 stepper.cpp moveTo() 保持一致，≤1000Hz不补偿，高速自动追加步数
+//   4. 闭环电机位置反馈 — Stepper 通过 UART 轮询编码器实时位置(0x36),
+//      到位校验超差报警,无需开环速度补偿
 
 #include "scanner.h"
 #include "filter.h"
@@ -21,7 +22,7 @@ Scanner::Scanner()
     , _platformY(SCAN_PLATFORM_Y_MM)
     , _platformZ(SCAN_PLATFORM_Z_MM)
     , _resolution(SCAN_DEFAULT_RESOLUTION_MM)
-    , _speed(MOTOR_DEFAULT_FREQ_HZ)
+    , _speed(MOTOR_DEFAULT_SPEED_MMPS)
     , _scanAlongY(false)
     , _pointScan(false)
     , _lineScanActive(false)
@@ -51,9 +52,9 @@ Scanner::Scanner()
     , _startStepsX(0)
     , _startStepsY(0)
     , _startStepsZ(0)
-    , _stepsPerMmX(MOTOR_STEPS_PER_MM_X)
-    , _stepsPerMmY(MOTOR_STEPS_PER_MM_Y)
-    , _stepsPerMmZ(MOTOR_STEPS_PER_MM_Z)
+    , _stepsPerMmX(MOTOR_PULSES_PER_MM)
+    , _stepsPerMmY(MOTOR_PULSES_PER_MM)
+    , _stepsPerMmZ(MOTOR_PULSES_PER_MM)
 {
 }
 
@@ -328,11 +329,11 @@ void Scanner::setResolution(float mm)
     _resolution = mm;
 }
 
-void Scanner::setSpeed(float freqHz)
+void Scanner::setSpeed(float mmPerSec)
 {
-    if (freqHz < MOTOR_MIN_FREQ_HZ) freqHz = MOTOR_MIN_FREQ_HZ;
-    if (freqHz > MOTOR_MAX_FREQ_HZ) freqHz = MOTOR_MAX_FREQ_HZ;
-    _speed = freqHz;
+    if (mmPerSec < MOTOR_MIN_SPEED_MMPS) mmPerSec = MOTOR_MIN_SPEED_MMPS;
+    if (mmPerSec > MOTOR_MAX_SPEED_MMPS) mmPerSec = MOTOR_MAX_SPEED_MMPS;
+    _speed = mmPerSec;
     if (_x) _x->setSpeed(_speed);
     if (_y) _y->setSpeed(_speed);
     if (_z) _z->setSpeed(_speed);
@@ -486,10 +487,10 @@ void Scanner::_cmdHome()
     _lineScanActive = false;
     _phase = PHASE_IDLE;
 
-    // 使用安全速度归零（≤1000Hz 时不启用速度补偿，避免补偿目标越过物理零位导致失步）
-    _x->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
-    _y->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
-    _z->setSpeed(MOTOR_DEFAULT_FREQ_HZ);
+    // 使用安全速度归零
+    _x->setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
+    _y->setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
+    _z->setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
 
     _x->enable();
     _y->enable();

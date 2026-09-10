@@ -183,182 +183,117 @@
 
 ---
 
-## 七、步进电机引脚
+## 七、闭环电机 UART 总线(ZDT_XS)
 
 ```cpp
-// EN=HIGH使能, LOW休眠; STEP上升沿触发; DIR=HIGH正转
-// X轴
-#define MOTOR_X_STEP  GPIO_NUM_11
-#define MOTOR_X_DIR   GPIO_NUM_12
-#define MOTOR_X_EN    GPIO_NUM_8
-// Y轴
-#define MOTOR_Y_STEP  GPIO_NUM_16
-#define MOTOR_Y_DIR   GPIO_NUM_17
-#define MOTOR_Y_EN    GPIO_NUM_15
-// Z轴
-#define MOTOR_Z_EN    GPIO_NUM_18
-#define MOTOR_Z_STEP  GPIO_NUM_21
-#define MOTOR_Z_DIR   GPIO_NUM_38
-```
-
-| 宏 | X轴 | Y轴 | Z轴 | 说明 |
-|----|-----|-----|-----|------|
-| `MOTOR_*_EN` | GPIO 8 | GPIO 15 | GPIO 18 | 使能引脚：**HIGH=使能，LOW=休眠**（掉电保持） |
-| `MOTOR_*_STEP` | GPIO 11 | GPIO 16 | GPIO 21 | 步进脉冲引脚：LEDC PWM 输出，**上升沿触发一步** |
-| `MOTOR_*_DIR` | GPIO 12 | GPIO 17 | GPIO 38 | 方向引脚：**HIGH=正转，LOW=反转** |
-
-**使能逻辑（重要）**：
-
-- 只有需要移动的电机轴才会被 enable（代码中 `_cmdMove` 只使能目标轴）
-- 电机**空闲时自动 disable**（释放电机，降低功耗和发热）
-- 扫描期间始终 enable
-- 该逻辑有利于：
-  1. 手动调整其他轴时不会锁定
-  2. 省电，减少电机驱动发热
-  3. 避免多轴同时 idle 电流的电磁干扰
-
----
-
-## 八、步进电机参数
-
-```cpp
-// STEPS_PER_MM = (200步/圈 × 细分) ÷ 导程(mm)
-// 当前值经实测校准: X=52.88步/mm, Y=557.3步/mm, Z=52.88步/mm
-#define MOTOR_STEPS_PER_MM_X   52.88f
-#define MOTOR_STEPS_PER_MM_Y   557.3f
-#define MOTOR_STEPS_PER_MM_Z   52.88f
-#define MOTOR_DEFAULT_FREQ_HZ  1000
-#define MOTOR_MIN_FREQ_HZ      10
-#define MOTOR_MAX_FREQ_HZ      20000
-#define MOTOR_ACCEL_START_HZ   200
-#define MOTOR_ACCEL_RAMP_MS    600   // S-Curve加速斜坡(ms)，高速自动延长~5000Hz/s
-#define MOTOR_DIR_SWITCH_DELAY_US  2000
-```
-
-### 8.1 每毫米步数（分开轴配置）
-
-| 宏 | 值 | 单位 | 说明 |
-|----|-----|------|------|
-| `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **X 轴**实际校准值 |
-| `MOTOR_STEPS_PER_MM_Y` | 557.3 | 步/mm | **Y 轴**实际校准值（高值因该轴使用了大减速比） |
-| `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **Z 轴**实际校准值 |
-
-**公式**：
-
-```
-STEPS_PER_MM = (200 步/圈 × 驱动器细分) ÷ 丝杆导程(mm)
-```
-
-例如：200 步/圈电机 + 1/4 微步 + 8mm 导程 = (200 × 4) ÷ 8 = 100 步/mm
-
-但实际值因机械公差而异，**必须实测校准**。
-
-**分轴设计的原因**：
-- 不同轴的丝杆导程可能不同（X/Z 用同一型号，Y 轴使用不同减速比的丝杆）
-- 各轴的驱动器微步设置可能不同
-- 扫描器在 `_mmToSteps()` 和 `_stepsToMm()` 中按轴使用对应值，确保每轴定位准确
-
-### 8.2 速度参数
-
-| 宏 | 值 | 单位 | 说明 |
-|----|-----|------|------|
-| `MOTOR_DEFAULT_FREQ_HZ` | 1000 | Hz | 默认步进频率（速度补偿临界点，≤1000 不补偿） |
-| `MOTOR_MIN_FREQ_HZ` | 10 | Hz | 最低允许频率（低于此值电机可能共振/爬行） |
-| `MOTOR_MAX_FREQ_HZ` | 20000 | Hz | 最高允许频率（**丢步临界频率 × 0.7**，留 30% 安全余量） |
-
-**频率与速度的关系**：
-
-$$
-速度(mm/s) = \frac{频率(Hz)}{STEPS\_PER\_MM}
-$$
-
-例如 X 轴 1000Hz → 1000 ÷ 52.88 ≈ 19.0 mm/s
-
-### 8.3 加速度参数（S-Curve）
-
-| 宏 | 值 | 单位 | 说明 |
-|----|-----|------|------|
-| `MOTOR_ACCEL_START_HZ` | 200 | Hz | **起始频率**：电机从静止可靠启动的最低频率。低于此值转矩不足可能丢步 |
-| `MOTOR_ACCEL_RAMP_MS` | 600 | ms | **S-Curve 加速/减速最短时间**：高速下自动延长（~5000 Hz/s 斜率）。也作为减速斜坡基准 |
-
-**S-Curve 速度曲线**（在 `stepper.cpp` 中实现）：
-
-```
-频率 ↑
-     │              ╱‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾╲
- f_target  ─ ─ ─ ─ ╱                                        ╲ ─ ─ ─ ─
-     │          ╱                                              ╲
-     │        ╱                                                  ╲
- f_start ─── ●                                                      ● ───
-     │    ╱                                                          ╲
-     │  ╱                                                              ╲
-     └────────────────────────────────────────────────────────────────────▶ 时间
-          ←── 加速区(≥600ms) ──→  ←── 匀速区 ──→  ←── S-Curve减速区 ──→
-```
-
-**smoothstep 公式**：$f(t) = 3t^2 - 2t^3$
-
-其中 $t$ 是从 0 到 1 的归一化时间。该函数在 $t=0$ 和 $t=1$ 处的一阶导数为零，确保**加速度的起点和终点均为零**，消除加速度突变导致的机械冲击。
-
-### 8.4 方向切换与减速
-
-| 宏 | 值 | 单位 | 说明 |
-|----|-----|------|------|
-| `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | μs | 方向切换后等待机械振荡衰减的延时 |
-
-**方向切换流程**（在 `stepper.cpp` 中）：
-
-```
-收到反向位移命令
-  → 停止 PWM
-  → 等待 MOTOR_DIR_SWITCH_DELAY_US（2ms，让机械振荡衰减）
-  → 切换 DIR 引脚
-  → S-Curve 加速至目标频率
-```
-
-**减速触发**（在 `stepper.cpp` 的 update() 巡航阶段动态计算）：
-
-```
-减速距离 = (rampDurationMs / 1000.0) × (actualFreqHz + MOTOR_ACCEL_START_HZ) / 2.0
-当 remaining ≤ decelDist 时触发 S-Curve 反向平滑减速
-```
-
----
-
-## 九、LEDC PWM 配置
-
-```cpp
-#define MOTOR_LEDC_RESOLUTION  8
-#define MOTOR_LEDC_DUTY_50     (1 << (MOTOR_LEDC_RESOLUTION - 1))
-// 8-bit分辨率 = 80MHz ÷ 256级 = 312.5kHz基础频率
-// 对比14-bit分辨率(4882.8Hz基础)，频率精度提升约16倍
-#define MOTOR_LEDC_CH_X        0
-#define MOTOR_LEDC_CH_Y        1
-#define MOTOR_LEDC_CH_Z        2
+// 三轴共用 UART1 总线:ESP32 TX 并接各电机 R/A/H(RX),
+// 各电机 T/B/L(TX) 经肖特基二极管隔离后并接 ESP32 RX(共阴极,4.7kΩ 上拉)
+#define MOTOR_UART_TX       GPIO_NUM_11
+#define MOTOR_UART_RX       GPIO_NUM_12
+#define MOTOR_UART_BAUD     115200
+#define MOTOR_ADDR_X        0x01
+#define MOTOR_ADDR_Y        0x02
+#define MOTOR_ADDR_Z        0x03
+#define MOTOR_Y_INVERTED    true    // Y 轴机械安装反向,坐标取反(沿用开环版设置)
 ```
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
-| `MOTOR_LEDC_RESOLUTION` | 8 | 8-bit 分辨率（0 ~ 255） |
-| `MOTOR_LEDC_DUTY_50` | 128 | 50% 占空比（= 2^7） |
-| `MOTOR_LEDC_CH_X` | 0 | X 轴电机使用的 LEDC 硬件通道 |
-| `MOTOR_LEDC_CH_Y` | 1 | Y 轴电机使用的 LEDC 硬件通道 |
-| `MOTOR_LEDC_CH_Z` | 2 | Z 轴电机使用的 LEDC 硬件通道 |
+| `MOTOR_UART_TX` | GPIO 11 | UART1 发送：并接三个电机的 R/A/H（电机侧 RX） |
+| `MOTOR_UART_RX` | GPIO 12 | UART1 接收：三个电机的 T/B/L（电机侧 TX）经肖特基二极管后并接入此脚 |
+| `MOTOR_UART_BAUD` | 115200 | 波特率，**固定 115200**，需与电机驱动器设置一致 |
+| `MOTOR_ADDR_X` | 0x01 | X 轴电机地址 |
+| `MOTOR_ADDR_Y` | 0x02 | Y 轴电机地址 |
+| `MOTOR_ADDR_Z` | 0x03 | Z 轴电机地址 |
+| `MOTOR_Y_INVERTED` | true | Y 轴机械安装反向，软件坐标取反（true=取反，false=不取反） |
 
-**设计考虑**：
+**总线硬件接线**：
 
-- ESP32-S3 有 8 个 LEDC 通道，此处使用 0/1/2，互不冲突
-- 8-bit 分辨率 + 50% 占空比 = 标准方波，驱动步进电机驱动器
-- 频率通过 `ledcChangeFrequency()` 实时调整，实现加减速
-- **三个电机通道独立**，可同时以不同频率运行
+- 三轴电机共用 ESP32-S3 的 **UART1**
+- **发送方向**：ESP32 TX（GPIO11）**并接**三个电机的 R/A/H 引脚（电机 RX），命令按地址分发
+- **接收方向**：各电机的 T/B/L 引脚（电机 TX）各串一个**肖特基二极管**（**阳极在电机 TX 侧，阴极并接**在一起）后接 ESP32 RX（GPIO12），防止多机应答时总线冲突
+- GPIO12 需 **4.7kΩ 上拉至 3.3V**（二极管隔离后 RX 空闲电平由上拉维持）
+- 所有电机与 ESP32 **共地**
+
+**地址设置**：
+
+- 电机地址在**屏幕菜单的 `ID_Addr` 项**中设置：X=1，Y=2，Z=3
+- 命令帧按地址寻址，总线上只有目标电机会响应/执行
+
+**引脚释放说明**：原开环方案的 EN/STEP/DIR 引脚（GPIO8/15/16/17/18/21/38）已**全部释放，不再需要**，可供其他功能复用。
+
+---
+
+## 八、闭环电机参数
+
+```cpp
+// GX28-T6*4: 16 细分 = 3200 脉冲/圈,丝杆导程 4mm → 800 脉冲/mm
+#define MOTOR_PULSES_PER_REV      3200
+#define MOTOR_PULSES_PER_MM       800.0f
+#define MOTOR_DEFAULT_SPEED_MMPS  10.0f   // ≈150 RPM
+#define MOTOR_MIN_SPEED_MMPS      0.5f    // ≈7.5 RPM
+#define MOTOR_MAX_SPEED_MMPS      100.0f  // =1500 RPM,上限 3000 留安全余量
+#define MOTOR_ACCEL_LEVEL         240     // 加减速档位:每(256-档)×50µs 变化 1RPM;0=直接启动
+#define MOTOR_POS_POLL_MS         12      // 运动中实时位置轮询间隔(线扫追赶采样用)
+#define MOTOR_STATUS_POLL_MS      30      // 到位标志轮询间隔
+#define MOTOR_UART_RX_TIMEOUT_MS  25      // 单次查询应答总超时
+#define MOTOR_POS_TOL_PULSES      80      // 到位校验容差 0.1mm,超差报警
+#define MOTOR_MAX_RETRY           1       // 堵转保护解除后自动重发次数
+```
+
+### 8.1 脉冲与行程换算
+
+| 宏 | 值 | 单位 | 说明 |
+|----|-----|------|------|
+| `MOTOR_PULSES_PER_REV` | 3200 | 脉冲/圈 | 16 细分下的电机每圈脉冲数（200 × 16 = 3200） |
+| `MOTOR_PULSES_PER_MM` | 800.0 | 脉冲/mm | 每毫米行程对应脉冲数（3200 ÷ 4mm 导程），**三轴相同** |
+
+**公式**：
+
+```
+PULSES_PER_MM = MOTOR_PULSES_PER_REV ÷ 丝杆导程(mm) = 3200 ÷ 4 = 800
+```
+
+GX28-T6*4 电机三轴规格一致，且闭环编码器实时反馈保证定位精度，**无需像开环方案那样逐轴实测校准 STEPS_PER_MM**。
+
+### 8.2 速度参数（单位：mm/s）
+
+| 宏 | 值 | 单位 | 说明 |
+|----|-----|------|------|
+| `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | mm/s | 默认移动速度（≈150 RPM） |
+| `MOTOR_MIN_SPEED_MMPS` | 0.5 | mm/s | 最低允许速度（≈7.5 RPM） |
+| `MOTOR_MAX_SPEED_MMPS` | 100.0 | mm/s | 最高允许速度（=1500 RPM；驱动器上限 3000 RPM，留安全余量） |
+
+**速度换算公式**：
+
+```
+RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
+```
+
+例如：10 mm/s × 15 = 150 RPM；100 mm/s × 15 = 1500 RPM。
+
+**注意**：速度单位已从开环方案的 Hz（脉冲/秒）改为 **mm/s**，命令中的 `speed` 参数同步按 mm/s 解释。
+
+### 8.3 加减速与轮询参数
+
+| 宏 | 值 | 单位 | 说明 |
+|----|-----|------|------|
+| `MOTOR_ACCEL_LEVEL` | 240 | 档 | **驱动器内部加减速档位**：每 (256 − 档) × 50µs 速度变化 1RPM；0=直接启动（无加减速） |
+| `MOTOR_POS_POLL_MS` | 12 | ms | 运动中实时位置轮询间隔（线扫追赶采样用） |
+| `MOTOR_STATUS_POLL_MS` | 30 | ms | 到位标志轮询间隔 |
+| `MOTOR_UART_RX_TIMEOUT_MS` | 25 | ms | 单次查询应答总超时 |
+| `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 到位校验容差，80 脉冲 = 0.1mm，超差报警 |
+| `MOTOR_MAX_RETRY` | 1 | 次 | 堵转保护解除后自动重发命令次数 |
+
+**加减速说明**：加减速由**驱动器内部梯形曲线**完成，MCU 只下发目标速度与档位，**不再有 MCU 侧 S-Curve**。档位越低加减速越平缓（加减速时间越长），档位 0 表示直接启动/停止。
 
 ---
 
 ## 十、扫描平台参数
 
 ```cpp
-// 单程距离(mm) = 平台尺寸 × MOTOR_STEPS_PER_MM(52.88) 步
-// X: 100 × 52.88 = 5288步 | Y: 100 × 557.3 = 55730步 | Z: 186 × 52.88 = 9836步
+// 单程距离(脉冲) = 平台尺寸(mm) × MOTOR_PULSES_PER_MM(800)
+// X: 100 × 800 = 80000脉冲 | Y: 100 × 800 = 80000脉冲 | Z: 186 × 800 = 148800脉冲
 #define SCAN_PLATFORM_X_MM     100.0f
 #define SCAN_PLATFORM_Y_MM     100.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
@@ -453,8 +388,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 修改项 | 需要同步修改 |
 |--------|-------------|
 | `ADC_GAIN` | **必须**同步修改 `ADC_FSR_VOLTAGE` |
-| `MOTOR_STEPS_PER_MM_*` | 重新校准 `SCAN_PLATFORM_*_MM`（步数变了，实际行程也变了） |
-| `MOTOR_ACCEL_START_HZ` | 可能需要调整 `MOTOR_ACCEL_RAMP_MS` |
+| `MOTOR_ACCEL_LEVEL` | 档位越低加减速越平缓，**大负载建议 200~240**；改档位无需联动其他参数 |
 | `TMR_SENSITIVITY` | 无需联动，但建议用标准磁场验证 |
 
 ### 运行时动态修改
@@ -463,7 +397,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 
 | 参数 | 命令 |
 |------|------|
-| 扫描速度 | `scan_point`/`scan_line`/`move` 中的 `speed` 参数 |
+| 扫描速度（mm/s） | `scan_point`/`scan_line`/`move` 中的 `speed` 参数（单位 mm/s） |
 | 扫描分辨率 | `scan_point`/`scan_line` 中的 `res` 参数 |
 | 平台限位 | `{"cmd":"config","x":...,"y":...,"z":...}` |
 
@@ -488,20 +422,22 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | OLED | `SCREEN_WIDTH` | 128 | px | 固定 |
 | OLED | `SCREEN_HEIGHT` | 64 | px | 固定 |
 | OLED | `OLED_ADDR` | 0x3C | hex | 硬件 |
-| 电机引脚 | `MOTOR_X_EN/STEP/DIR` | 8/11/12 | GPIO | 引脚 |
-| 电机引脚 | `MOTOR_Y_EN/STEP/DIR` | 15/16/17 | GPIO | 引脚 |
-| 电机引脚 | `MOTOR_Z_EN/STEP/DIR` | 18/21/38 | GPIO | 引脚 |
-| 电机参数 | `MOTOR_STEPS_PER_MM_X` | 52.88 | 步/mm | **必校准** |
-| 电机参数 | `MOTOR_STEPS_PER_MM_Y` | 557.3 | 步/mm | **必校准** |
-| 电机参数 | `MOTOR_STEPS_PER_MM_Z` | 52.88 | 步/mm | **必校准** |
-| 电机参数 | `MOTOR_DEFAULT_FREQ_HZ` | 1000 | Hz | 推荐值 |
-| 电机参数 | `MOTOR_MIN_FREQ_HZ` | 10 | Hz | 限制 |
-| 电机参数 | `MOTOR_MAX_FREQ_HZ` | 20000 | Hz | **需校准** |
-| 电机参数 | `MOTOR_ACCEL_START_HZ` | 200 | Hz | **需校准** |
-| 电机参数 | `MOTOR_ACCEL_RAMP_MS` | 600 | ms | 性能调优 |
-| 电机参数 | `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | μs | 性能调优 |
-| LEDC | `MOTOR_LEDC_RESOLUTION` | 8 | bit | 固定 |
-| LEDC | `MOTOR_LEDC_CH_X/Y/Z` | 0/1/2 | — | 固定 |
+| 电机总线 | `MOTOR_UART_TX` | GPIO 11 | — | 引脚 |
+| 电机总线 | `MOTOR_UART_RX` | GPIO 12 | — | 引脚 |
+| 电机总线 | `MOTOR_UART_BAUD` | 115200 | bps | 固定 |
+| 电机总线 | `MOTOR_ADDR_X/Y/Z` | 1/2/3 | hex | 硬件 |
+| 电机总线 | `MOTOR_Y_INVERTED` | true | bool | 硬件 |
+| 电机参数 | `MOTOR_PULSES_PER_REV` | 3200 | 脉冲/圈 | 推荐值 |
+| 电机参数 | `MOTOR_PULSES_PER_MM` | 800.0 | 脉冲/mm | 推荐值 |
+| 电机参数 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | mm/s | 推荐值 |
+| 电机参数 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | mm/s | 限制 |
+| 电机参数 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | mm/s | 限制 |
+| 电机参数 | `MOTOR_ACCEL_LEVEL` | 240 | 档 | 推荐值 |
+| 电机参数 | `MOTOR_POS_POLL_MS` | 12 | ms | 性能调优 |
+| 电机参数 | `MOTOR_STATUS_POLL_MS` | 30 | ms | 性能调优 |
+| 电机参数 | `MOTOR_UART_RX_TIMEOUT_MS` | 25 | ms | 性能调优 |
+| 电机参数 | `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 限制 |
+| 电机参数 | `MOTOR_MAX_RETRY` | 1 | 次 | 性能调优 |
 | 平台 | `SCAN_PLATFORM_X_MM` | 100.0 | mm | **必校准** |
 | 平台 | `SCAN_PLATFORM_Y_MM` | 100.0 | mm | **必校准** |
 | 平台 | `SCAN_PLATFORM_Z_MM` | 186.0 | mm | **必校准** |
@@ -511,7 +447,5 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 定时 | `DATA_SEND_INTERVAL_MS` | 100 | ms | 性能调优 |
 | WiFi | `WIFI_TCP_PORT` | 8888 | — | 固定 |
 | 缓冲 | `OUTPUT_BUFFER_SIZE` | 256 | 条 | 性能调优 |
-| 补偿 | `MOTOR_COMPENSATION_1000_2500` | 0.050 | 比例 | **需校准** |
-| 补偿 | `MOTOR_COMPENSATION_OVER_2500` | 0.043 | 比例 | **需校准** |
 | 滤波 | `FILTER_WINDOW_SIZE_DEFECT` | 3 | 样本 | 暗伤模式 |
 | 滤波 | `FILTER_WINDOW_MAX` | 8 | 样本 | 固定 |

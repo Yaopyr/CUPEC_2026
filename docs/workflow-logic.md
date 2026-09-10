@@ -12,7 +12,7 @@
 4. [主循环架构](#4-主循环架构)
 5. [传感器子系统](#5-传感器子系统)
 6. [滤波子系统](#6-滤波子系统)
-7. [步进电机子系统](#7-步进电机子系统)
+7. [闭环电机子系统(ZDT_XS UART)](#7-闭环电机子系统zdt_xs-uart)
 8. [扫描控制子系统](#8-扫描控制子系统)
 9. [通信子系统](#9-通信子系统)
 10. [显示子系统](#10-显示子系统)
@@ -65,17 +65,11 @@ ESP32-S3-WROOM-1-N16R8
 │   └── AIN0-AIN1 差分输入 ─── TMR265x VOUT3-VREF3
 ├── I2C0 (Wire):  GPIO14=SDA, GPIO13=SCL ── SSD1306 OLED (0x3C)
 ├── GPIO4  (INPUT_PULLUP) ─── SW1 降噪切换按钮 (按下→GND)
-├── GPIO8  ─── X轴 EN   (HIGH=使能, LOW=休眠)
-├── GPIO11 ─── X轴 STEP (LEDC_CH0, 50%占空比PWM)
-├── GPIO12 ─── X轴 DIR  (HIGH=正转, LOW=反转)
-├── GPIO15 ─── Y轴 EN
-├── GPIO16 ─── Y轴 STEP (LEDC_CH1)
-├── GPIO17 ─── Y轴 DIR
-├── GPIO18 ─── Z轴 EN
-├── GPIO21 ─── Z轴 STEP (LEDC_CH2)
-├── GPIO38 ─── Z轴 DIR
+├── UART1 (Serial1): GPIO11=TX, GPIO12=RX ─── ZDT 闭环电机总线(地址1=X, 2=Y, 3=Z)
 └── UART0  ─── USB CDC 虚拟串口 + 物理 TX/RX
 ```
+
+**电机总线接线**：ESP32 TX(GPIO11) 并接三台电机的 RX；各电机 TX 经肖特基二极管隔离后并接 ESP32 RX(GPIO12,共阴极),GPIO12 需 4.7kΩ 上拉。
 
 ### 2.2 双 I2C 总线设计
 
@@ -135,15 +129,17 @@ ESP32-S3-WROOM-1-N16R8
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
-│ motorX.begin()               │  配置 EN/STEP/DIR 引脚
-│ motorY.begin()               │  ledcSetup + ledcAttachPin
-│ motorY.invertDirection(true) │  Y轴方向反转
-│ motorZ.begin()               │
+│ Stepper::beginBus()          │  初始化共用 UART1 总线 (115200 8N1)
+│ motorX.begin()               │  各电机: 0x1F 在线检测
+│ motorY.begin()               │        + 0x3B 校准检查
+│ motorY.invertDirection(true) │        + 0x0A 位置清零; Y轴坐标取反
+│ motorZ.begin()               │  begin 失败不阻塞,标记离线
+│ motorZ.enable()              │  Z轴开机即锁定,防重力下坠
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
 │ scanner.begin(&X, &Y, &Z)   │  注入电机指针
-│ scanner.setSpeed(1000Hz)     │
+│ scanner.setSpeed(10mm/s)     │
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
@@ -155,7 +151,7 @@ ESP32-S3-WROOM-1-N16R8
           进入 loop()
 ```
 
-**关键注意点**：如果 ADS1115 初始化失败（`isConnected() == false`），程序会打印 ERROR 信息，每 30 秒重试一次。Z 轴电机开机即锁定，OLED 先于 WiFi 初始化——即使传感器失败也能看到启动画面，方便排查。
+**关键注意点**：如果 ADS1115 初始化失败（`isConnected() == false`），程序会打印 ERROR 信息，每 30 秒重试一次。电机 `begin()` 失败（0x1F 无应答）不阻塞启动，只打印 ERROR 并标记离线——离线电机的 `moveTo` 直接视为到达，扫描状态机不会死等。Z 轴电机开机即使能锁定（防重力下坠），OLED 先于 WiFi 初始化——即使传感器失败也能看到启动画面，方便排查。
 
 ---
 
@@ -218,8 +214,11 @@ loop() 单次迭代
 | 普通模式显示刷新 | 200ms | `now - lastDisplayTime >= 200` |
 | 扫描模式显示刷新 | 200ms | 同上 |
 | 扫描线采样 | 每个网格点 | 位置追赶采样：当前位置到达下一个整数网格点 |
-| 电机 LEDC 频率更新 | ≥20ms 节流 | `now - _lastLedcSetUs >= 20000` |
+| 电机到位状态轮询 | 30ms（仅运动中） | 0x3A，`now - _lastStatusPollMs >= 30` |
+| 电机实时位置轮询 | 12ms（仅运动中） | 0x36，线扫追赶采样用，`now - _lastPosPollMs >= 12` |
 | 按钮消抖 | 50ms | `now - _lastDebounceTime > 50` |
+
+> 电机轮询走共用 UART1 总线：每次 `Stepper::update()` 最多发起一次 UART 事务（状态轮询优先，其次位置轮询）；单次查询典型耗时 2-5ms，应答总超时 25ms。
 
 ---
 
@@ -294,119 +293,99 @@ setEnabled(false)
 
 ---
 
-## 7. 步进电机子系统
+## 7. 闭环电机子系统（ZDT_XS UART）
+
+三轴 ZDT_XS 闭环步进驱动器挂在同一条 UART 总线上：MCU 只负责下发位置命令并轮询到位，速度规划与电机闭环全部由驱动器内部完成。MCU 侧不再有 LEDC PWM、S-Curve 与速度补偿。
 
 ### 7.1 驱动方式
 
-每个步进电机由三个 GPIO 控制：
+三轴共用 UART1（Serial1，115200 8N1），靠从机地址区分（1=X，2=Y，3=Z）。帧格式为 `[地址][功能码][参数...][0x6B]`，帧尾固定 `0x6B`。主要命令：
 
-| 信号 | 功能 | 实现方式 |
-|------|------|---------|
-| EN | 使能 | `digitalWrite(HIGH/LOW)` |
-| DIR | 方向 | `digitalWrite(HIGH/LOW)` |
-| STEP | 脉冲序列 | LEDC PWM (8-bit 分辨率, 50% 占空比) |
+| 命令 | 帧内容 | 说明 |
+|------|--------|------|
+| 位置运动 | `0xFD 方向 RPM 加减速档 脉冲数` | 运动模式 0（相对上一输入目标），同步标志 0（立即执行） |
+| 停止 | `FE 98 00` | 立即停止 |
+| 使能 | `F3 AB 01 / 00` | 01=使能锁定，00=松轴 |
+| 位置清零 | `0A 6D` | 上电位置定义为软件零点 |
+| 解除堵转保护 | `0E 52` | 保护触发后恢复 |
+| 状态标志 | `0x3A` | bit1 已到达 / bit2 堵转 / bit3 堵转保护触发 |
+| 实时位置 | `0x36` | 编码器位置（65536 单位/圈，16 细分下 = 20.48 单位/脉冲） |
 
-### 7.2 LEDC 频率校准
+**模式 0 参考同步**：位置命令固定用运动模式 0（相对"上一输入目标"），每次发运动命令前先读 `0x33`（目标位置寄存器）同步参考点，消除"停车是否改写目标寄存器"的不确定性；读不到时按软件位置推算，总线偶发错误也能走。
 
-由于 8-bit 分辨率下 LEDC 分频器取整，实际输出频率与请求频率存在偏差：
+### 7.2 坐标映射
 
-```
-f_actual = 80MHz / (round(80MHz / (f_request × 256)) × 256)
-```
-
-系统以 `_actualFreqHz` 追踪真实输出频率，用于步数积分的精确计算。
-
-LEDC 频率更新有 **20ms 最小间隔节流**，避免频繁调用 `ledcChangeFrequency()` 产生 PWM 毛刺脉冲。
-
-### 7.3 速度曲线（S-Curve）
-
-完整运动过程分为以下阶段：
+软件坐标 `s`（scanner 看到的脉冲坐标）与驱动器坐标 `q` 的换算：
 
 ```
-        频率
-         ▲
-    f_target ┤          ╭──────────────╮
-             │        ╱                ╲
-             │      ╱   S-Curve         ╲  S-Curve
-             │    ╱    加速              ╲  减速
-    f_start  ├──╱                        ╲──┤
-             │                              │
-        0    ├──────────────────────────────┼──► 时间
-             │  加速区   │   巡航区   │减速区│
-
-             smoothstep(t) = 3t² - 2t³
-             一阶导数在 t=0 和 t=1 处为零 → 加速度平滑过渡
+q = _coordOffset + _dirSign × s
 ```
 
-### 7.4 运动状态机（Stepper::update）
+- **Y 轴机械安装反向**：`_dirSign = -1`（`motorY.invertDirection(true)`），X/Z 轴为 +1
+- **`setPosition(p)`**：以编码器实时位置（0x36）重算 `_coordOffset`，把当前物理位置定义为 `p`（软件零点设定用）；读不到编码器时按旧映射推算，保持偏移连续
+- `begin()` 时执行 0x0A 位置清零：上电位置即软件零点，偏移归零
+
+### 7.3 加减速
+
+由驱动器内部梯形加减速完成，MCU 只下发目标速度与脉冲数：
+
+- **加减速档位** `MOTOR_ACCEL_LEVEL = 240`：速度每 `(256 - 档位) × 50µs` 变化 1RPM（240 → 每 0.8ms 变化 1RPM）；档位 0 = 直接启动
+- **速度语义为 mm/s**：`setSpeed(mmPerSec)` 内部换算为 RPM 下发——`RPM = mm/s × 800脉冲/mm × 60 ÷ 3200脉冲/圈 = mm/s × 15`
+- 不再有 MCU 侧 S-Curve、LEDC 频率校准与高速速度补偿
+
+### 7.4 到位检测（两阶段）
 
 ```
-update() 被 main loop 每帧调用（最大可行速率）
-│
-├─ 步数积分
-│   dt = (nowUs - _lastUpdateUs) / 1e6
-│   stepsTaken = _actualFreqHz × dt    ← 精确到小数步
-│   _currentPos += stepsTaken × _direction
-│
-├─ 到达检测
-│   if _currentPos >= _targetPos (正转) 或 <= (反转)
-│       → 停止 PWM, _moving = false
-│       → _currentPos = _rawTargetPos （归位到补偿前的原始目标，防止补偿累积漂移）
-│
-├─ 方向切换
-│   ├─ 停止 PWM
-│   ├─ 等待 MOTOR_DIR_SWITCH_DELAY_US (2000µs)
-│   ├─ 切换 DIR
-│   └─ 重启 PWM, S-Curve 加速至目标频率
-│
-├─ 加速阶段
-│   smoothstep(t) t=0→1 从 MOTOR_ACCEL_START_HZ 到 _freqHz
-│   斜坡时长动态计算: rampMs = deltaHz / 5.0 (最小 600ms)
-│
-├─ 巡航阶段
-│   保持 _freqHz 不变
-│
-└─ 减速阶段
-    距离目标 ≤ decelDist（动态计算）时触发
-    smoothstep(ratio) ratio=1→0 从 _freqHz 降至 MOTOR_ACCEL_START_HZ
+moveTo() → 读 0x33 同步参考 → 计算 delta → 发 0xFD → _moving = true
+   │
+   ▼  update() 中每 30ms 轮询 0x3A 状态标志
+┌────────────────────────────────────────────────┐
+│ 阶段一: bit1(到位)=0 → _sawClear = true         │ 等旧到位标志清零,确认新目标生效
+│ 阶段二: bit1(到位)=1 → 满足以下之一才认可到位:   │
+│           ① _sawClear == true(已观察到清零)     │
+│           ② 运动时长 ≥ 预估时长(从未清零的兜底)  │
+└────────────────────────────────────────────────┘
+   │ 认可到位 → _finishArrive()（读 0x36 校验，见 7.5）
+   ▼
+超时兜底: 预估时长 ×2 + 2s 仍未到位 → 急停(FE 98 00) + 位置重同步 + 报警
 ```
 
-### 7.5 moveTo() 方向切换逻辑
+两阶段判定杜绝上一次运动的残留到位标志造成"瞬间误判到达"。预估时长 = 巡航段 + 加减速段（每 RPM 变化 (256-档)×50µs）+ 300ms 余量。
+
+### 7.5 位置反馈
+
+- **运动中**：每 12ms（`MOTOR_POS_POLL_MS`）读 0x36 编码器实时位置刷新 `_currentPos`，供线扫描位置追赶采样使用
+- **到位校验**：`_finishArrive()` 再读一次 0x36，|实测 − 目标| > `MOTOR_POS_TOL_PULSES`（80 脉冲 = 0.1mm）打印报警（不阻塞），位置以实测为准；读不到则信任软件目标
+- **急停重同步**：`stop()` 后立即读 0x36 重同步——位置轮询有 12ms 滞后，高速下急停位置会偏
+- **使能重同步**：`enable()` 时同样以编码器位置重同步，松轴期间被手动挪动也能跟踪
+
+### 7.6 异常处理
 
 ```
-moveTo(targetSteps)
-│
-├─ 保存原始目标: _rawTargetPos = targetSteps
-│
-├─ 同向? → 直接设置 _targetPos, 开始运动
-│   补偿后 _targetPos 可能大于 targetSteps（高频追加步数）
-│
-├─ 反向? (target > pos 但当前 dir < 0, 或反之)
-│   └─ 停止 PWM, 等待 MOTOR_DIR_SWITCH_DELAY_US, 切换 DIR, 启动新运动
-│
-└─ 相同位置? → 直接返回 (不动作)
+0x3A bit2(堵转) / bit3(堵转保护) 置位
+   │
+   ├─ 有剩余重试次数 → 0x0E 52 解除保护 → 重发运动命令(_retryLeft--)
+   └─ 无剩余次数     → 停止电机 + 报警（视为到达，避免扫描状态机死等）
 ```
 
-### 7.6 高速速度补偿
-
-高频运行时 LEDC 频率切换毛刺会导致实际步数少于预期。系统根据目标频率自动补偿：
-
-补偿仅在 `_targetPos`（物理驱动目标）上追加步数，`_rawTargetPos` 始终保存调用者传入的原始目标值。到站时 `_currentPos` 归位到 `_rawTargetPos`，确保补偿不会在多次 `moveTo()` 调用间累积漂移。
-
-| 频率范围 | 补偿系数 | 说明 |
-|---------|---------|------|
-| ≤ 1000Hz | 0.0% | 不补偿（低速毛刺可忽略） |
-| 1001-2500Hz | 5.0% | 额外走 5% 步数 |
-| > 2500Hz | 4.3% | 5000Hz 实测值 |
+- 运动命令应答 `0xE2`（保护错误）时同样先查堵转保护标志，解除后重发一次
+- 应答 `12 / 22`（条件不满足：已在零点/限位）按已到达处理
+- 其它明确失败（`EE` 格式错误 / 持续 `E2`）→ 不动作，按已到目标处理并打印 ERROR
+- **离线电机**（`begin()` 时 0x1F 无应答）：所有运动命令直接视为到达，每 2s 节流打印告警提醒排查
 
 ### 7.7 关键参数
 
 | 参数 | 值 | 说明 |
 |------|-----|------|
-| MOTOR_ACCEL_START_HZ | 200 | S-Curve 启停最低频率 |
-| MOTOR_ACCEL_RAMP_MS | 600 | 加速斜坡最小耗时 |
-| MOTOR_DIR_SWITCH_DELAY_US | 2000 | 换向后机械振荡等待 |
-| MOTOR_LEDC_RESOLUTION | 8 | LEDC PWM 位数 |
+| MOTOR_ACCEL_LEVEL | 240 | 加减速档位：每 (256-档)×50µs 变化 1RPM，0=直接启动 |
+| MOTOR_POS_POLL_MS | 12 | 运动中实时位置轮询间隔（线扫追赶采样用） |
+| MOTOR_STATUS_POLL_MS | 30 | 到位标志轮询间隔 |
+| MOTOR_UART_RX_TIMEOUT_MS | 25 | 单次查询应答总超时 |
+| MOTOR_POS_TOL_PULSES | 80 | 到位校验容差 0.1mm，超差报警 |
+| MOTOR_MAX_RETRY | 1 | 堵转保护解除后自动重发次数 |
+| 速度范围 | 0.5~100 mm/s | ≈7.5~1500 RPM，换算 RPM = mm/s × 15 |
+
+**`update()` 调度约束**：非阻塞，每次调用最多发起一次 UART 事务——状态轮询（0x3A）优先，其次位置轮询（0x36）。单次查询典型耗时 2-5ms，应答总超时 25ms。
 
 ---
 
@@ -513,7 +492,7 @@ processIncomingCommand(cmd)
 | `x`, `y` | 平台尺寸 | 兼容旧版：end range |
 | `z` | 0 | Z 轴高度 (mm) |
 | `res` / `resx` / `resy` | 1.0 | 分辨率 (mm) |
-| `speed` | 1000 Hz | 扫描步进频率 |
+| `speed` | 10 | 扫描速度 (mm/s)，范围 0.5~100 |
 | `dir` | "x" | 扫描方向："x"=沿X轴（默认），"y"=沿Y轴，指定轴为快速扫描轴 |
 
 参数容错：
@@ -524,9 +503,9 @@ processIncomingCommand(cmd)
 ### 8.5 坐标系统
 
 - **软件零点 (0,0,0)**：由 `home` 命令设置，所有轴归位到此位置
-- **位置追踪**：`_currentPos`（步数）←→ `_stepsToMm()` (毫米)；`_rawTargetPos` 保存原始目标防止补偿累积
+- **位置追踪**：`_currentPos`（脉冲）←→ `_stepsToMm()` (毫米)；运动中由编码器 0x36 轮询实时刷新
 - **home 偏移**：扫描启动时记录当前全局位置 → 扫描结束后可恢复
-- **纯软件限位**：无物理限位开关，通过 `平台尺寸 × STEPS_PER_MM` 钳位
+- **纯软件限位**：无物理限位开关，通过 `平台尺寸 × MOTOR_PULSES_PER_MM` 钳位
 
 ---
 
@@ -755,8 +734,8 @@ _cmdHome():
            采样1      采样2      采样3      采样4      采样5
            (位置追赶采样，每个整数网格点采样一次)
 
-电机:     每帧 update（最大可行速率轮询）
-           └─ dt积分步数 → 更新位置 → 更新频率状态机
+电机:     每帧 update（最大可行速率轮询，每次最多一次 UART 事务）
+           └─ 状态轮询 0x3A(30ms，到位/堵转) → 位置轮询 0x36(12ms，编码器实时位置)
 ```
 
 ---
@@ -775,12 +754,13 @@ _cmdHome():
 
 | 场景 | 处理方式 |
 |------|---------|
-| 丢步 | 软件无法检测，依赖硬件校准预防 |
+| 电机无应答（离线） | `begin()` 打印 ERROR 并标记离线；`moveTo` 直接视为到达（跳过），每 2s 节流告警 |
+| 堵转 / 堵转保护（0x3A bit2/bit3） | `0x0E 52` 解除保护并自动重发一次（`MOTOR_MAX_RETRY`），再失败则停止并报警 |
+| 到位误差超差 | >80 脉冲（0.1mm）打印报警，不阻塞；位置以编码器实测为准 |
+| 运动超时 | 预估时长 ×2 + 2s 仍未到位 → 急停 + 位置重同步 + 报警 |
 | 目标位置 = 当前位置 | `moveTo()` 直接返回，不动作 |
 | 超平台边界 | `move` 命令钳位到 `[0, platformSteps]` |
-| EN 未使能时调用 moveTo | 直接返回 |
-| 高频下 LEDC 毛刺 | 速度补偿表 + 20ms 频率更新节流 |
-| 减速区大于剩余距离一半 | 减速区自动缩小到 `totalDist / 2` |
+| 未使能时调用 moveTo | 直接返回 |
 
 ### 14.3 扫描异常
 
@@ -817,19 +797,21 @@ _cmdHome():
 | `TMR_SENSITIVITY` | 10.89 | 传感器 |
 | `ADC_USED_ADDR` | 0x49 | 传感器 |
 | `ADC_GAIN` | GAIN_FOUR (±1.024V) | 传感器 |
-| `MOTOR_STEPS_PER_MM_X` | 52.88 | 电机 |
-| `MOTOR_STEPS_PER_MM_Y` | 557.3 | 电机 |
-| `MOTOR_STEPS_PER_MM_Z` | 52.88 | 电机 |
-| `MOTOR_DEFAULT_FREQ_HZ` | 1000 | 电机 |
-| `MOTOR_ACCEL_START_HZ` | 200 | 电机 |
-| `MOTOR_ACCEL_RAMP_MS` | 600 | 电机 |
-| `MOTOR_DIR_SWITCH_DELAY_US` | 2000 | 电机 |
+| `MOTOR_PULSES_PER_MM` | 800.0 | 电机 |
+| `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | 电机 |
+| `MOTOR_MAX_SPEED_MMPS` | 100.0 | 电机 |
+| `MOTOR_ACCEL_LEVEL` | 240 | 电机 |
+| `MOTOR_POS_POLL_MS` | 12 | 电机 |
+| `MOTOR_STATUS_POLL_MS` | 30 | 电机 |
+| `MOTOR_UART_RX_TIMEOUT_MS` | 25 | 电机 |
+| `MOTOR_POS_TOL_PULSES` | 80 | 电机 |
+| `MOTOR_MAX_RETRY` | 1 | 电机 |
 | `SCAN_PLATFORM_X_MM` | 100.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MM` | 100.0 | 扫描 |
 | `SCAN_PLATFORM_Z_MM` | 186.0 | 扫描 |
 | `DISPLAY_REFRESH_MS` | 200 | 系统 |
 | `DATA_SEND_INTERVAL_MS` | 100 | 系统 |
-| `MOTOR_LEDC_RESOLUTION` | 8 | LEDC |
+| `MOTOR_UART_BAUD` | 115200 | 电机 |
 
 ---
 
@@ -842,7 +824,7 @@ main.cpp
 ├── filter.h/cpp       → config.h
 ├── display.h/cpp      → Adafruit_SSD1306, Adafruit_GFX, Wire
 ├── button.h/cpp       → config.h
-├── stepper.h/cpp      → config.h (LEDC)
+├── stepper.h/cpp      → config.h, HardwareSerial (ZDT_XS UART1 总线)
 ├── scanner.h/cpp      → config.h, stepper.h
 └── wifi_server.h/cpp  → WiFi, WiFiServer, WiFiClient
 ```
