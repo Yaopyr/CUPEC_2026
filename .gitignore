@@ -24,3 +24,7 @@ src/config_secrets.h
 .claude/
 *.md.tmp
 历史.md
+
+# 电机厂商资料（体积过大，超出 GitHub 单文件 100MB 限制）
+docs/ZDT_XS系列第二代闭环步进电机资料.zip
+docs/ZDT_XS系列第二代闭环步进电机资料/
