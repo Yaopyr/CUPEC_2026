@@ -24,6 +24,8 @@ PyInstaller.__main__.run(
         "--hidden-import=numpy.linalg._linalg",
         "--hidden-import=app.models.baseline",
         "--hidden-import=qfluentwidgets",
+        # pyqtgraph.opengl 运行时动态导入 PyOpenGL，需显式声明
+        "--hidden-import=OpenGL",
         # Fluent 主题资源
         "--collect-data=qfluentwidgets",
         # pyqtgraph 的配色表数据和子模块
