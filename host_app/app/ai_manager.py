@@ -107,9 +107,9 @@ def load_config() -> dict:
                 config = {}
                 continue
             key = config.get("api_key", "")
+            # 日志不落任何 key 片段,只记录是否已配置
             logger.info(
-                f"Config loaded from: {path} | "
-                f"key={key[:8]}***" if key else "key=(empty)"
+                f"Config loaded from: {path} | key={'(set)' if key else '(empty)'}"
             )
             break
     if not config:
@@ -141,7 +141,7 @@ def save_config(cfg: dict) -> None:
     _config_cache = merged
     key = merged.get("api_key", "")
     logger.info(
-        f"Config saved to: {path} | key={key[:8]}***" if key else "key=(empty)"
+        f"Config saved to: {path} | key={'(set)' if key else '(empty)'}"
     )
 
 

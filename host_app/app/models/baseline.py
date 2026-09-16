@@ -201,8 +201,12 @@ class BaselineCorrector:
         try:
             x_center = np.mean(xv)
             y_center = np.mean(yv)
-            xs = xv - x_center
-            ys = yv - y_center
+            # 归一化到 [-1,1]:100mm 量程 + 4 阶时 Vandermonde 条件数可达 1e8 量级,
+            # 归一化显著改善 lstsq 数值精度(仅缩放基函数,与原基数学等价)
+            x_scale = float(np.max(np.abs(xv - x_center))) or 1.0
+            y_scale = float(np.max(np.abs(yv - y_center))) or 1.0
+            xs = (xv - x_center) / x_scale
+            ys = (yv - y_center) / y_scale
 
             # 构造 2D Vandermonde 矩阵
             V = self._build_vander2d(xs, ys, self._order)
@@ -213,8 +217,8 @@ class BaselineCorrector:
             metrics["n_terms"] = n_terms
 
             # 在全部点（含 NaN 位置）上评估基线曲面
-            xs_all = xx_flat - x_center
-            ys_all = yy_flat - y_center
+            xs_all = (xx_flat - x_center) / x_scale
+            ys_all = (yy_flat - y_center) / y_scale
             V_all = self._build_vander2d(xs_all, ys_all, self._order)
             baseline_flat = V_all @ coeffs
 

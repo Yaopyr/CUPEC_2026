@@ -309,8 +309,20 @@ float Scanner::getProgress() const
     if (_totalPoints <= 0) return 0.0f;
     if (_fastStepSize <= 0 || _slowStepSize <= 0) return 0.0f;
 
-    long completedPoints = _currentLine * ((_totalFastSteps / _fastStepSize) + 1)
-                         + (_targetFastStep >= 0 ? _targetFastStep : 0) / _fastStepSize;
+    // 点扫行内进度用目标网格位置;线扫用追赶采样计数器(_nextLineSample 递增即已采点数)
+    long perLine = (_totalFastSteps / _fastStepSize) + 1;
+    long inLine;
+    if (_lineScanActive)
+    {
+        inLine = _nextLineSample / _fastStepSize;
+        if (inLine > perLine) inLine = perLine;
+    }
+    else
+    {
+        inLine = (_targetFastStep >= 0 ? _targetFastStep : 0) / _fastStepSize;
+    }
+
+    long completedPoints = _currentLine * perLine + inLine;
     if (completedPoints > _totalPoints) completedPoints = _totalPoints;
     return (float)completedPoints / (float)_totalPoints;
 }

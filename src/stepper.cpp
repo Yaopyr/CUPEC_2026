@@ -112,16 +112,20 @@ uint8_t Stepper::_sendExpectAck(const uint8_t* cmd, size_t len, uint8_t func)
 }
 
 // 读 0x3A 状态标志:bit1 已到达目标 / bit2 堵转 / bit3 堵转保护触发
+// 共用总线上可能粘有其他轴的应答/9F 通知,逐帧扫描匹配 [addr][3A][flags][6B]
 bool Stepper::_readStatusFlags(uint8_t& flags)
 {
     uint8_t c[3] = {_addr, 0x3A, 0x6B};
     busSend(c, 3);
-    uint8_t rx[16];
+    uint8_t rx[24];
     size_t n = busReadReply(rx, sizeof(rx), 10, MOTOR_UART_RX_TIMEOUT_MS);
-    if (n == 4 && rx[0] == _addr && rx[1] == 0x3A && rx[3] == 0x6B)
+    for (size_t i = 0; i + 3 < n; i++)
     {
-        flags = rx[2];
-        return true;
+        if (rx[i] == _addr && rx[i + 1] == 0x3A && rx[i + 3] == 0x6B)
+        {
+            flags = rx[i + 2];
+            return true;
+        }
     }
     return false;
 }
@@ -133,17 +137,21 @@ bool Stepper::_readArrived()
 }
 
 // 读位置寄存器(0x33 目标 / 0x36 实时):应答 [Addr][func][符号][值BE4][6B] 共 8 字节
+// 逐帧扫描匹配,容忍总线上粘附的其他轴帧
 int32_t Stepper::_readPosReg(uint8_t func)
 {
     uint8_t c[3] = {_addr, func, 0x6B};
     busSend(c, 3);
-    uint8_t rx[16];
+    uint8_t rx[24];
     size_t n = busReadReply(rx, sizeof(rx), 10, MOTOR_UART_RX_TIMEOUT_MS);
-    if (n == 8 && rx[0] == _addr && rx[1] == func && rx[7] == 0x6B)
+    for (size_t i = 0; i + 7 < n; i++)
     {
-        int32_t v = ((int32_t)rx[3] << 24) | ((int32_t)rx[4] << 16) |
-                    ((int32_t)rx[5] << 8) | rx[6];
-        return rx[2] ? -v : v;
+        if (rx[i] == _addr && rx[i + 1] == func && rx[i + 7] == 0x6B)
+        {
+            int32_t v = ((int32_t)rx[i + 3] << 24) | ((int32_t)rx[i + 4] << 16) |
+                        ((int32_t)rx[i + 5] << 8) | rx[i + 6];
+            return rx[i + 2] ? -v : v;
+        }
     }
     return INT32_MIN;
 }

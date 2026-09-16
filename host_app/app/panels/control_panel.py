@@ -399,6 +399,12 @@ class ControlPanel(QWidget):
         self._start_scan_btn.setEnabled(not scanning)
         self._stop_scan_btn.setEnabled(scanning)
 
+    def set_defect_checked(self, checked: bool) -> None:
+        """回写暗伤模式勾选状态(不触发 toggled 信号),用于未连接时回弹"""
+        self._defect_check.blockSignals(True)
+        self._defect_check.setChecked(checked)
+        self._defect_check.blockSignals(False)
+
     def update_serial_ports(self, ports: list[str]) -> None:
         current = self._serial_port_combo.currentText()
         self._serial_port_combo.clear()

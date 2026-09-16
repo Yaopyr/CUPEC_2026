@@ -72,17 +72,12 @@ void setup()
     sensor.begin();
     if (!sensor.isConnected())
     {
+        // 不在此死等:loop() 中已有 I2C 健康探测 + 后台重连 + NAN 保护,
+        // 传感器接触不良时系统其余部分(电机/WiFi/OLED)仍正常可用
         Serial.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
         Serial0.println(F("ERROR: ADS1115 not found! Check I2C wiring (GPIO9=SDA, GPIO10=SCL)."));
-        Serial.println(F("Retrying every 30s..."));
-        Serial0.println(F("Retrying every 30s..."));
-        while (!sensor.isConnected())
-        {
-            delay(30000);
-            sensor.begin();
-        }
-        Serial.println(F("ADS1115 recovered — continuing"));
-        Serial0.println(F("ADS1115 recovered — continuing"));
+        Serial.println(F("Will retry in background — continuing boot"));
+        Serial0.println(F("Will retry in background — continuing boot"));
     }
 
     filter.begin();

@@ -86,6 +86,7 @@ class DataStore(QObject):
         self._scan_count = 0
         self._is_scanning = True
         self._data_version += 1
+        self._baseline_quality = None  # 清除上次拟合残留的 R² 标注
         self.scan_cleared.emit()
         logger.info("Scan started, data buffer cleared")
 

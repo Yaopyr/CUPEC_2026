@@ -155,8 +155,9 @@ class WifiComm(BaseComm):
     def disconnect(self) -> None:
         self._running = False
         self._conn_generation += 1  # 使正在重试的连接线程退出
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
+        # 先置断开状态再关闭资源:读线程醒来看 _running=False 直接退出,
+        # 无需 join(GUI 线程最长冻结 2s);锁保证 close 与 I/O 不并发
+        self._set_connected(False)
         with self._io_lock:
             if self._sock:
                 try:
@@ -164,7 +165,6 @@ class WifiComm(BaseComm):
                 except Exception:
                     pass
                 self._sock = None
-        self._set_connected(False)
         logger.info("WiFi disconnected by user")
 
     def send(self, data: str) -> None:

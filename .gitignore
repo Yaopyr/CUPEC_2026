@@ -13,6 +13,10 @@ __pycache__/
 host_app/dist/
 host_app/build/
 host_app/*.spec
+# 根目录误生成的构建产物（曾误提交，已移出跟踪）
+/build/
+/dist/
+/*.spec
 
 # AI 助手配置（含 API Key，勿提交）
 host_app/config.json

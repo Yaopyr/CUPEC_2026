@@ -429,7 +429,11 @@ class MainWindow(FluentWindow):
             x, y, grid = self._data_store.get_heatmap_data()
         if grid.size > 0:
             self._heatmap_panel.update_heatmap(x, y, grid)
-            self._heatmap_panel.set_fit_quality(self._data_store.baseline_quality)
+            # 基线关闭时不显示上次拟合残留的 R²
+            self._heatmap_panel.set_fit_quality(
+                self._data_store.baseline_quality
+                if self._data_store.baseline_enabled else None
+            )
 
     def _refresh_analysis(self) -> None:
         if self._data_store.baseline_enabled:
@@ -546,6 +550,9 @@ class MainWindow(FluentWindow):
 
     def _on_defect_mode_toggled(self, enabled: bool) -> None:
         if not self._comm or not self._comm.is_connected:
+            # 未连接时命令无法下发,回弹勾选保持 UI 与固件状态一致
+            self._control_panel.set_defect_checked(not enabled)
+            self._status_widget.show_message("未连接设备，暗伤模式未生效", 3000)
             return
         try:
             cmd = CommandBuilder.defect_mode(enabled)
