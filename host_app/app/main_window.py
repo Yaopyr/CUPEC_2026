@@ -535,7 +535,7 @@ class MainWindow(FluentWindow):
                 writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "B(Gs)", "B_corrected(Gs)"])
                 for i, p in enumerate(points):
                     writer.writerow([
-                        f"{p.x:.1f}", f"{p.y:.1f}", f"{p.z:.1f}",
+                        f"{p.x:.3f}", f"{p.y:.3f}", f"{p.z:.3f}",
                         f"{p.b:.3f}", f"{corrected[i]:.3f}",
                     ])
             self._status_widget.show_message(f"数据已导出: {path}", 5000)

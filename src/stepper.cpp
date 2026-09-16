@@ -198,8 +198,9 @@ uint8_t Stepper::_cmdClearProtect()
 
 uint8_t Stepper::_cmdEnable(bool en)
 {
-    uint8_t c[5] = {_addr, 0xF3, 0xAB, (uint8_t)(en ? 0x01 : 0x00), 0x6B};
-    return _sendExpectAck(c, 5, 0xF3);
+    // F3 使能帧 = [地址][F3][AB][使能][同步][6B] 共 6 字节(同步 0x00 = 立即执行)
+    uint8_t c[6] = {_addr, 0xF3, 0xAB, (uint8_t)(en ? 0x01 : 0x00), 0x00, 0x6B};
+    return _sendExpectAck(c, 6, 0xF3);
 }
 
 // 0x1F 读版本:任意应答即视为在线(只关心"有没有回",不关心内容)

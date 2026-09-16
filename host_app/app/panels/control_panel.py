@@ -149,8 +149,8 @@ class ControlPanel(QWidget):
 
             dist = DoubleSpinBox()
             dist.setRange(-999, 999)
-            dist.setDecimals(2)
-            dist.setSingleStep(0.01)
+            dist.setDecimals(1)
+            dist.setSingleStep(0.1)
             dist.setValue(0)
             dist.setSymbolVisible(False)
             dist.setSuffix(" mm")
@@ -217,8 +217,8 @@ class ControlPanel(QWidget):
             grid.addWidget(lb, row, col)
             sp = DoubleSpinBox()
             sp.setRange(vmin, vmax)
-            sp.setDecimals(0 if is_int else 2)
-            sp.setSingleStep(100 if is_int else 0.01)
+            sp.setDecimals(0 if is_int else 1)
+            sp.setSingleStep(100 if is_int else 0.1)
             sp.setValue(default)
             sp.setSymbolVisible(False)
             self._scan_spins[key] = sp
@@ -226,11 +226,11 @@ class ControlPanel(QWidget):
 
         self._scan_spins = {}
         _add_spin("X起点(mm)",    "x0",   0.0,   0.0,  999.0,  0, 0)
-        _add_spin("X终点(mm)",    "x1", 100.0,   0.01, 999.0,  0, 2)
-        _add_spin("X分辨率(mm)",  "resx",  0.1,  0.01,  10.0,  0, 4)
+        _add_spin("X终点(mm)",    "x1", 100.0,   0.1, 999.0,  0, 2)
+        _add_spin("X分辨率(mm)",  "resx",  0.1,  0.1,  10.0,  0, 4)
         _add_spin("Y起点(mm)",    "y0",   0.0,   0.0,  999.0,  1, 0)
         _add_spin("Y终点(mm)",    "y1", 100.0,   0.0,  999.0,  1, 2)
-        _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.01,  10.0,  1, 4)
+        _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.1,  10.0,  1, 4)
         _add_spin("Z位置(mm)",    "z",     0.0,  0.0,  999.0,  2, 0)
         _add_spin("速度(mm/s)",  "speed", 10.0, 0.5, 100.0,  2, 2)
         self._scan_spins["speed"].setDecimals(1)

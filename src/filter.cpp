@@ -9,7 +9,8 @@ void Filter::begin()
     _sum = 0.0f;
     _filteredValue = 0.0f;
     _enabled = true;
-    _activeWindowSize = FILTER_WINDOW_SIZE;
+    // 注意:不重置 _activeWindowSize —— setWindowSize() 会先赋值再调 begin() 清空窗口数据,
+    // 若此处重置窗口大小,defect 模式(窗口3)切换会被静默覆盖回默认值
 
     for (uint8_t i = 0; i < FILTER_WINDOW_MAX; i++)
     {

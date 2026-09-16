@@ -19,7 +19,7 @@ private:
     float _window[FILTER_WINDOW_MAX];
     uint8_t _index;
     uint8_t _count;
-    uint8_t _activeWindowSize;
+    uint8_t _activeWindowSize = FILTER_WINDOW_SIZE;  // 默认窗口;begin() 不重置,仅 setWindowSize 修改
     float _sum;
     float _filteredValue;
     bool _enabled;

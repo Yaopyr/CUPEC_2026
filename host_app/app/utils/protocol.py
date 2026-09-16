@@ -134,12 +134,17 @@ class DataParser:
 
         m = RE_SCAN_DATA.match(line)
         if m:
-            return ScanPoint(
-                x=float(m.group(1)),
-                y=float(m.group(2)),
-                z=float(m.group(3)),
-                b=float(m.group(4)),
-            )
+            # 串口/WiFi 误码可能产生 "." 或 "1.2.3" 等非法浮点,必须捕获
+            # 否则异常穿透到 PyQt 槽函数会导致应用直接退出
+            try:
+                return ScanPoint(
+                    x=float(m.group(1)),
+                    y=float(m.group(2)),
+                    z=float(m.group(3)),
+                    b=float(m.group(4)),
+                )
+            except ValueError:
+                return None
 
         m = RE_IDLE_DATA.match(line)
         if m:
