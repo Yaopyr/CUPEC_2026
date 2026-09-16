@@ -24,6 +24,7 @@ class SerialComm(BaseComm):
         self._running: bool = False
         self._port: str = ""
         self._reconnect_count: int = 0
+        self._conn_generation: int = 0  # 连接代际:disconnect/重复connect使旧连接线程失效
         self._io_lock = threading.Lock()  # 保护 _serial 访问 + I/O，防止 TOCTOU 竞态
 
     def connect(self, **kwargs) -> None:
@@ -33,14 +34,25 @@ class SerialComm(BaseComm):
             raise CommunicationError("No serial port specified")
         self._port = port
         self._reconnect_count = 0
+        self._conn_generation += 1
+        self._running = True
         # 在后台线程中执行连接，避免阻塞 GUI
-        threading.Thread(target=self._start_connection, args=(port, baud), daemon=True).start()
+        threading.Thread(
+            target=self._start_connection,
+            args=(port, baud, self._conn_generation),
+            daemon=True,
+        ).start()
 
-    def _start_connection(self, port: str, baud: int) -> None:
+    def _start_connection(self, port: str, baud: int, gen: int) -> None:
         for attempt in range(self.MAX_RECONNECT_ATTEMPTS + 1):
+            # 用户已断开或发起了新连接 → 直接退出，防止僵尸连接
+            if not self._running or gen != self._conn_generation:
+                return
             if attempt > 0:
                 logger.info(f"Reconnect attempt {attempt}/{self.MAX_RECONNECT_ATTEMPTS}")
                 time.sleep(self.RECONNECT_DELAY_S)
+                if not self._running or gen != self._conn_generation:
+                    return
 
             # 清理上次尝试的残留串口
             self._cleanup_resource()
@@ -54,7 +66,10 @@ class SerialComm(BaseComm):
                     stopbits=serial.STOPBITS_ONE,
                     timeout=self.READ_TIMEOUT,
                 )
-                self._running = True
+                # 打开串口期间用户可能已断开/重连 → 立即释放，不置连接状态
+                if not self._running or gen != self._conn_generation:
+                    self._cleanup_resource()
+                    return
                 self._set_connected(True)
                 self._reconnect_count = 0
                 logger.info(f"Serial connected: {port} @ {baud}")
@@ -146,6 +161,7 @@ class SerialComm(BaseComm):
 
     def disconnect(self) -> None:
         self._running = False
+        self._conn_generation += 1  # 使正在重试的连接线程退出
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
         with self._io_lock:

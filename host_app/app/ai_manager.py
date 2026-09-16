@@ -8,6 +8,7 @@
 
 import json
 import math
+import os
 import sys
 import threading
 import warnings
@@ -97,8 +98,14 @@ def load_config() -> dict:
     config: dict = {}
     for path in _get_config_paths():
         if path.exists():
-            with open(path, "r", encoding="utf-8") as f:
-                config = json.load(f)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    config = json.load(f)
+            except (json.JSONDecodeError, OSError) as e:
+                # 配置文件损坏(如上次写入中断)不应导致应用无法启动
+                logger.warning(f"Config corrupted ({path}): {e} — using defaults")
+                config = {}
+                continue
             key = config.get("api_key", "")
             logger.info(
                 f"Config loaded from: {path} | "
@@ -126,8 +133,11 @@ def save_config(cfg: dict) -> None:
     merged["analysis_prompt"] = cfg.get("analysis_prompt") or DEFAULT_ANALYSIS_PROMPT
 
     path = _get_save_path()
-    with open(path, "w", encoding="utf-8") as f:
+    # 原子写:先写临时文件再同目录替换,写入中断不会产生截断的 config.json
+    tmp_path = path.with_name(path.name + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
     _config_cache = merged
     key = merged.get("api_key", "")
     logger.info(

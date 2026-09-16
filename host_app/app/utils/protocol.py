@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from typing import Optional, Union
 
 RE_SCAN_DATA = re.compile(
-    r"SCAN,X=(-?[\d.]+),Y=(-?[\d.]+),Z=(-?[\d.]+),B=(-?[\d.]+)"
+    # B 字段接受 nan/-nan:固件在传感器异常时会输出 B=nan,不应静默丢弃该点
+    r"SCAN,X=(-?[\d.]+),Y=(-?[\d.]+),Z=(-?[\d.]+),B=(-?[\d.]+|-?nan)"
 )
 RE_IDLE_DATA = re.compile(
     r"B=(-?[\d.]+|ERR)Gs?\s+F=([01]) W=(\d+) T=([\d]+)s"

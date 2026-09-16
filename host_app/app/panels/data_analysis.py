@@ -565,7 +565,13 @@ class DataAnalysisInterface(QWidget):
         is_grid = (len(xu) * len(yu) == len(xv) and len(xu) > 1 and len(yu) > 1)
 
         if is_grid:
-            grid = cv.reshape(len(yu), len(xu))
+            # 按坐标映射填格而非 reshape:外部 CSV 不保证"y 主序 x 升序"排列,
+            # reshape 会在乱序输入时静默把点放错格子
+            grid = np.full((len(yu), len(xu)), np.nan)
+            x_idx = {v: i for i, v in enumerate(xu)}
+            y_idx = {v: i for i, v in enumerate(yu)}
+            for xi, yi, ci in zip(xr, yr, cv):
+                grid[y_idx[yi], x_idx[xi]] = ci
             x_axis, y_axis = xu, yu
         else:
             n_x = min(200, max(30, int(np.sqrt(len(xv)))))

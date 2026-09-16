@@ -26,6 +26,7 @@ class WifiComm(BaseComm):
         self._host: str = ""
         self._port: int = self.DEFAULT_PORT
         self._reconnect_count: int = 0
+        self._conn_generation: int = 0  # 连接代际:disconnect/重复connect使旧连接线程失效
         self._io_lock = threading.Lock()  # 保护 _sock 访问 + I/O，防止 TOCTOU 竞态
 
     def connect(self, **kwargs) -> None:
@@ -36,14 +37,23 @@ class WifiComm(BaseComm):
         self._host = host
         self._port = int(port)
         self._reconnect_count = 0
+        self._conn_generation += 1
+        self._running = True
         # 在后台线程中执行连接，避免阻塞 GUI
-        threading.Thread(target=self._start_connection, daemon=True).start()
+        threading.Thread(
+            target=self._start_connection, args=(self._conn_generation,), daemon=True
+        ).start()
 
-    def _start_connection(self) -> None:
+    def _start_connection(self, gen: int) -> None:
         for attempt in range(self.MAX_RECONNECT_ATTEMPTS + 1):
+            # 用户已断开或发起了新连接 → 直接退出，防止僵尸连接
+            if not self._running or gen != self._conn_generation:
+                return
             if attempt > 0:
                 logger.info(f"WiFi reconnect {attempt}/{self.MAX_RECONNECT_ATTEMPTS}")
                 time.sleep(self.RECONNECT_DELAY_S)
+                if not self._running or gen != self._conn_generation:
+                    return
 
             # 清理上次尝试的残留 socket
             self._cleanup_resource()
@@ -53,7 +63,10 @@ class WifiComm(BaseComm):
                 self._sock.settimeout(5.0)
                 self._sock.connect((self._host, self._port))
                 self._sock.settimeout(self.READ_TIMEOUT)
-                self._running = True
+                # 连接期间用户可能已断开/重连 → 立即释放，不置连接状态
+                if not self._running or gen != self._conn_generation:
+                    self._cleanup_resource()
+                    return
                 self._set_connected(True)
                 self._reconnect_count = 0
                 logger.info(f"WiFi connected: {self._host}:{self._port}")
@@ -141,6 +154,7 @@ class WifiComm(BaseComm):
 
     def disconnect(self) -> None:
         self._running = False
+        self._conn_generation += 1  # 使正在重试的连接线程退出
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
         with self._io_lock:

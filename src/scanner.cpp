@@ -495,9 +495,14 @@ void Scanner::_cmdHome()
     _x->enable();
     _y->enable();
     _z->enable();
-    _x->moveTo(-_startStepsX);
-    _y->moveTo(-_startStepsY);
-    _z->moveTo(-_startStepsZ);
+    // 坐标系平移:令归零目标(扫描前物理位置)对应新软件坐标 0
+    // 到位后坐标即归零,后续 move 的 [0,平台] 钳位不会因残留的负坐标误触发
+    _x->setPosition(_x->getPosition() + _startStepsX);
+    _y->setPosition(_y->getPosition() + _startStepsY);
+    _z->setPosition(_z->getPosition() + _startStepsZ);
+    _x->moveTo(0);
+    _y->moveTo(0);
+    _z->moveTo(0);
 
     _homeOffsetX = 0;
     _homeOffsetY = 0;

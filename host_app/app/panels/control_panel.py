@@ -298,7 +298,14 @@ class ControlPanel(QWidget):
             if not host:
                 notify_warning(self, "错误", "请输入 ESP32 的 IP 地址")
                 return
-            port = int(self._wifi_port_combo.currentText().strip() or "8888")
+            port_text = self._wifi_port_combo.currentText().strip() or "8888"
+            try:
+                port = int(port_text)
+                if not (1 <= port <= 65535):
+                    raise ValueError
+            except ValueError:
+                notify_warning(self, "错误", "端口号无效，请输入 1-65535 的数字")
+                return
             self.connect_requested.emit("wifi", {"host": host, "port": port})
 
     def _on_disconnect(self) -> None:

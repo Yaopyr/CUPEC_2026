@@ -26,6 +26,10 @@ class DataStore(QObject):
         self._baseline_corrector = BaselineCorrector(order=3)
         self._baseline_enabled: bool = False
         self._baseline_quality: Optional[dict] = None
+        # 校正结果缓存:数据/参数不变时复用,避免每轮刷新重复做多次完整拟合
+        self._data_version: int = 0
+        self._corrected_cache: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+        self._corrected_cache_version: int = -1
 
     @property
     def is_scanning(self) -> bool:
@@ -62,6 +66,7 @@ class DataStore(QObject):
     @baseline_order.setter
     def baseline_order(self, value: int) -> None:
         self._baseline_corrector.order = value
+        self._data_version += 1
 
     @property
     def baseline_robust(self) -> bool:
@@ -70,6 +75,7 @@ class DataStore(QObject):
     @baseline_robust.setter
     def baseline_robust(self, value: bool) -> None:
         self._baseline_corrector.robust = value
+        self._data_version += 1
 
     @property
     def baseline_quality(self) -> Optional[dict]:
@@ -79,6 +85,7 @@ class DataStore(QObject):
         self._scan_points.clear()
         self._scan_count = 0
         self._is_scanning = True
+        self._data_version += 1
         self.scan_cleared.emit()
         logger.info("Scan started, data buffer cleared")
 
@@ -88,6 +95,7 @@ class DataStore(QObject):
             return
         self._scan_points.append(point)
         self._scan_count += 1
+        self._data_version += 1
         self.scan_data_added.emit(point)
         if self._scan_count % 50 == 0:
             logger.debug(f"Scan progress: {self._scan_count} points")
@@ -178,9 +186,17 @@ class DataStore(QObject):
         if grid.size == 0:
             self._baseline_quality = None
             return x, y, grid
+        # 数据与拟合参数未变时直接复用缓存,同一次刷新内多处调用只拟合一次
+        if (
+            self._corrected_cache is not None
+            and self._corrected_cache_version == self._data_version
+        ):
+            return self._corrected_cache
         corrected, _baseline, metrics = self._baseline_corrector.correct_grid_2d_with_metrics(x, y, grid)
         self._baseline_quality = metrics
-        return x, y, corrected
+        self._corrected_cache = (x, y, corrected)
+        self._corrected_cache_version = self._data_version
+        return self._corrected_cache
 
     def get_corrected_statistics(self) -> dict:
         """获取校正后数据的统计指标。"""
@@ -232,9 +248,9 @@ class DataStore(QObject):
         if grid_raw.size == 0:
             return [p.b for p in self._scan_points]
 
-        corrected, _baseline, metrics = (
-            self._baseline_corrector.correct_grid_2d_with_metrics(x, y, grid_raw)
-        )
+        # 复用校正缓存(数据未变时不再重复拟合)
+        corrected = self.get_corrected_heatmap_data()[2]
+        metrics = self._baseline_quality or {}
 
         # 诊断：对比原始值与校正值
         raw_vals = grid_raw[~np.isnan(grid_raw)]
@@ -275,4 +291,5 @@ class DataStore(QObject):
         self._scan_points.clear()
         self._scan_count = 0
         self._is_scanning = False
+        self._data_version += 1
         self.scan_cleared.emit()
