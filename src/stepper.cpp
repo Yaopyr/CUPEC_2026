@@ -467,6 +467,7 @@ void Stepper::_postOnlineInit()
     _moving = false;
     _fault = MotorFault::NONE;
     Serial.printf("%c 轴电机在线(地址 %d)\n", _axis, _addr);
+    Serial0.printf("%c 轴电机在线(地址 %d)\n", _axis, _addr);
 }
 
 void Stepper::begin()
