@@ -573,6 +573,49 @@ void Stepper::selfTest()
         }
     }
 
+    // 0x42 驱动配置参数块(Emm 应答 33 字节 = 头 4 + 数据 28 + 6B)。
+    // 关键项:细分(第 6 项,默认 16)决定"脉冲/圈"换算;电流三项解释各轴空载电流差异。
+    // 发送帧是 4 字节 `Addr 42 6C 6B`(带辅助码 6C,不是通用的 3 字节格式)——漏掉 6B 会完全无应答。
+    {
+        uint8_t c[4] = {_addr, 0x42, 0x6C, 0x6B};
+        uint8_t rx[48];
+        busDrain();
+        busSend(c, 4);
+        size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, 500);
+
+        for (int ch = 0; ch < 2; ch++)
+        {
+            Print& out = (ch == 0) ? (Print&)Serial : (Print&)Serial0;
+            out.print("  参数块(42): ");
+            if (!printRawFrame(out, rx, n)) out.print("无应答");
+            out.println();
+        }
+
+        // 数据从 rx[4] 起:1..5 各 1 字节,6=细分(1B),9..11 各 2 字节,12..17 各 1 字节,
+        // 18..21 各 2 字节,合计 28 字节
+        if (n >= 33 && rx[0] == _addr && rx[1] == 0x42)
+        {
+            uint8_t type = rx[4];
+            uint8_t subdiv = rx[9];
+            uint16_t ocCur = ((uint16_t)rx[12] << 8) | rx[13];
+            uint16_t clCur = ((uint16_t)rx[14] << 8) | rx[15];
+            uint16_t outMv = ((uint16_t)rx[16] << 8) | rx[17];
+            uint16_t stallCur = ((uint16_t)rx[26] << 8) | rx[27];
+            uint16_t arrive = ((uint16_t)rx[30] << 8) | rx[31];
+            for (int ch = 0; ch < 2; ch++)
+            {
+                Print& out = (ch == 0) ? (Print&)Serial : (Print&)Serial0;
+                out.printf("  → 电机类型=%u(%s) 细分=%u %s\n", type,
+                           (type == 0x19) ? "0.9°" : (type == 0x32) ? "1.8°" : "?",
+                           subdiv,
+                           (subdiv == 16) ? "(与固件假设一致)"
+                                          : "(与固件假设的 16 不一致 —— 距离会按 16/该值 缩放!)");
+                out.printf("  → 开环电流=%umA 闭环最大电流=%umA 最大输出电压=%umV×4=%umV 堵转检测电流=%umA 到位窗口=%u\n",
+                           ocCur, clCur, outMv, outMv * 4, stallCur, arrive);
+            }
+        }
+    }
+
     // 0x3A 状态位译码 —— "总线通但电机不转"几乎都能在这里看出原因:
     // 未使能 / 堵转保护把电机关了(需 0E 52 解除) / 限位输入触发(驱动器会拒绝运动,回 12/22)
     {
@@ -825,6 +868,21 @@ bool Stepper::isMoving() const
 // 到位:读编码器实时位置校验误差,超差报警;位置以实测为准
 void Stepper::_finishArrive()
 {
+#if MOTOR_POS_DIAG
+    // 到位打印驱动器原始读数,用于标定"脉冲/圈"与导程:
+    // 命令 ΔN 脉冲后读 Δ0x36(Emm 下 65536 = 1 圈)→ 实际脉冲/圈 = ΔN × 65536 / Δ0x36
+    {
+        long p32 = (long)_readPosReg(0x32);
+        long p36 = (long)_readPosReg(0x36);
+        for (int ch = 0; ch < 2; ch++)
+        {
+            Print& out = (ch == 0) ? (Print&)Serial : (Print&)Serial0;
+            out.printf("[%c] 到位: 0x32=%ld 脉冲  0x36=%ld  软件目标=%ld\n",
+                       _axis, p32, p36, _targetPos);
+        }
+    }
+#endif
+
     int32_t p;
     if (_readPositionPulses(p))
     {
