@@ -50,6 +50,14 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_ADDR_Z        0x03
 #define MOTOR_Y_INVERTED    true    // Y 轴机械安装反向,坐标取反(沿用开环版设置)
 
+// ⚠ 驱动器必须是 Emm 固件,不能是 X 固件。
+// ZDT 板卡内置 Emm / X 两套固件(菜单 FWType,或命令 D5 69 00 00/01 6B 切换,切换前须停机)。
+// 两者**位置模式 FD 的帧长不同**:Emm = 13 字节(脉冲数 4B),X = 梯形 16 字节(位置是 0.1° 角度)。
+// 本工程与 test1 都按 Emm 的 13 字节发。若驱动器跑 X 固件,它只会把 13 字节当成
+// "一帧还没收完"而**保持完全沉默**——读命令(1F/3A/32/36…)帧长两套一致所以全部正常应答,
+// 唯独运动命令零应答。现场表现是"总线通、自检全绿、已使能已到位、电机一动不动、无任何报错"。
+// 用 0x1F 读固件版本 + 0x42 参数块应答的长度字节(0x21=33 字节 Emm / 0x25=37 字节 X)判定。
+
 // ==================== 闭环电机参数 ====================
 // GX28-T6*4: 16 细分 = 3200 脉冲/圈,丝杆导程 4mm → 800 脉冲/mm
 #define MOTOR_PULSES_PER_REV      3200
@@ -57,12 +65,37 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_DEFAULT_SPEED_MMPS  10.0f   // ≈150 RPM
 #define MOTOR_MIN_SPEED_MMPS      0.5f    // ≈7.5 RPM
 #define MOTOR_MAX_SPEED_MMPS      100.0f  // =1500 RPM,上限 3000 留安全余量
-#define MOTOR_ACCEL_LEVEL         240     // 加减速档位:每(256-档)×50µs 变化 1RPM;0=直接启动
+// 加减速档位:每 (256-档)×50µs 变化 1RPM;0 = 直接启动(无加减速)
+// 爬升时间 = RPM × (256-档) × 0.05ms,档越大越硬(端点冲击越大,易触发堵转/低压保护):
+//   240 → 0.8ms/RPM(10mm/s=150RPM 仅 120ms,端点冲击大,易触发堵转/低压保护)
+//   200 → 2.8ms/RPM(150RPM 420ms,test1 现场验证值)
+#define MOTOR_ACCEL_LEVEL         200
 #define MOTOR_POS_POLL_MS         12      // 运动中实时位置轮询间隔(线扫追赶采样用)
 #define MOTOR_STATUS_POLL_MS      30      // 到位标志轮询间隔
-#define MOTOR_UART_RX_TIMEOUT_MS  25      // 单次查询应答总超时
+#define MOTOR_UART_RX_TIMEOUT_MS  100     // 单次查询应答总超时(官方例程以 100ms 无数据判帧结束;test1 用 150ms 窗口)
 #define MOTOR_POS_TOL_PULSES      80      // 到位校验容差 0.1mm,超差报警
 #define MOTOR_MAX_RETRY           1       // 堵转保护解除后自动重发次数
+#define MOTOR_SETTLE_MS           150     // 急停/换向后等机械停稳再读位置(ms),test1 REVERSE_SETTLE_MS 同款
+#define MOTOR_BOOT_DELAY_MS       2000    // 上电后等驱动器就绪的延时:不留的话首轮在线检测必然全部超时
+#define MOTOR_RECHECK_MS          5000    // 离线轴重探测间隔(每次只轮转探测一个轴)
+#define MOTOR_BUS_DIAG            1       // 开机打印总线自检(引脚/RX 空闲电平/广播探测)
+#define MOTOR_SELFTEST            0       // 开机对在线轴逐寄存器打印 hex + 0x3A 状态位译码 + 相电流
+                                          // 排查电机问题时临时置 1(每轴约 +0.7s 启动时间)
+// 位置命令(0xFD)的运动模式字节(协议 V1.0.5 三值定义,见 docs/ZDT_XS...驱动文档.md §6.1.2):
+//   0x00 = 相对上一输入目标位置(常用)
+//   0x01 = 相对坐标零点绝对运动(坐标零点 = 上电位置或 0A 6D 清零处)
+//   0x02 = 相对当前实时位置
+// 用 0x02:每程都从电机实际所在处重算,急停/堵转打断后误差不累积(test1 现场验证方案)。
+// 注意 0x01 不可用于双向轴 —— 协议规定 FD 的脉冲数是**32 位无符号**,
+// 而 _dirSign=-1 的轴(Y)目标会落在驱动器坐标负半轴,绝对模式表达不了。
+#define MOTOR_MOVE_MODE           0x02
+// UART 片内回环自检:能证明"MCU 侧 UART 外设/驱动/波特率"正常,但它自身有风险 ——
+// 某些 IDF 版本关闭回环后不会把 RX 重新挂回引脚,之后总线上一个字节都收不到,
+// 而空闲电平与回环自检看起来都正常(完美伪装成片外接线故障)。已知能跑通的
+// test1 启动路径里没有它,故默认关闭;需要单独确认 MCU 侧串口时才临时开。
+#define MOTOR_BUS_LOOPBACK_TEST   0
+#define MOTOR_ACK_WINDOW_MS       150     // 命令应答观察窗口(test1 现场验证值;原 100ms 偏紧)
+#define MOTOR_FRAME_GAP_MS        20      // 帧结束判定:字节间隔超过该值即认为一帧读完(test1 同款)
 
 // ==================== 扫描平台 ====================
 // X: 100 × 800 = 80000脉冲 | Y: 100 × 800 = 80000脉冲 | Z: 186 × 800 = 148800脉冲
@@ -71,6 +104,10 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define SCAN_PLATFORM_Z_MM     186.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
+
+// 位置读数合理性上限(脉冲):0x32 读数超出 ±该值视为异常,退回软件跟踪值
+// 取最长轴(186mm)的两倍,容忍驱动器坐标零点不在平台边角的情况
+#define MOTOR_POS_SANE_PULSES  ((long)(SCAN_PLATFORM_Z_MM * MOTOR_PULSES_PER_MM * 2))
 
 // ==================== WiFi (STA 模式) ====================
 // ESP32 作为 STA 连入局域网路由器

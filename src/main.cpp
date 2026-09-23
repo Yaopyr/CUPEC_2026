@@ -35,6 +35,8 @@ static unsigned long  lastDisplayTime = 0;
 static unsigned long  lastTransmitTime = 0;
 static unsigned long  lastSensorErrorTime = 0;
 static unsigned long  lastReconnectTime = 0;
+static unsigned long  lastMotorRecheckMs = 0;
+static uint8_t        motorRecheckIdx = 0;
 static String         serialCmdBuf;
 static String         serial0CmdBuf;
 
@@ -86,12 +88,29 @@ void setup()
 
     noiseButton.begin();
 
-    Stepper::beginBus();  // 共用 UART1 总线,必须在各电机 begin() 前初始化
+    Stepper::beginBus();  // 共用 UART1 总线,必须在各电机 begin() 前初始化(RX 电平 + 回环自检)
+
+    // 驱动器上电需要约 2s 才接受串口命令(官方例程与 test1 都留了这个延时)。
+    // 不留的话首轮在线检测必然全部超时,三轴会被判成离线,之后所有运动命令被静默跳过
+    delay(MOTOR_BOOT_DELAY_MS);
+
     motorX.begin();
     motorY.begin();
     motorY.invertDirection(MOTOR_Y_INVERTED);
     motorZ.begin();
     motorZ.enable();  // Z 轴开机即锁定，全程保持使能防止重力下坠
+
+    // 广播探测(00 15 6B,与地址无关):有应答但地址不符 → 地址设错;
+    // 完全无应答 → 片外接线/电平问题,与固件无关
+    Stepper::probeBus();
+
+#if MOTOR_SELFTEST
+    // 逐轴打印原始 hex 应答 + 0x3A 状态位译码 + 相电流:
+    // "总线通、命令发了、电机不转"的原因(未使能/堵转保护/限位触发)都在这几行里
+    motorX.selfTest();
+    motorY.selfTest();
+    motorZ.selfTest();
+#endif
 
     scanner.begin(&motorX, &motorY, &motorZ);
     scanner.setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
@@ -185,6 +204,24 @@ void loop()
         if (!sensor.isConnected())
         {
             sensor.begin();  // begin() 内部有 5s 重试节流
+        }
+    }
+
+    // 电机离线自愈:每 MOTOR_RECHECK_MS 重探测一个离线轴(轮转)。
+    // 没有它,首轮在线检测失败会让该轴永久离线,必须断电重启才能恢复
+    if (now - lastMotorRecheckMs >= MOTOR_RECHECK_MS)
+    {
+        lastMotorRecheckMs = now;
+        for (int i = 0; i < 3; i++)
+        {
+            uint8_t k = (uint8_t)((motorRecheckIdx + i) % 3);
+            Stepper* s = (k == 0) ? &motorX : (k == 1) ? &motorY : &motorZ;
+            if (!s->isOnline())
+            {
+                s->recheck();
+                motorRecheckIdx = (uint8_t)((k + 1) % 3);
+                break;  // 每次只探测一个轴:离线时单次探测要 200ms+,避免连续阻塞主循环
+            }
         }
     }
 

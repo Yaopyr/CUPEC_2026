@@ -3,18 +3,35 @@
 // 与原开环 LEDC 版差异:
 //   - 三轴共用 UART1 总线(地址 1/2/3),驱动器内部梯形加减速,MCU 只发位置命令并轮询到位
 //   - 速度单位为 mm/s(setSpeed),内部换算为 RPM 发给驱动器
-//   - 位置反馈来自编码器(0x36 实时位置),到位后校验误差,超差报警
+//   - 位置反馈来自编码器,到位后校验误差,超差报警
 //
 // 坐标映射:软件坐标 s(scanner 看到的脉冲坐标) ↔ 驱动器坐标 q = _coordOffset + _dirSign × s
 //   _dirSign=-1 实现 Y 轴机械反向;setPosition(p) 把"当前实时位置"定义为 p(重算偏移)
 //
-// 位置模式(0xFD)固定用运动模式 0(相对上一输入目标),每次发运动前先读 0x33 同步参考,
-// 消除"停车是否改写目标寄存器"的不确定性(test1 现场验证方案)
+// 位置基准统一用 0x32(输入脉冲数,单位就是脉冲,零换算),运动模式统一用 2(相对当前实时位置):
+//   基准 = 当场读回的 0x32,本程脉冲数 = 目标 − 基准,每程都从电机实际所在处重算,
+//   急停/堵转打断后不会把没走完的部分算进去,误差不累积。
+//   0x33/0x36 的单位随固件不同(65536/圈 或 直接按脉冲,差 20.48 倍),且换算系数要等
+//   "完整走到范围端"才标定得上 —— 力控场景里永远轮不到,算出的 delta 会差 20 倍甚至反向
+//   (test1 修正 9 的根因)。故不再使用。
 
 #ifndef STEPPER_H
 #define STEPPER_H
 
 #include "config.h"
+
+// 运动命令未能执行的原因(供上层决定是否中止扫描,避免继续发假坐标)
+enum class MotorFault : uint8_t
+{
+    NONE = 0,
+    NOT_ENABLED,   // 未使能,命令被丢弃
+    OFFLINE,       // 总线无应答,命令被跳过
+    CMD_REJECTED,  // 驱动器明确拒绝(EE / 持续 E2)
+    TIMEOUT,
+    STALL,
+};
+
+const char* motorFaultName(MotorFault f);
 
 class Stepper
 {
@@ -22,12 +39,22 @@ public:
     Stepper(uint8_t addr, char axisName);
 
     // 初始化共用 UART1 总线(所有电机实例共用,setup() 中在任何 begin() 前调用一次)
+    // 含 RX 空闲电平探测 + UART 片内回环自检,失败时打印可直接照做的排查提示
     static void beginBus();
+
+    // 广播读 ID(00 15 6B,与地址设置无关):有应答但地址不是 1/2/3 → 地址设错;
+    // 完全无应答 → 片外接线/电平问题。同样在所有 begin() 前调用一次
+    static bool probeBus();
 
     void begin();                  // 在线检测(0x1F) + 校准检查(0x3B) + 位置清零(0x0A)
     void enable();                 // 使能并重同步位置(松轴期间被手动挪动也能跟踪)
     void disable();                // 松轴
     bool isEnabled() const;
+    bool isOnline() const;
+
+    // 运行时重检测:仅离线时调用(主循环节流于 MOTOR_RECHECK_MS 间隔)。
+    // 恢复在线则重跑完整自检。没有它,首轮探测失败会让该轴永久离线(必须断电重启)
+    void recheck();
 
     void invertDirection(bool inverted);
     void setSpeed(float mmPerSec); // 扫描/移动速度(mm/s),下次 moveTo 生效
@@ -38,20 +65,27 @@ public:
     bool isMoving() const;
     void update();                 // 非阻塞:每次最多一次 UART 事务(状态轮询优先,其次位置轮询)
 
-    long getPosition() const;      // 软件坐标(脉冲);运动中由 0x36 轮询刷新
+    long getPosition() const;      // 软件坐标(脉冲);运动中由位置轮询刷新
     void setPosition(long pos);    // 把当前物理位置定义为 pos(软件零点设定用)
+
+    // 逐寄存器打印原始 hex 应答 + 0x3A 状态位译码 + 相电流。
+    // "总线通、命令发了、电机不转"几乎都能在这里看出原因(未使能/堵转保护/限位触发)
+    void selfTest();
+
+    MotorFault takeFault();        // 取走并清除故障标志
 
 private:
     uint8_t _addr;
     char    _axis;                 // 轴名('X'/'Y'/'Z'),仅用于日志
     bool    _enabled;
     bool    _moving;
-    bool    _online;               // begin() 在线检测结果;离线时 moveTo 直接视为到达
+    bool    _online;               // 在线检测结果;离线时 moveTo 跳过运动并置 MotorFault::OFFLINE
     int     _dirSign;              // 坐标映射方向(1 正向 / -1 反向)
     long    _currentPos;           // 软件坐标当前位置(脉冲)
     long    _targetPos;            // 软件坐标目标位置(脉冲)
     int32_t _coordOffset;          // 驱动器坐标偏移(脉冲)
     float   _speedMmps;
+    MotorFault _fault;
 
     unsigned long _moveStartMs;
     unsigned long _estMoveMs;      // 本次运动预估时长(两阶段到位检测的兜底)
@@ -70,11 +104,12 @@ private:
     bool    _readStatusFlags(uint8_t& flags);
     bool    _readArrived();
     int32_t _readPosReg(uint8_t func);                 // 原始 Emm 单位,失败返回 INT32_MIN
-    bool    _readRealPosPulses(int32_t& pulses);       // 0x36 实时位置(脉冲)
-    bool    _syncTargetFromDriver(int32_t& targetPulses); // 0x33 目标位置(脉冲)
+    bool    _readPositionPulses(int32_t& pulses);      // 0x32 当前位置(单位就是脉冲,零换算)
+    int     _readPhaseCurrent();                       // 0x27 相电流(mA),失败返回 -1
+    void    _printAck(const char* what, uint8_t st);   // 译码打印非正常应答(正常状态静默)
 
     // ---- 命令 ----
-    uint8_t _cmdMovePosition(uint8_t dir, uint16_t rpm, uint32_t pulses); // 0xFD 模式 0
+    uint8_t _cmdMovePosition(uint8_t dir, uint16_t rpm, uint32_t pulses, uint8_t mode); // 0xFD
     uint8_t _cmdStopMotor();       // FE 98 00
     uint8_t _cmdClearPosition();   // 0A 6D
     uint8_t _cmdClearProtect();    // 0E 52
@@ -82,8 +117,9 @@ private:
     bool    _queryOnline();        // 0x1F 任意应答即在线
 
     // ---- 运动内部流程 ----
-    void    _startMove(long targetPulses); // 同步 0x33 → 计算 delta → 发 0xFD
-    void    _finishArrive();               // 到位:读 0x36 校验误差并更新位置
+    void    _postOnlineInit();             // 探测到在线之后的自检 + 位置清零(上电与运行时恢复共用)
+    void    _startMove(long targetPulses); // 读 0x32 定基准 → 计算 delta → 发 0xFD(模式 2)
+    void    _finishArrive();               // 到位:读 0x32 校验误差并更新位置
     void    _handleProtect();              // 堵转/保护:解除并重发,无重试次数则停
     uint32_t _estMoveDurationMs(uint32_t pulses, uint16_t rpm) const;
     uint16_t _speedToRpm() const;
