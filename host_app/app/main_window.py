@@ -353,6 +353,11 @@ class MainWindow(FluentWindow):
             )
             logger.info(f"Scan started: {cfg}")
         except CommunicationError as e:
+            # 命令没能发出去(写超时等):必须把本地状态回滚。start_scan()/set_scanning(True)
+            # 在 send() 之前就执行了,不回滚的话界面会永远停在"扫描中"、开始按钮一直禁用,
+            # 只有断开连接才能解开(没有 SCAN,DONE 超时兜底)。
+            self._data_store.stop_scan()
+            self._control_panel.set_scanning(False)
             notify_error(self, "扫描启动失败", str(e))
 
     def _on_stop_scan(self) -> None:

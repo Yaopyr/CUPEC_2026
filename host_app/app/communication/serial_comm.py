@@ -14,6 +14,10 @@ from app.utils.logger import logger
 class SerialComm(BaseComm):
     BAUD_RATE = 115200
     READ_TIMEOUT = 0.05
+    WRITE_TIMEOUT = 0.5  # 单条命令的写超时(s)。115200 下 40 字节约 3.5ms;0.5s 足以跨过
+                         # 固件一次总线事务(最坏 ~150ms 应答窗口)导致的短暂不取数据
+    WRITE_ATTEMPTS = 2   # 写超时后重试次数(中间补一个换行终结可能的半行)
+    WRITE_RETRY_DELAY_S = 0.3
     RECONNECT_DELAY_S = 2.0
     MAX_RECONNECT_ATTEMPTS = 5
 
@@ -65,6 +69,12 @@ class SerialComm(BaseComm):
                     parity=serial.PARITY_NONE,
                     stopbits=serial.STOPBITS_ONE,
                     timeout=self.READ_TIMEOUT,
+                    # 必须设写超时。pyserial 默认 write_timeout=None →
+                    # Windows 下 WriteTotalTimeoutConstant 为 0(=无限等待),
+                    # 一旦 ESP32 一时不取走 USB CDC 数据(比如它在忙着刷扫描数据),
+                    # GUI 线程的 write() 就永不返回,而且 _io_lock 一直被占着,
+                    # 读线程和 disconnect() 也一起卡死 —— 表现就是点一下按钮整个界面永久冻结。
+                    write_timeout=self.WRITE_TIMEOUT,
                 )
                 # 打开串口期间用户可能已断开/重连 → 立即释放，不置连接状态
                 if not self._running or gen != self._conn_generation:
@@ -175,16 +185,48 @@ class SerialComm(BaseComm):
         logger.info("Serial disconnected by user")
 
     def send(self, data: str) -> None:
+        payload = (data + "\n").encode("utf-8")
+        last_err: Optional[Exception] = None
+
+        for attempt in range(self.WRITE_ATTEMPTS):
+            try:
+                with self._io_lock:
+                    if not self._serial or not self._serial.is_open:
+                        raise CommunicationError("Serial not connected")
+                    self._serial.write(payload)
+                    # 不调 flush():pyserial 的 flush() 是
+                    #   while self.out_waiting: time.sleep(0.05)
+                    # 的忙等循环,out_waiting 是驱动的发送队列深度 ——
+                    # 设备端不取走数据时永远不为 0,配合这里持有的 _io_lock
+                    # 会把 GUI 线程和读线程一起永久锁死。write() 返回即已交给驱动。
+                logger.debug(f"Serial sent: {data}")
+                return
+            except serial.SerialTimeoutException as e:
+                last_err = e
+                logger.error(f"Serial send timeout (attempt {attempt + 1}/{self.WRITE_ATTEMPTS}): {e}")
+                # 超时可能只发出去一部分,而固件是按 \n 分行的 —— 残留的半行会和
+                # 下一次命令粘成一条无效行。先补一个换行把半行终结掉再重试。
+                self._flush_partial_line()
+                time.sleep(self.WRITE_RETRY_DELAY_S)
+            except serial.SerialException as e:
+                logger.error(f"Serial send failed: {e}")
+                raise CommunicationError(f"发送失败: {e}")
+
+        raise CommunicationError(
+            "发送超时:设备未及时取走数据。"
+            "若刚连上串口,多半是板子正在启动(打开串口会复位板子,setup 要等驱动器约 2 秒 + 自检,"
+            "期间不取 USB 数据)——等几秒再点一次即可;若一直如此再查设备是否卡住。"
+            f"({last_err})"
+        )
+
+    def _flush_partial_line(self) -> None:
+        """吃掉可能残留的半行命令(仅用于写超时之后)"""
         try:
             with self._io_lock:
-                if not self._serial or not self._serial.is_open:
-                    raise CommunicationError("Serial not connected")
-                self._serial.write((data + "\n").encode("utf-8"))
-                self._serial.flush()
-            logger.debug(f"Serial sent: {data}")
-        except serial.SerialException as e:
-            logger.error(f"Serial send failed: {e}")
-            raise CommunicationError(f"发送失败: {e}")
+                if self._serial and self._serial.is_open:
+                    self._serial.write(b"\n")
+        except Exception:
+            pass
 
     @staticmethod
     def list_devices() -> list[str]:
