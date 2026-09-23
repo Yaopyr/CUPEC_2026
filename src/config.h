@@ -48,7 +48,15 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_ADDR_X        0x01
 #define MOTOR_ADDR_Y        0x02
 #define MOTOR_ADDR_Z        0x03
-#define MOTOR_Y_INVERTED    true    // Y 轴机械安装反向,坐标取反(沿用开环版设置)
+// 逐轴方向取反:把软件坐标 s 与驱动器坐标 q 的映射整体翻成 q = 偏移 − s。
+// 装反了/丝杆旋向相反/编码器朝向与机械正向不一致的轴,置 true 即可,不要动 DIR_POS/DIR_NEG ——
+// 位置增量符号必须与方向字节同向,交换方向字节会破坏这个不变式(test1 修订 8:
+// 交换后手动移动朝反方向走、自动来回每程都往同一侧跑 100mm 一路跑飞)。
+// 开环版用 STEP/DIR,方向由引脚极性决定;换闭环 UART 驱动器后约定变了,
+// 所以开环时代的方向设置不能直接沿用,要按实测逐个确认。
+#define MOTOR_X_INVERTED    true
+#define MOTOR_Y_INVERTED    true    // 沿用开环版设置,实测正常
+#define MOTOR_Z_INVERTED    true
 
 // ⚠ 驱动器必须是 Emm 固件,不能是 X 固件。
 // ZDT 板卡内置 Emm / X 两套固件(菜单 FWType,或命令 D5 69 00 00/01 6B 切换,切换前须停机)。
@@ -80,7 +88,10 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_RECHECK_MS          5000    // 离线轴重探测间隔(每次只轮转探测一个轴)
 #define MOTOR_BUS_DIAG            1       // 开机打印总线自检(引脚/RX 空闲电平/广播探测)
 #define MOTOR_SELFTEST            0       // 开机对在线轴逐寄存器打印 hex + 0x3A 状态位译码 + 相电流
-                                          // 排查电机问题时临时置 1(每轴约 +0.7s 启动时间)
+                                          // 排查电机问题时临时置 1。注意:每轴约 +0.7s 启动时间,
+                                          // 而 setup() 期间不取 USB CDC 数据 —— 上位机若在开完串口
+                                          // 立刻发命令(开串口会复位板子)就会写超时
+                                          // 轴 1/3 接线与校准都确认好后保持 0
 // 位置命令(0xFD)的运动模式字节(协议 V1.0.5 三值定义,见 docs/ZDT_XS...驱动文档.md §6.1.2):
 //   0x00 = 相对上一输入目标位置(常用)
 //   0x01 = 相对坐标零点绝对运动(坐标零点 = 上电位置或 0A 6D 清零处)
@@ -124,5 +135,8 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // ==================== 系统定时 ====================
 #define DISPLAY_REFRESH_MS       200
 #define DATA_SEND_INTERVAL_MS    100
+// 每轮 loop 最多向三通道发送多少条扫描数据。Serial0(硬件 UART@115200)一条约 3.4ms,
+// 不限量时一次泼出 256 条 = 近 1 秒不服务 USB CDC,主机侧无写超时的阻塞写会永久挂住
+#define MAX_TX_PER_LOOP          8
 
 #endif

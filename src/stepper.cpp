@@ -48,9 +48,14 @@ static size_t busReadReply(uint8_t* buf, size_t cap, uint32_t gapMs, uint32_t to
     return n;
 }
 
-// 清空接收缓冲(残留 9F 到位通知等),最多读 5 帧,避免电机开定时上报时永远清不干净
+// 清空接收缓冲(残留 9F 到位通知等),最多读 5 帧,避免电机开定时上报时永远清不干净。
+// 线上没有待读字节时**立即返回**:绝大多数命令都是这种情况,而 busReadReply 在
+// 一个字节都没有时不会提前退出、必然跑满 totalMs。原实现因此让每条命令前都固定
+// 空等 125ms(5×25ms),扫描启动的 3 轴 × stop/enable/move 光这一项就白等 1 秒以上,
+// 期间主循环不服务 USB CDC —— 主机的阻塞写正好卡在这个窗口里。
 static void busDrain()
 {
+    if (!Serial1.available()) return;
     uint8_t tmp[64];
     for (int i = 0; i < 5 && busReadReply(tmp, sizeof(tmp), MOTOR_FRAME_GAP_MS, 25); i++) {}
 }
@@ -510,6 +515,7 @@ void Stepper::selfTest()
         {0x1F, "版本(1F)"},
         {0x3B, "回零状态(3B)"},
         {0x3A, "状态(3A)"},
+        {0x24, "总线电压(24)"},   // 2 字节 mV。E2 保护若源于"低压"→ 查电机供电
         {0x33, "目标位置(33)"},
         {0x36, "实时位置(36)"},
         {0x32, "当前位置(32)"},
@@ -547,6 +553,22 @@ void Stepper::selfTest()
                           fw, (hw >> 12) & 0xF, (hw >> 8) & 0xF, hw & 0xFF);
             Serial0.printf("  固件 FW=%u 系列=%u 类型=%u 硬件版本=0x%02X\n",
                            fw, (hw >> 12) & 0xF, (hw >> 8) & 0xF, hw & 0xFF);
+        }
+    }
+
+    // 0x24 总线电压(mV)。E2 保护里"低压"与"堵转/过流/过热"的排查方向完全不同,
+    // 电压是最省事的一条判别线(24V 供电应读到约 24000mV;明显偏低就是供电问题)
+    {
+        uint8_t c[3] = {_addr, 0x24, 0x6B};
+        uint8_t rx[16];
+        busDrain();
+        busSend(c, 3);
+        size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, MOTOR_UART_RX_TIMEOUT_MS);
+        if (n >= 5 && rx[0] == _addr && rx[1] == 0x24)
+        {
+            uint16_t mv = ((uint16_t)rx[2] << 8) | rx[3];
+            Serial.printf("  总线电压: %u mV (%.2f V)\n", mv, mv / 1000.0f);
+            Serial0.printf("  总线电压: %u mV (%.2f V)\n", mv, mv / 1000.0f);
         }
     }
 

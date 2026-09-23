@@ -95,9 +95,11 @@ void setup()
     delay(MOTOR_BOOT_DELAY_MS);
 
     motorX.begin();
+    motorX.invertDirection(MOTOR_X_INVERTED);
     motorY.begin();
     motorY.invertDirection(MOTOR_Y_INVERTED);
     motorZ.begin();
+    motorZ.invertDirection(MOTOR_Z_INVERTED);  // 必须在 enable() 前:enable 会按 _dirSign 换算位置
     motorZ.enable();  // Z 轴开机即锁定，全程保持使能防止重力下坠
 
     // 广播探测(00 15 6B,与地址无关):有应答但地址不符 → 地址设错;
@@ -262,7 +264,12 @@ void loop()
     }
 
     // 扫描数据发送（环形缓冲区 → Serial + Serial0 + WiFi）
-    while (scanner.hasOutputData())
+    // 每轮 loop 限量发 MAX_TX_PER_LOOP 条,不要一次把整个环形缓冲泼出去:
+    // Serial0(硬件 UART @115200)一条约 3.4ms,256 条就是近 1 秒不服务 USB CDC ——
+    // 而 USB CDC 的写是阻塞的,主机侧若是无限期的阻塞写就会和这里互相等成死锁
+    // (固件卡在 TX、不读 RX;主机卡在写、不读 RX)。摊到多轮里发,主循环保持响应。
+    // 环形缓冲满了由 scanner 记溢出,状态机不受影响。
+    for (int i = 0; i < MAX_TX_PER_LOOP && scanner.hasOutputData(); i++)
     {
         String data = scanner.popOutputData();
         Serial.println(data);
