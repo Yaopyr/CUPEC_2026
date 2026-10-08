@@ -62,6 +62,14 @@ public:
 
     void moveTo(long targetPulses);
     void moveRelative(long pulses);
+
+    // 搜索移动:朝 targetPulses 方向持续运动,期间以相电流(0x27)阈值判堵转,命中即停。
+    // 归零寻端/扫描对刀/行间返回用。结果用 searchHit() 取:true=堵转命中;
+    // false=到达搜索终点(未命中)/被停止/故障(未使能、离线、命令被拒)。
+    // announce=false 静默命中/未命中明文行(行间返回每行都搜,不能逐行刷屏)
+    void searchTo(long targetPulses, bool announce = true);
+    bool searchHit() const { return _searchHit; }
+
     bool isMoving() const;
     void update();                 // 非阻塞:每次最多一次 UART 事务(状态轮询优先,其次位置轮询)
 
@@ -95,6 +103,15 @@ private:
     bool    _sawClear;             // 两阶段到位检测:已观察到到位标志清零
     int     _retryLeft;            // 堵转保护解除后的剩余重发次数
 
+    // 搜索移动(归零寻端/扫描对刀)状态
+    bool    _searching;            // 搜索中:update() 走相电流判定分支
+    bool    _searchHit;            // 上次搜索是否因堵转命中结束
+    int     _overCurrentCount;     // 连续超阈值计数(达 MOTOR_SEARCH_STALL_SAMPLES 判堵转)
+    int     _currentErrCount;      // 0x27 连续读失败计数(达上限中止搜索)
+    int     _lastSearchMa;         // 最近一次读到的相电流(mA,-1=未读到)
+    unsigned long _lastCurrentPollMs;
+    bool    _searchAnnounce;       // 搜索收尾打印明文行(false=行间返回静默)
+
     // ---- 坐标换算 ----
     int32_t _softToDriver(long s) const;
     long    _driverToSoft(int32_t q) const;
@@ -118,8 +135,11 @@ private:
 
     // ---- 运动内部流程 ----
     void    _postOnlineInit();             // 探测到在线之后的自检 + 位置清零(上电与运行时恢复共用)
+    void    _beginMove(long targetPulses); // moveTo/searchTo 共用:守卫 + 启动运动
     void    _startMove(long targetPulses); // 读 0x32 定基准 → 计算 delta → 发 0xFD(模式 2)
     void    _finishArrive();               // 到位:读 0x32 校验误差并更新位置
+    void    _finishSearch(bool hit);       // 搜索收尾:停 + 重同步 + 保护锁存才清 + 明文打印
+    void    _updateSearch(unsigned long now); // 搜索轮询:相电流判定优先,0x3A 兜底
     void    _handleProtect();              // 堵转/保护:解除并重发,无重试次数则停
     uint32_t _estMoveDurationMs(uint32_t pulses, uint16_t rpm) const;
     uint16_t _speedToRpm() const;

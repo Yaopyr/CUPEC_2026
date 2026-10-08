@@ -120,6 +120,13 @@ Stepper::Stepper(uint8_t addr, char axisName)
     , _lastWarnMs(0)
     , _sawClear(false)
     , _retryLeft(0)
+    , _searching(false)
+    , _searchHit(false)
+    , _overCurrentCount(0)
+    , _currentErrCount(0)
+    , _lastSearchMa(-1)
+    , _lastCurrentPollMs(0)
+    , _searchAnnounce(true)
 {
 }
 
@@ -710,6 +717,7 @@ uint16_t Stepper::_speedToRpm() const
 
 void Stepper::stop()
 {
+    _searching = false;  // 急停同时终止搜索态
     bool wasMoving = _moving;
     _moving = false;
     if (!_online) return;
@@ -739,6 +747,27 @@ uint32_t Stepper::_estMoveDurationMs(uint32_t pulses, uint16_t rpm) const
 }
 
 void Stepper::moveTo(long targetPulses)
+{
+    _searching = false;
+    _searchHit = false;
+    _beginMove(targetPulses);
+}
+
+// 搜索移动:与 moveTo 同一套守卫与启动流程,区别在运动期间 update() 以相电流阈值判堵转。
+// announce=false 静默命中/未命中明文行(行间返回每行都搜,不能逐行刷屏)
+void Stepper::searchTo(long targetPulses, bool announce)
+{
+    _searchAnnounce = announce;
+    _searching = true;
+    _searchHit = false;
+    _overCurrentCount = 0;
+    _currentErrCount = 0;
+    _lastSearchMa = -1;
+    _lastCurrentPollMs = millis();
+    _beginMove(targetPulses);
+}
+
+void Stepper::_beginMove(long targetPulses)
 {
     // 未使能:以前是静默 return,命令被丢弃且扫描状态机以为已到位 → 故障完全不可见
     if (!_enabled)
@@ -841,6 +870,7 @@ void Stepper::_startMove(long targetPulses)
         _currentPos = targetPulses;
         _targetPos = targetPulses;
         _moving = false;
+        _searching = false;  // 命令被拒,搜索同步终止
         return;
     }
 
@@ -902,6 +932,7 @@ void Stepper::_finishArrive()
         _currentPos = _targetPos;  // 读不到则信任软件目标
     }
     _moving = false;
+    if (_searching) { _searching = false; _searchHit = false; }  // 到达而非堵转 → 搜索未命中
 }
 
 // 堵转/保护:解除后重发一次;无重试次数则停止并报警(视为到达以免状态机死等)
@@ -923,6 +954,90 @@ void Stepper::_handleProtect()
     Serial0.printf("ERROR: %c 轴反复堵转,已停止。排除卡阻后重新命令\n", _axis);
 }
 
+// 搜索收尾:停止(含 150ms 稳定 + 0x32 重同步) + 保护已锁存才清 + 明文打印结果。
+// 明文行(非 ERROR/WARNING 前缀)上位机解析器忽略,只落在串口监控里,供阈值标定/排查
+void Stepper::_finishSearch(bool hit)
+{
+    _searching = false;
+    _searchHit = hit;
+    stop();
+
+    // 驱动保护已锁存才发解除(不白发 0E 52 占应答窗口,不产生垃圾告警)
+    uint8_t flags = 0;
+    if (_readStatusFlags(flags) && (flags & 0x08)) _cmdClearProtect();
+
+    // 明文行可静默(行间返回逐行打印太吵);错误/告警行不受 announce 影响,另有出处
+    if (_searchAnnounce)
+    {
+        char cur[16];
+        if (_lastSearchMa < 0) strcpy(cur, "未知");
+        else snprintf(cur, sizeof(cur), "%dmA", _lastSearchMa);
+
+        Serial.printf("[%c] 搜索%s: 相电流=%s(阈值=%dmA)\n", _axis,
+                      hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, MOTOR_STALL_CURRENT_MA);
+        Serial0.printf("[%c] 搜索%s: 相电流=%s(阈值=%dmA)\n", _axis,
+                       hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, MOTOR_STALL_CURRENT_MA);
+    }
+}
+
+// 搜索轮询:相电流(0x27)判定优先,0x3A 兜底(驱动保护=命中、到达=未命中)。
+// 搜索期间不做 0x32 位置轮询 —— 收尾 stop()/_finishArrive 会重同步,总线让给电流采样
+void Stepper::_updateSearch(unsigned long now)
+{
+    if (now - _lastCurrentPollMs >= MOTOR_SEARCH_CURRENT_POLL_MS)
+    {
+        _lastCurrentPollMs = now;
+
+        int ma = _readPhaseCurrent();
+        if (ma < 0)
+        {
+            if (++_currentErrCount >= MOTOR_SEARCH_CURRENT_ERR_MAX)
+            {
+                Serial.printf("ERROR: %c 轴相电流(0x27)连续读取失败,搜索中止\n", _axis);
+                Serial0.printf("ERROR: %c 轴相电流(0x27)连续读取失败,搜索中止\n", _axis);
+                _finishSearch(false);
+            }
+            return;
+        }
+        _currentErrCount = 0;
+        _lastSearchMa = ma;
+
+        if (now - _moveStartMs < MOTOR_SEARCH_IGNORE_MS) return;  // 起步加速段不判定
+
+        if (ma >= MOTOR_STALL_CURRENT_MA)
+        {
+            if (++_overCurrentCount >= MOTOR_SEARCH_STALL_SAMPLES) _finishSearch(true);
+        }
+        else
+        {
+            _overCurrentCount = 0;
+        }
+        return;
+    }
+
+    if (now - _lastStatusPollMs >= MOTOR_STATUS_POLL_MS)
+    {
+        _lastStatusPollMs = now;
+        uint8_t flags;
+        if (_readStatusFlags(flags))
+        {
+            if (flags & 0x0C)  // 驱动保护触发:电机已被驱动器停住,按堵转命中
+            {
+                _finishSearch(true);
+                return;
+            }
+            if (flags & 0x02)  // 到达搜索终点而非堵转 = 未命中
+            {
+                if (_sawClear || now - _moveStartMs >= _estMoveMs) _finishArrive();
+            }
+            else
+            {
+                _sawClear = true;
+            }
+        }
+    }
+}
+
 // ==================== 主循环(非阻塞) ====================
 // 每次调用最多一次 UART 事务:状态轮询优先(到位检测),其次位置轮询(线扫追赶采样)
 
@@ -939,9 +1054,17 @@ void Stepper::update()
         int32_t p;
         if (_readPositionPulses(p)) _currentPos = _driverToSoft(p);
         _moving = false;
+        _searching = false;  // 超时终止搜索
         _fault = MotorFault::TIMEOUT;
         Serial.printf("ERROR: %c 轴运动超时,已急停。检查是否堵转/电源异常\n", _axis);
         Serial0.printf("ERROR: %c 轴运动超时,已急停。检查是否堵转/电源异常\n", _axis);
+        return;
+    }
+
+    // 搜索移动:相电流判定(0x3A 兜底),不走常规到位/保护路径
+    if (_searching)
+    {
+        _updateSearch(now);
         return;
     }
 

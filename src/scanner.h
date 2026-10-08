@@ -2,7 +2,7 @@
 //
 // 职责：
 //   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi / defect）
-//   2. 扫描状态机驱动（10 阶段，PHASE_IDLE → ... → PHASE_COMPLETE）
+//   2. 状态机驱动（12 扫描阶段 + 4 归零阶段，见下方流程图）
 //   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
 //
 // 扫描模式：
@@ -14,15 +14,24 @@
 //
 // 状态机流程：
 //   PHASE_IDLE
-//     → PHASE_MOVE_Z  三轴同时移动到扫描原点
+//     → PHASE_MOVE_XY  X/Y 移动到扫描原点
+//     → PHASE_Z_APPROACH  Z 以对刀速度负向下降至接触样品(相电流判堵转)
+//     → PHASE_Z_LIFT   Z 正向提离设定距离,扫描面定义为 Z=0
 //     → PHASE_LINE_FAST  线扫描：快速轴连续正向移动，追赶采样（线扫）
 //       或 PHASE_MOVE_FAST  点扫描：快速轴逐点移动（点扫）
 //     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
 //     → PHASE_STEP_SLOW  慢速轴前进一行
 //     → PHASE_SETTLE   等待 150ms 机械稳定
-//     → PHASE_FAST_RETURN 快速轴快速返回零点（不采样）
+//     → PHASE_FAST_RETURN 快速轴两段式返回零点（扫描速度接近+堵转搜索压向端点，不采样）
 //     → PHASE_FAST_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
 //     → PHASE_COMPLETE 扫描完成，发送 "SCAN,DONE"，释放电机
+//
+// 归零流程（home 命令，物理寻端；与扫描共用同一状态机，并入枚举使 isScanning() 为真、
+// 主循环才会持续驱动 update()）：
+//   PHASE_HOME_X  X 负向搜索至堵转 → setPosition(0)
+//     → PHASE_HOME_Y  Y 正向搜索至堵转 → setPosition(+Y_HOME_OFFSET_MM)
+//     → PHASE_HOME_Y_BACKOFF  Y 退回软件 0
+//     → PHASE_HOME_Z  Z 正向搜索至堵转 → setPosition(0) → 空闲
 //
 // 输出缓冲：
 //   _emitData() → _pushOutput() 入队（采样线程，无阻塞）
@@ -38,15 +47,22 @@
 enum ScanPhase
 {
     PHASE_IDLE,        // 空闲，等待命令
-    PHASE_MOVE_Z,      // 三轴同时移动到扫描原点 (x0, y0, z)
+    PHASE_MOVE_XY,     // X/Y 移动到扫描原点 (x0, y0)
+    PHASE_Z_APPROACH,  // Z 负向下降对刀：至相电流判堵转(探针接触样品)
+    PHASE_Z_LIFT,      // Z 正向提离设定距离，扫描面定义为 Z=0
     PHASE_MOVE_FAST,   // 快速轴点动到下一个网格点（仅点扫）
     PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
     PHASE_STEP_SLOW,   // 慢速轴前进一行
     PHASE_SETTLE,             // 慢速轴走完后等待 150ms 机械振荡衰减
-    PHASE_FAST_RETURN,        // 快速轴快速返回零点，不采集数据
+    PHASE_FAST_RETURN,        // 快速轴两段式返回零点(段1扫描速度/段2堵转搜索)，不采集数据
     PHASE_FAST_RETURN_SETTLE, // 快速轴归零后等待 150ms 机械稳定再反转，避免未归零就正转
     PHASE_LINE_FAST,          // 快速轴连续正向移动 + 位置追赶采样（仅线扫）
-    PHASE_COMPLETE            // 扫描完成
+    PHASE_COMPLETE,           // 扫描完成
+    // 物理归零（堵转搜索）：并入同一枚举，使 isScanning() 为真 → 主循环持续驱动 update()
+    PHASE_HOME_X,             // X 负向搜索至堵转 → setPosition(0)
+    PHASE_HOME_Y,             // Y 正向搜索至堵转 → setPosition(+Y_HOME_OFFSET_MM)
+    PHASE_HOME_Y_BACKOFF,     // Y 退回软件 0（即退回 Y_HOME_OFFSET_MM）
+    PHASE_HOME_Z              // Z 正向搜索至堵转 → setPosition(0)
 };
 
 // WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
@@ -100,11 +116,13 @@ private:
     // 角色访问器：快速轴=扫描轴，慢速轴=逐行步进轴
     Stepper* _fast() { return _scanAlongY ? _y : _x; }
     Stepper* _slow() { return _scanAlongY ? _x : _y; }
+    float _fastSpm() const { return _scanAlongY ? _stepsPerMmY : _stepsPerMmX; }  // 快轴脉冲/mm
 
     // 平台参数
     float _platformX, _platformY, _platformZ;
     float _resolution;
     float _speed;           // 扫描移动速度（mm/s），同时也是返回速度
+    float _liftMm;          // 扫描起始 Z 对刀后的提离距离(mm,命令 "z" 参数)
 
     // 扫描步数规划（角色坐标：fast=扫描轴，slow=步进轴）
     long _totalFastSteps, _totalSlowSteps;  // 快/慢轴总扫描步数
@@ -120,6 +138,8 @@ private:
 
     unsigned long _settleStartMs;
     static const unsigned long SETTLE_MS = 150;
+
+    uint8_t _fastReturnStage;  // 行间返回两段式阶段:0=快跑段 1=慢速搜索段 2=修正退回段
 
     long _nextLineSample;    // 线扫中下一个采样的网格快速轴位置（步数），纯软件计数器
 
@@ -147,9 +167,8 @@ private:
     long _totalPoints;
 
     // 坐标系统
-    // 软件零点由 home 命令设定。扫描时记录 _homeOffset 供 home 恢复
-    long _homeOffsetX, _homeOffsetY, _homeOffsetZ;
-    long _startStepsX, _startStepsY, _startStepsZ;  // 扫描起点偏移，归零时需回加
+    // 归零(home)以堵转搜索定义物理零点:X∈[0,平台X]、Y∈[±半程](0 居中)、
+    // Z∈[-平台Z,0](顶部止点=0,向下为负);扫描时 Z 对刀提离后把扫描面定义为 Z=0
     float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
 
     // 命令处理
@@ -157,6 +176,8 @@ private:
     void _startLineScan(const String& cmd);
     void _startScanCommon(const String& cmd, bool isLineScan);
     void _cmdHome();
+    bool _isHoming() const;     // 归零阶段(PHASE_HOME_*)
+    void _homeFail(char axis);  // 归零失败:停三轴 + ERROR + 回空闲
     void _cmdMove(const String& cmd);
     void _cmdStop();
     void _cmdConfig(const String& cmd);

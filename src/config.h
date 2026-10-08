@@ -73,6 +73,8 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_DEFAULT_SPEED_MMPS  10.0f   // ≈150 RPM
 #define MOTOR_MIN_SPEED_MMPS      0.5f    // ≈7.5 RPM
 #define MOTOR_MAX_SPEED_MMPS      100.0f  // =1500 RPM,上限 3000 留安全余量
+#define MOTOR_HOME_SPEED_MMPS     10.0f   // 归零堵转搜索速度(mm/s),三轴共用
+#define MOTOR_PROBE_SPEED_MMPS     5.0f   // 扫描起始 Z 对刀(接触下降)速度(mm/s)
 // 加减速档位:每 (256-档)×50µs 变化 1RPM;0 = 直接启动(无加减速)
 // 爬升时间 = RPM × (256-档) × 0.05ms,档越大越硬(端点冲击越大,易触发堵转/低压保护):
 //   240 → 0.8ms/RPM(10mm/s=150RPM 仅 120ms,端点冲击大,易触发堵转/低压保护)
@@ -82,7 +84,22 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_STATUS_POLL_MS      30      // 到位标志轮询间隔
 #define MOTOR_UART_RX_TIMEOUT_MS  100     // 单次查询应答总超时(官方例程以 100ms 无数据判帧结束;test1 用 150ms 窗口)
 #define MOTOR_POS_TOL_PULSES      80      // 到位校验容差 0.1mm,超差报警
-#define MOTOR_MAX_RETRY           1       // 堵转保护解除后自动重发次数
+#define MOTOR_MAX_RETRY           1       // 堵转保护解除后自动重发次数(搜索移动不适用)
+// ---- 搜索移动的堵转判定(归零寻端 / 扫描对刀) ----
+// 搜索期间固件轮询驱动器相电流(0x27),超阈值即判堵转停车;驱动器自身堵转保护(驱动参数
+// 17/19/20,默认需顶住 2s 才触发)只作兜底,须保持参数 17 开启。
+#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA)。⚠需实测标定:高于正常走行电流、
+                                          // 低于驱动器堵转检测电流(参数19),步骤见 README
+#define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
+#define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
+#define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
+#define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
+#define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
+#define MOTOR_RETURN_APPROACH_MM    5.0f  // 行间返回两段式的慢速段起点(距零点 mm)
+#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行间返回搜索顶过零点的余量(mm):让驱动器"够不到目标"
+                                          // 从而持续顶住,电流维持 → 可判堵转(非位置余量)
+// 行间返回搜索逐行播报(标定/排查用;平时 0 保持安静,与 MOTOR_POS_DIAG 同款编译期开关)
+#define SCAN_RETURN_DEBUG          0
 #define MOTOR_SETTLE_MS           150     // 急停/换向后等机械停稳再读位置(ms),test1 REVERSE_SETTLE_MS 同款
 #define MOTOR_BOOT_DELAY_MS       2000    // 上电后等驱动器就绪的延时:不留的话首轮在线检测必然全部超时
 #define MOTOR_RECHECK_MS          5000    // 离线轴重探测间隔(每次只轮转探测一个轴)
@@ -115,10 +132,15 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_FRAME_GAP_MS        20      // 帧结束判定:字节间隔超过该值即认为一帧读完(test1 同款)
 
 // ==================== 扫描平台 ====================
-// X: 100 × 800 = 80000脉冲 | Y: 100 × 800 = 80000脉冲 | Z: 186 × 800 = 148800脉冲
+// X: 100 × 800 = 80000脉冲 | Y: 75 × 800 = 60000脉冲 | Z: 186 × 800 = 148800脉冲
+// 坐标系(归零后生效):X ∈ [0, SCAN_PLATFORM_X_MM]          负止点为零点
+//                     Y ∈ [-SCAN_PLATFORM_Y_MM, +SCAN_PLATFORM_Y_MM]  中位为零点(±半程)
+//                     Z ∈ [-SCAN_PLATFORM_Z_MM, 0]          顶部止点为零点,向下为负
 #define SCAN_PLATFORM_X_MM     100.0f
-#define SCAN_PLATFORM_Y_MM     100.0f
+#define SCAN_PLATFORM_Y_MM      75.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
+// Y 正止点相对零点的偏移:归零时把堵转点定义为 +75mm,再退回 75mm 到 0
+#define Y_HOME_OFFSET_MM        75.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 

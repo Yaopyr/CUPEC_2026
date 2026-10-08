@@ -23,6 +23,7 @@ Scanner::Scanner()
     , _platformZ(SCAN_PLATFORM_Z_MM)
     , _resolution(SCAN_DEFAULT_RESOLUTION_MM)
     , _speed(MOTOR_DEFAULT_SPEED_MMPS)
+    , _liftMm(0)
     , _scanAlongY(false)
     , _pointScan(false)
     , _lineScanActive(false)
@@ -36,6 +37,7 @@ Scanner::Scanner()
     , _totalLines(0)
     , _dwellStartMs(0)
     , _settleStartMs(0)
+    , _fastReturnStage(0)
     , _lastFieldValue(NAN)
     , _lastFieldUpdateMs(0)
     , _nextLineSample(0)
@@ -46,12 +48,6 @@ Scanner::Scanner()
     , _outputCount(0)
     , _overflowCount(0)
     , _totalPoints(0)
-    , _homeOffsetX(0)
-    , _homeOffsetY(0)
-    , _homeOffsetZ(0)
-    , _startStepsX(0)
-    , _startStepsY(0)
-    , _startStepsZ(0)
     , _stepsPerMmX(MOTOR_PULSES_PER_MM)
     , _stepsPerMmY(MOTOR_PULSES_PER_MM)
     , _stepsPerMmZ(MOTOR_PULSES_PER_MM)
@@ -75,16 +71,48 @@ void Scanner::update()
 
     switch (_phase)
     {
-    // PHASE_MOVE_Z: 三轴并行移动到扫描原点 (x0,y0,z)
-    // 到位后 setPosition(0) 归零软件坐标，然后分发到线扫/点扫入口
-    case PHASE_MOVE_Z:
-        if (!_z->isMoving() && !_x->isMoving() && !_y->isMoving())
+    // PHASE_MOVE_XY: X/Y 并行移动到扫描原点 (x0,y0);到位后归零软件坐标,
+    // 然后 Z 以对刀速度负向下降找样品(相电流判堵转)
+    case PHASE_MOVE_XY:
+        if (!_x->isMoving() && !_y->isMoving())
         {
             _x->setPosition(0);
             _y->setPosition(0);
-            _z->setPosition(0);
             _x->setSpeed(_speed);
             _y->setSpeed(_speed);
+            _z->setSpeed(MOTOR_PROBE_SPEED_MMPS);
+            _z->searchTo(_z->getPosition() - _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
+            _phase = PHASE_Z_APPROACH;
+        }
+        break;
+
+    // PHASE_Z_APPROACH: Z 负向下降对刀,直至相电流判堵转(探针接触样品)
+    case PHASE_Z_APPROACH:
+        if (!_z->isMoving())
+        {
+            if (_z->searchHit())
+            {
+                _z->moveTo(_z->getPosition() + _mmToSteps(_liftMm, _stepsPerMmZ));
+                _phase = PHASE_Z_LIFT;
+            }
+            else
+            {
+                Serial.println("ERROR: Z 轴对刀失败:搜索行程内未检测到样品接触,扫描中止(可点归零把 Z 抬回顶部)");
+                Serial0.println("ERROR: Z 轴对刀失败:搜索行程内未检测到样品接触,扫描中止(可点归零把 Z 抬回顶部)");
+                _x->stop(); _x->disable();
+                _y->stop(); _y->disable();
+                _pointScan = false;
+                _lineScanActive = false;
+                _phase = PHASE_IDLE;
+            }
+        }
+        break;
+
+    // PHASE_Z_LIFT: 提离到位,扫描面定义为 Z=0,开始栅格扫描
+    case PHASE_Z_LIFT:
+        if (!_z->isMoving())
+        {
+            _z->setPosition(0);
             if (_lineScanActive)
             {
                 _phase = PHASE_LINE_FAST;
@@ -163,21 +191,55 @@ void Scanner::update()
         // 慢速轴走完后等150ms让快速轴电机机械振荡衰减再反转，避免三声连续冲击
         if (millis() - _settleStartMs >= SETTLE_MS)
         {
-            // 线扫描与点扫描统一：快速轴快速返回零点，下一行重新正向扫描
-            // 单向扫描消除蛇形锯齿，且返回期间不采集数据
+            // 线扫描与点扫描统一：快速轴两段式返回零点，下一行重新正向扫描
+            // (单向扫描消除蛇形锯齿，返回期间不采集数据)
+            // 段1:扫描速度跑到距零点 MOTOR_RETURN_APPROACH_MM;
+            // 段2:慢速堵转搜索压向零点,顶过 MOTOR_RETURN_MARGIN_MM——压住硬端点即判"已到零点"
             _phase = PHASE_FAST_RETURN;
-            _fast()->setSpeed(_speed);
-            _fast()->moveTo(0);
+            long approach = _mmToSteps(MOTOR_RETURN_APPROACH_MM, _fastSpm());
+            if (_fast()->getPosition() > approach)
+            {
+                _fast()->setSpeed(_speed);
+                _fast()->moveTo(approach);
+                _fastReturnStage = 0;
+            }
+            else
+            {
+                // 行太短(终点就在慢速段内):跳过段1直接慢搜索
+                _fast()->setSpeed(MOTOR_HOME_SPEED_MMPS);
+                _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()), SCAN_RETURN_DEBUG);
+                _fastReturnStage = 1;
+            }
         }
         break;
 
+    // PHASE_FAST_RETURN: 两段式回零的段间推进,期间不采集数据。
+    // 段2 堵转命中 → 端点即零点,setPosition(0) 重锚(消除逐行累积漂移);
+    // 未命中(零点在自由空间) → 修正退回顶过的余量。
+    // 命中条件=硬端点落在搜索带 (-MOTOR_RETURN_MARGIN_MM, +MOTOR_RETURN_APPROACH_MM] 内:
+    // 起点压在端点上(x0=0 / y0=-端点)才命中,起点离端点 >2mm 走修正
     case PHASE_FAST_RETURN:
-        // 快速轴快速返回零点，期间不采集数据
         if (!_fast()->isMoving())
         {
-            // 等待机械稳定后再反转方向，避免未完全归零就开始正转记录数据
-            _settleStartMs = millis();
-            _phase = PHASE_FAST_RETURN_SETTLE;
+            if (_fastReturnStage == 0)
+            {
+                _fast()->setSpeed(MOTOR_HOME_SPEED_MMPS);
+                _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()), SCAN_RETURN_DEBUG);
+                _fastReturnStage = 1;
+            }
+            else if (_fastReturnStage == 1 && !_fast()->searchHit())
+            {
+                _fast()->setSpeed(_speed);
+                _fast()->moveTo(0);
+                _fastReturnStage = 2;
+            }
+            else
+            {
+                if (_fastReturnStage == 1) _fast()->setPosition(0);  // 压住端点 → 重定义零点
+                // 等待机械稳定后再反转方向，避免未完全归零就开始正转记录数据
+                _settleStartMs = millis();
+                _phase = PHASE_FAST_RETURN_SETTLE;
+            }
         }
         break;
 
@@ -205,7 +267,7 @@ void Scanner::update()
 
     case PHASE_LINE_FAST:
         {
-            // 快速轴回零单向扫描：始终正向采集，行间由 PHASE_FAST_RETURN 快速返回
+            // 快速轴回零单向扫描：始终正向采集，行间由 PHASE_FAST_RETURN 两段式返回(段1快跑+段2堵转搜索)
             // 基于位置的追赶采样：每帧 while(true) 追赶所有已被电机越过的网格位置，
             // 确保每个 _fastStepSize 网格点都有数据，不依赖定时器也不遗漏
             //
@@ -246,6 +308,48 @@ void Scanner::update()
                     _slow()->moveTo(_targetSlowStep);
                 }
             }
+        }
+        break;
+
+    // ==================== 物理归零(home 命令) ====================
+    // X 负向 / Y 正向 / Z 正向 搜索堵转端点;每段命中后设定坐标,未命中由 _homeFail 收尾
+    case PHASE_HOME_X:
+        if (!_x->isMoving())
+        {
+            if (!_x->searchHit()) { _homeFail('X'); break; }
+            _x->setPosition(0);
+            _y->searchTo(_y->getPosition() + _mmToSteps(_platformY + MOTOR_HOME_MARGIN_MM, _stepsPerMmY));
+            _phase = PHASE_HOME_Y;
+        }
+        break;
+
+    case PHASE_HOME_Y:
+        if (!_y->isMoving())
+        {
+            if (!_y->searchHit()) { _homeFail('Y'); break; }
+            // 堵转点定义为 +Y_HOME_OFFSET_MM,再退回 75mm 到零点
+            _y->setPosition(_mmToSteps(Y_HOME_OFFSET_MM, _stepsPerMmY));
+            _y->moveTo(0);
+            _phase = PHASE_HOME_Y_BACKOFF;
+        }
+        break;
+
+    case PHASE_HOME_Y_BACKOFF:
+        if (!_y->isMoving())
+        {
+            _z->searchTo(_z->getPosition() + _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
+            _phase = PHASE_HOME_Z;
+        }
+        break;
+
+    case PHASE_HOME_Z:
+        if (!_z->isMoving())
+        {
+            if (!_z->searchHit()) { _homeFail('Z'); break; }
+            _z->setPosition(0);
+            _phase = PHASE_IDLE;
+            Serial.println("HOME,DONE X=0 Y=0 Z=0");
+            Serial0.println("HOME,DONE X=0 Y=0 Z=0");
         }
         break;
 
@@ -302,10 +406,16 @@ bool Scanner::isScanning() const
     return _phase != PHASE_IDLE && _phase != PHASE_COMPLETE;
 }
 
+bool Scanner::_isHoming() const
+{
+    return _phase >= PHASE_HOME_X && _phase <= PHASE_HOME_Z;
+}
+
 float Scanner::getProgress() const
 {
     if (_phase == PHASE_IDLE) return 0.0f;
     if (_phase == PHASE_COMPLETE) return 1.0f;
+    if (_isHoming()) return 0.0f;  // 归零期间无扫描进度(避免 OLED 显示上次残留)
     if (_totalPoints <= 0) return 0.0f;
     if (_fastStepSize <= 0 || _slowStepSize <= 0) return 0.0f;
 
@@ -402,11 +512,20 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
 {
     if (!_x || !_y || !_z) return;  // begin() 未调用则忽略
 
+    // 归零进行中拒绝扫描:两套状态机会互相踩踏并发出假坐标
+    if (_isHoming())
+    {
+        Serial.println("ERROR: 归零进行中,扫描命令已忽略(可先发 stop)");
+        Serial0.println("ERROR: 归零进行中,扫描命令已忽略(可先发 stop)");
+        return;
+    }
+
     // Parse scan range with backward compat (old "x"/"y" = end range from 0)
+    // Y 合法范围为 ±平台Y(含负值),缺省哨兵用 -9999 避免与负坐标冲突
     float x0 = _parseFloat(cmd, "x0", 0);
     float x1 = _parseFloat(cmd, "x1", -1);
     float y0 = _parseFloat(cmd, "y0", 0);
-    float y1 = _parseFloat(cmd, "y1", -1);
+    float y1 = _parseFloat(cmd, "y1", -9999);
     float pz = _parseFloat(cmd, "z", 0);
     float resX = _parseFloat(cmd, "resx", _parseFloat(cmd, "res", _resolution));
     float resY = _parseFloat(cmd, "resy", _parseFloat(cmd, "res", _resolution));
@@ -414,15 +533,16 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     String dirStr = _parseStr(cmd, "dir");
 
     if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
-    if (y1 < 0) y1 = _parseFloat(cmd, "y", _platformY);
+    if (y1 < -9998) y1 = _parseFloat(cmd, "y", _platformY);
 
     if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
+    if (y0 < -_platformY) y0 = -_platformY;
     if (x1 > _platformX) x1 = _platformX;
     if (y1 > _platformY) y1 = _platformY;
+    if (y1 < -_platformY) y1 = -_platformY;
     if (x0 > x1) x0 = x1;
     if (y0 > y1) y0 = y1;
-    if (pz > _platformZ) pz = _platformZ;
+    if (pz > _platformZ) pz = _platformZ;  // 提离距离上限
 
     setSpeed(spd);
 
@@ -454,29 +574,20 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     _pointScan = !isLineScan;
     _lineScanActive = isLineScan;
 
-    long zSteps = _mmToSteps(pz, _stepsPerMmZ);
+    _liftMm = pz;  // 提离距离:Z 对刀接触样品后正向退回该距离
+
     long xStartSteps = _mmToSteps(x0, _stepsPerMmX);
     long yStartSteps = _mmToSteps(y0, _stepsPerMmY);
 
-    _homeOffsetX = _x->getPosition();
-    _homeOffsetY = _y->getPosition();
-    _homeOffsetZ = _z->getPosition();
-
-    _startStepsX = xStartSteps;
-    _startStepsY = yStartSteps;
-    _startStepsZ = zSteps;
-
-    // 三轴同时移动到扫描原点
+    // X/Y 先到扫描原点(Z 保持原位,到位后由 PHASE_Z_APPROACH 对刀下降)
     _x->setSpeed(spd);
     _y->setSpeed(spd);
-    _z->setSpeed(spd);
     _x->enable();
     _y->enable();
     _z->enable();
-    _x->moveTo(_homeOffsetX + xStartSteps);
-    _y->moveTo(_homeOffsetY + yStartSteps);
-    _z->moveTo(_homeOffsetZ + zSteps);
-    _phase = PHASE_MOVE_Z;
+    _x->moveTo(_x->getPosition() + xStartSteps);
+    _y->moveTo(_y->getPosition() + yStartSteps);
+    _phase = PHASE_MOVE_XY;
 }
 
 void Scanner::_startPointScan(const String& cmd)
@@ -497,36 +608,45 @@ void Scanner::_cmdHome()
 
     _pointScan = false;
     _lineScanActive = false;
-    _phase = PHASE_IDLE;
 
-    // 使用安全速度归零
-    _x->setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
-    _y->setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
-    _z->setSpeed(MOTOR_DEFAULT_SPEED_MMPS);
+    // 使用安全速度做堵转搜索
+    _x->setSpeed(MOTOR_HOME_SPEED_MMPS);
+    _y->setSpeed(MOTOR_HOME_SPEED_MMPS);
+    _z->setSpeed(MOTOR_HOME_SPEED_MMPS);
 
     _x->enable();
     _y->enable();
     _z->enable();
-    // 坐标系平移:令归零目标(扫描前物理位置)对应新软件坐标 0
-    // 到位后坐标即归零,后续 move 的 [0,平台] 钳位不会因残留的负坐标误触发
-    _x->setPosition(_x->getPosition() + _startStepsX);
-    _y->setPosition(_y->getPosition() + _startStepsY);
-    _z->setPosition(_z->getPosition() + _startStepsZ);
-    _x->moveTo(0);
-    _y->moveTo(0);
-    _z->moveTo(0);
 
-    _homeOffsetX = 0;
-    _homeOffsetY = 0;
-    _homeOffsetZ = 0;
-    _startStepsX = 0;
-    _startStepsY = 0;
-    _startStepsZ = 0;
+    // 物理归零:X 负向搜索至堵转 → setPosition(0);后续 Y/Y_BACKOFF/Z 由状态机接力
+    _phase = PHASE_HOME_X;
+    _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX));
+}
+
+// 归零失败收尾:停三轴(X/Y 释放使能,Z 保持锁定) + ERROR(串口监控可见) + 回空闲
+void Scanner::_homeFail(char axis)
+{
+    _x->stop(); _x->disable();
+    _y->stop(); _y->disable();
+    _z->stop();
+    _phase = PHASE_IDLE;
+    _pointScan = false;
+    _lineScanActive = false;
+    Serial.printf("ERROR: %c 轴归零失败:搜索行程内未检测到堵转,检查机械/相电流阈值(MOTOR_STALL_CURRENT_MA)/电机在线\n", axis);
+    Serial0.printf("ERROR: %c 轴归零失败:搜索行程内未检测到堵转,检查机械/相电流阈值(MOTOR_STALL_CURRENT_MA)/电机在线\n", axis);
 }
 
 void Scanner::_cmdMove(const String& cmd)
 {
     static const float AXIS_NOT_SET = -999.0f;
+
+    // 手动移动放弃进行中的归零(下面的 stop 会让归零状态机误判搜索失败)
+    if (_isHoming())
+    {
+        _phase = PHASE_IDLE;
+        Serial.println("归零被手动移动打断");
+        Serial0.println("归零被手动移动打断");
+    }
 
     _x->stop();
     _y->stop();
@@ -553,22 +673,25 @@ void Scanner::_cmdMove(const String& cmd)
     }
     if (my > AXIS_NOT_SET)
     {
+        // Y 零点居中:软限位 ±平台Y(半程)
         long targetY = _y->getPosition() + _mmToSteps(my, _stepsPerMmY);
-        if (targetY < 0) targetY = 0;
+        if (targetY < -platformStepsY) targetY = -platformStepsY;
         if (targetY > platformStepsY) targetY = platformStepsY;
         _y->enable();
         _y->moveTo(targetY);
     }
     if (mz > AXIS_NOT_SET)
     {
+        // Z 顶部止点为零点:向下为负,软限位 [-平台Z, 0]
         long targetZ = _z->getPosition() + _mmToSteps(mz, _stepsPerMmZ);
-        if (targetZ < 0) targetZ = 0;
-        if (targetZ > platformStepsZ) targetZ = platformStepsZ;
+        if (targetZ < -platformStepsZ) targetZ = -platformStepsZ;
+        if (targetZ > 0) targetZ = 0;
         _z->enable();
         _z->moveTo(targetZ);
     }
 }
 
+// 立即停止(含归零/对刀中止:_phase 回 IDLE,Stepper::stop() 同时清搜索态)
 void Scanner::_cmdStop()
 {
     if (_x) { _x->stop(); _x->disable(); }

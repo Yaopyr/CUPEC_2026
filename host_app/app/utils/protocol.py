@@ -43,9 +43,9 @@ class OverflowWarning:
 
 @dataclass
 class PlatformConfig:
-    x_mm: float = 100.0
-    y_mm: float = 100.0
-    z_mm: float = 186.0
+    x_mm: float = 100.0   # X: 行程(0 ~ x)
+    y_mm: float = 75.0    # Y: ±半程(-y ~ +y,归零后零点居中)
+    z_mm: float = 186.0   # Z: 行程(顶部止点=0,向下为负)
 
 
 @dataclass
