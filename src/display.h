@@ -10,8 +10,8 @@ class Display
 {
 public:
     void begin();
-    void update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled, uint8_t windowSize);
-    void updateScan(float progress, float x, float y, float field);
+    void update(unsigned long runtimeSec, float fieldB, float fieldBx, bool noiseEnabled, uint8_t windowSize);
+    void updateScan(float progress, float x, float y, float fieldB, float fieldBx);
 
 private:
     Adafruit_SSD1306 *_oled;

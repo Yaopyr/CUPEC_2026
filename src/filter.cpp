@@ -1,6 +1,7 @@
 #include "filter.h"
 
-Filter filter;
+Filter filter;    // 主通道(BZ)
+Filter filterBx;  // 新通道(BX):窗口/开关与主滤波器在写入点同步
 
 void Filter::begin()
 {

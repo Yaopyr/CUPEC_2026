@@ -20,7 +20,7 @@ from app.notifications import notify_error, notify_warning, notify_info, notify_
 from app.communication.serial_comm import SerialComm
 from app.communication.wifi_comm import WifiComm
 from app.communication.base import BaseComm, CommunicationError
-from app.models.data_store import DataStore
+from app.models.data_store import DataStore, FIELD_B, FIELD_BX
 from app.panels.control_panel import ControlPanel
 from app.panels.heatmap_panel import HeatmapPanel
 from app.panels.analysis_panel import AnalysisPanel
@@ -429,37 +429,47 @@ class MainWindow(FluentWindow):
 
     def _refresh_heatmap(self) -> None:
         if self._data_store.baseline_enabled:
-            x, y, grid = self._data_store.get_corrected_heatmap_data()
+            x, y, grid_b = self._data_store.get_corrected_heatmap_data(FIELD_B)
+            _, _, grid_bx = self._data_store.get_corrected_heatmap_data(FIELD_BX)
         else:
-            x, y, grid = self._data_store.get_heatmap_data()
-        if grid.size > 0:
-            self._heatmap_panel.update_heatmap(x, y, grid)
+            x, y, grid_b = self._data_store.get_heatmap_data(FIELD_B)
+            _, _, grid_bx = self._data_store.get_heatmap_data(FIELD_BX)
+        if grid_b.size > 0:
             # 基线关闭时不显示上次拟合残留的 R²
-            self._heatmap_panel.set_fit_quality(
-                self._data_store.baseline_quality
-                if self._data_store.baseline_enabled else None
-            )
+            quality_b = (self._data_store.baseline_quality_for(FIELD_B)
+                         if self._data_store.baseline_enabled else None)
+            quality_bx = (self._data_store.baseline_quality_for(FIELD_BX)
+                          if self._data_store.baseline_enabled else None)
+            self._heatmap_panel.update_heatmaps(
+                x, y, grid_b, grid_bx, quality_b, quality_bx)
 
     def _refresh_analysis(self) -> None:
         if self._data_store.baseline_enabled:
-            stats = self._data_store.get_corrected_statistics()
+            stats_b = self._data_store.get_corrected_statistics(FIELD_B)
+            stats_bx = self._data_store.get_corrected_statistics(FIELD_BX)
         else:
-            stats = self._data_store.get_statistics()
-        self._analysis_panel.update_stats(stats)
+            stats_b = self._data_store.get_statistics(FIELD_B)
+            stats_bx = self._data_store.get_statistics(FIELD_BX)
+        self._analysis_panel.update_stats(stats_b, stats_bx)
 
-        x, y, grid_raw = self._data_store.get_heatmap_data()
-        if grid_raw.size > 0:
+        x, y, grid_raw_b = self._data_store.get_heatmap_data(FIELD_B)
+        _, _, grid_raw_bx = self._data_store.get_heatmap_data(FIELD_BX)
+        if grid_raw_b.size > 0:
             if self._data_store.baseline_enabled:
-                _, _, grid_corrected = self._data_store.get_corrected_heatmap_data()
+                _, _, corr_b = self._data_store.get_corrected_heatmap_data(FIELD_B)
+                _, _, corr_bx = self._data_store.get_corrected_heatmap_data(FIELD_BX)
                 self._analysis_panel.update_scan_data(
-                    x, y, grid_raw, grid_corrected=grid_corrected
+                    x, y, grid_raw_b, grid_raw_bx,
+                    corrected_b=corr_b, corrected_bx=corr_bx,
                 )
             else:
-                self._analysis_panel.update_scan_data(x, y, grid_raw)
+                self._analysis_panel.update_scan_data(x, y, grid_raw_b, grid_raw_bx)
 
-        bs = [p.b for p in self._data_store.scan_points[-self.MAX_TREND_POINTS:]]
+        recent = self._data_store.scan_points[-self.MAX_TREND_POINTS:]
+        bs = [p.b for p in recent]
+        bxs = [p.bx for p in recent]
         if bs:
-            self._analysis_panel.update_trend(bs)
+            self._analysis_panel.update_trend(bs, bxs)
 
     def _on_scan_completed(self) -> None:
         self._refresh_heatmap()
@@ -492,7 +502,7 @@ class MainWindow(FluentWindow):
         if len(self._last_idle_values) > self.MAX_TREND_POINTS:
             self._last_idle_values = self._last_idle_values[-self.MAX_TREND_POINTS:]
         self._status_widget.set_connection_text(
-            f"磁场: {data.field_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'} | 窗口: {data.window_size}"
+            f"磁场: {data.field_gs:.3f} Gs | BX: {data.bx_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'} | 窗口: {data.window_size}"
         )
 
     def _on_connection_changed(self, connected: bool) -> None:
@@ -538,14 +548,18 @@ class MainWindow(FluentWindow):
             path = default_path
 
         try:
-            corrected = self._data_store.get_corrected_point_values()
+            corrected_b = self._data_store.get_corrected_point_values(FIELD_B)
+            corrected_bx = self._data_store.get_corrected_point_values(FIELD_BX)
             with open(path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
-                writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "B(Gs)", "B_corrected(Gs)"])
+                # 新列追加在末尾:旧分析脚本按名取 B/B_corrected 不受影响
+                writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "B(Gs)", "B_corrected(Gs)",
+                                 "BX(Gs)", "BX_corrected(Gs)"])
                 for i, p in enumerate(points):
                     writer.writerow([
                         f"{p.x:.3f}", f"{p.y:.3f}", f"{p.z:.3f}",
-                        f"{p.b:.3f}", f"{corrected[i]:.3f}",
+                        f"{p.b:.3f}", f"{corrected_b[i]:.3f}",
+                        f"{p.bx:.3f}", f"{corrected_bx[i]:.3f}",
                     ])
             self._status_widget.show_message(f"数据已导出: {path}", 5000)
             logger.info(f"Data exported: {path} ({len(points)} points)")

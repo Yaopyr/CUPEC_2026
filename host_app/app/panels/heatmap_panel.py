@@ -9,18 +9,21 @@ from PyQt6.QtCore import Qt, pyqtSignal
 import pyqtgraph as pg
 from qfluentwidgets import CheckBox, ComboBox, SubtitleLabel
 
-from app.utils.logger import logger
-
 
 class HeatmapPanel(QWidget):
+    """双传感器热力图:左 BZ(主) / 右 BX(新),两个各自独立色阶的并排子图。
+
+    基线校正/阶数/鲁棒一组控件同时作用于两图(同参数对比)。
+    """
+
     baseline_toggled = pyqtSignal(bool)
     robust_toggled = pyqtSignal(bool)
     order_changed = pyqtSignal(int)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._current_data: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
-        self._fit_quality: Optional[dict] = None
+        self._current_data: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None     # BZ
+        self._current_data_bx: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None  # BX
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -36,7 +39,7 @@ class HeatmapPanel(QWidget):
 
         self._baseline_cb = CheckBox("基线校正")
         self._baseline_cb.setToolTip(
-            "2D 多项式曲面拟合消除金属块残余磁性导致的 X/Y 双向基准漂移"
+            "2D 多项式曲面拟合消除金属块残余磁性导致的 X/Y 双向基准漂移（两传感器各自独立拟合）"
         )
         self._baseline_cb.toggled.connect(self.baseline_toggled.emit)
         title_row.addWidget(self._baseline_cb)
@@ -64,30 +67,17 @@ class HeatmapPanel(QWidget):
         self._plot_widget = pg.GraphicsLayoutWidget()
         self._plot_widget.setBackground("w")
 
-        self._plot_item = self._plot_widget.addPlot()
-        self._plot_item.setLabel("left", "Y (mm)")
-        self._plot_item.setLabel("bottom", "X (mm)")
-        self._plot_item.showGrid(x=True, y=True, alpha=0.3)
-        self._plot_item.setAspectLocked(True)
-
-        self._img_item = pg.ImageItem()
-        self._img_item.setOpts(axisOrder="row-major")
-        self._plot_item.addItem(self._img_item)
-
-        cmap = pg.colormap.get("inferno")
-        self._colorbar = pg.ColorBarItem(
-            values=(-1, 1),
-            colorMap=cmap,
-            label="磁场 (Gs)",
-            width=16,
-        )
-        self._colorbar.setImageItem(self._img_item)
-        self._plot_widget.addItem(self._colorbar)
+        # 两窗格并排:plot(0,0)+色条(0,1)=BZ 主;plot(0,2)+色条(0,3)=BX 新
+        self._plot_item, self._img_item, self._colorbar = self._create_pane(
+            0, 0, "BZ 主传感器")
+        self._plot_item_bx, self._img_item_bx, self._colorbar_bx = self._create_pane(
+            0, 2, "BX 新传感器")
 
         layout.addWidget(self._plot_widget, 1)
 
         self._info_label = QLabel("等待扫描数据...")
         self._info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._info_label.setWordWrap(True)
         layout.addWidget(self._info_label)
 
         scene = self._img_item.scene()
@@ -98,74 +88,112 @@ class HeatmapPanel(QWidget):
                 slot=self._on_mouse_moved,
             )
 
-    def update_heatmap(self, x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> None:
-        if grid.size == 0 or x.size == 0 or y.size == 0:
-            return
-        self._current_data = (x, y, grid)
+    def _create_pane(self, row: int, col: int, title: str):
+        """创建一个热力图窗格:plot(col) + ImageItem + 色条(col+1)。"""
+        plot_item = self._plot_widget.addPlot(row=row, col=col)
+        plot_item.setLabel("left", "Y (mm)")
+        plot_item.setLabel("bottom", "X (mm)")
+        plot_item.setTitle(title)
+        plot_item.showGrid(x=True, y=True, alpha=0.3)
+        plot_item.setAspectLocked(True)
 
+        img_item = pg.ImageItem()
+        img_item.setOpts(axisOrder="row-major")
+        plot_item.addItem(img_item)
+
+        colorbar = pg.ColorBarItem(
+            values=(-1, 1),
+            colorMap=pg.colormap.get("inferno"),
+            label="Gs",
+            width=16,
+        )
+        colorbar.setImageItem(img_item)
+        self._plot_widget.addItem(colorbar, row=row, col=col + 1)
+        return plot_item, img_item, colorbar
+
+    @staticmethod
+    def _rect_for(x: np.ndarray, y: np.ndarray) -> tuple:
+        """ImageItem rect(两图共用:同源 x/y 轴,网格步距相同)。"""
         dx = float(np.mean(np.diff(x))) if len(x) > 1 else 1.0
         dy = float(np.mean(np.diff(y))) if len(y) > 1 else 1.0
-
-        half_dx = dx / 2.0
-        half_dy = dy / 2.0
-        rect = (
-            float(x[0]) - half_dx,
-            float(y[0]) - half_dy,
+        return (
+            float(x[0]) - dx / 2.0,
+            float(y[0]) - dy / 2.0,
             float(x[-1]) - float(x[0]) + dx,
             float(y[-1]) - float(y[0]) + dy,
         )
 
+    def _apply_grid(self, tag: str, grid: np.ndarray, rect: tuple,
+                    img_item: pg.ImageItem, colorbar: pg.ColorBarItem,
+                    quality: Optional[dict]) -> Optional[str]:
+        """把一幅网格刷到对应窗格,返回其摘要文本(无有效数据返回 None)。"""
+        if grid.size == 0:
+            return None
         valid = grid[~np.isnan(grid)]
         if valid.size == 0:
-            return
+            img_item.clear()  # 整通道无效(如 BX 未接)→ 清空该窗格,不留旧图
+            return None
 
+        # 两图各自取 2/98 分位色阶 —— 两个分量量级不同,共用色阶会压扁其一
         vmin = float(np.percentile(valid, 2))
         vmax = float(np.percentile(valid, 98))
         if vmax - vmin < 1e-9:
             vmax = vmin + 1.0
 
         # row-major 下数组行即数据 y，flip 会令图像相对 mm 坐标垂直倒置（同 CSV 页已修）
-        self._img_item.setImage(grid, rect=rect)
-        self._img_item.setLevels((vmin, vmax))
-        self._colorbar.setLevels((vmin, vmax))
+        img_item.setImage(grid, rect=rect)
+        img_item.setLevels((vmin, vmax))
+        colorbar.setLevels((vmin, vmax))
 
-        base_text = (
-            f"点数: {valid.size} | "
-            f"范围: {float(np.nanmin(grid)):.2f} ~ {float(np.nanmax(grid)):.2f} Gs"
-        )
-        if self._fit_quality and self._fit_quality.get("r_squared", 0) > 0:
-            base_text += f" | R²={self._fit_quality['r_squared']:.3f}"
-        self._info_label.setText(base_text)
+        text = (f"{tag}: 点数 {valid.size} | "
+                f"{float(np.nanmin(grid)):.2f} ~ {float(np.nanmax(grid)):.2f} Gs")
+        if quality and quality.get("r_squared", 0) > 0:
+            text += f" | R²={quality['r_squared']:.3f}"
+        return text
+
+    def update_heatmaps(self, x: np.ndarray, y: np.ndarray,
+                        grid_b: np.ndarray, grid_bx: np.ndarray,
+                        quality_b: Optional[dict] = None,
+                        quality_bx: Optional[dict] = None) -> None:
+        """双窗格刷新:B=主(BZ),BX=新。"""
+        if x.size == 0 or y.size == 0:
+            return
+        rect = self._rect_for(x, y)
+        text_b = self._apply_grid("BZ", grid_b, rect, self._img_item,
+                                  self._colorbar, quality_b)
+        text_bx = self._apply_grid("BX", grid_bx, rect, self._img_item_bx,
+                                   self._colorbar_bx, quality_bx)
+        self._current_data = (x, y, grid_b) if text_b is not None else None
+        self._current_data_bx = (x, y, grid_bx) if text_bx is not None else None
+        texts = [t for t in (text_b, text_bx) if t]
+        self._info_label.setText("    |    ".join(texts) if texts else "等待扫描数据...")
 
     def _on_mouse_moved(self, evt) -> None:
         pos = evt[0]
-        if not self._img_item.sceneBoundingRect().contains(pos):
-            return
-        if self._current_data is None:
-            return
-        x_arr, y_arr, grid = self._current_data
-        if x_arr.size == 0 or y_arr.size == 0:
-            return
-
-        mp = self._img_item.mapFromScene(pos)
-        px, py = int(mp.x() + 0.5), int(mp.y() + 0.5)
-        if 0 <= px < grid.shape[1] and 0 <= py < grid.shape[0]:
-            val = grid[py, px]
-            x_val = x_arr[px] if px < len(x_arr) else 0
-            y_val = y_arr[py] if py < len(y_arr) else 0
-            txt = f"X={x_val:.1f} Y={y_val:.1f}  磁场={val:.3f} Gs" if not np.isnan(val) else ""
-            if txt:
-                self._info_label.setText(txt)
+        for tag, img, data in (("BZ", self._img_item, self._current_data),
+                               ("BX", self._img_item_bx, self._current_data_bx)):
+            if data is None or not img.sceneBoundingRect().contains(pos):
+                continue
+            x_arr, y_arr, grid = data
+            if x_arr.size == 0 or y_arr.size == 0:
+                return
+            mp = img.mapFromScene(pos)
+            px, py = int(mp.x() + 0.5), int(mp.y() + 0.5)
+            if 0 <= px < grid.shape[1] and 0 <= py < grid.shape[0]:
+                val = grid[py, px]
+                if not np.isnan(val):
+                    x_val = x_arr[px] if px < len(x_arr) else 0
+                    y_val = y_arr[py] if py < len(y_arr) else 0
+                    self._info_label.setText(
+                        f"[{tag}] X={x_val:.1f} Y={y_val:.1f}  {val:.3f} Gs")
+            return  # 命中某一窗格即返回
 
     def clear(self) -> None:
         self._img_item.clear()
+        self._img_item_bx.clear()
         self._current_data = None
-        self._fit_quality = None
+        self._current_data_bx = None
         self._info_label.setText("等待扫描数据...")
-
-    def set_fit_quality(self, quality: Optional[dict]) -> None:
-        """存储拟合质量指标，供下一次 update_heatmap 显示使用。"""
-        self._fit_quality = quality
 
     def _on_order_changed(self, text: str) -> None:
         try:

@@ -24,7 +24,7 @@
 
 **设计原因**：ADC 和 OLED 使用**两条独立的 I2C 总线**，因为：
 
-- ADS1115 地址为 0x49，SSD1306 地址为 0x3C，虽然地址不同，但分线可避免 ADC 的连续采样阻塞 OLED 刷新
+- ADS1115 地址为 0x48（双传感器两路差分通道），SSD1306 地址为 0x3C，虽然地址不同，但分线可避免 ADC 的连续采样阻塞 OLED 刷新
 - ESP32-S3 支持两路硬件 I2C，互不干扰
 - 修改引脚时需确保新引脚支持 I2C 功能（参考 ESP32-S3 数据手册的 IO MUX 表）
 
@@ -33,8 +33,9 @@
 ## 二、ADS1115 ADC 配置
 
 ```cpp
-#define ADC_U2_ADDR       0x49
-#define ADC_USED_ADDR     ADC_U2_ADDR
+#define ADC_USED_ADDR     0x48    // 双传感器:0x48 两路差分(旧 0x49/VOUT3 弃用)
+#define SENSOR_CH_B       0       // 通道0:AIN0/1(VOUT1)=主 BZ
+#define SENSOR_CH_BX      1       // 通道1:AIN2/3(VOUT2)=新 BX
 #define ADC_GAIN          GAIN_FOUR
 #define ADC_FSR_VOLTAGE   1.024f
 #define ADC_MAX_RAW       32767
@@ -42,8 +43,7 @@
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
-| `ADC_U2_ADDR` | 0x49 | PCB 上 U2 位置 ADS1115 的 I2C 地址。ADS1115 的 ADDR 引脚接不同电平可得 0x48/0x49/0x4A/0x4B |
-| `ADC_USED_ADDR` | ADC_U2_ADDR | 实际使用的地址（多 ADC 场景只需改这个引用） |
+| `ADC_USED_ADDR` | 0x48 | 实际使用的 ADS1115 地址（ADDR→AGND=0x48）。双传感器两路差分通道都在 0x48 上 |
 | `ADC_GAIN` | GAIN_FOUR | 可编程增益放大器设置（见下表） |
 | `ADC_FSR_VOLTAGE` | 1.024f | **必须与 GAIN 匹配**的满量程电压（V） |
 | `ADC_MAX_RAW` | 32767 | 16 位有符号最大正数值，始终不变 |
@@ -73,13 +73,14 @@
 ## 三、TMR265x 传感器
 
 ```cpp
-#define TMR_SENSITIVITY  10.89f
+#define TMR_SENSITIVITY_B   10.89f   // 主传感器 BZ
+#define TMR_SENSITIVITY_BX  10.89f   // 新传感器 BX(分通道标定)
 // 计算过程: 3.3 mV/V/Gs (芯片原始灵敏度) × 3.3V (供电电压) = 10.89 mV/Gs
 ```
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `TMR_SENSITIVITY` | 10.89 | mV/Gs | 系统有效灵敏度（已计入供电电压） |
+| `TMR_SENSITIVITY_B/_BX` | 10.89 | mV/Gs | 两通道有效灵敏度（已计入供电电压），各自标定 |
 
 **背景**：TMR265x 的灵敏度是**可编程**的（通过芯片出厂时烧录）。不同型号/灵敏度代码对应不同值：
 
@@ -92,7 +93,7 @@
 **校准方法**：将传感器置于已知磁场中，记录读数 `B_read` 和标准值 `B_real`，修正公式：
 
 ```
-新 TMR_SENSITIVITY = 当前值 × (B_real / B_read)
+新 TMR_SENSITIVITY_B/_BX = 当前值 × (B_real / 该通道读数)
 ```
 
 例如：当前 10.89，读数 95Gs，实际 100Gs → `10.89 × 100/95 ≈ 11.46`
@@ -389,7 +390,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 |--------|-------------|
 | `ADC_GAIN` | **必须**同步修改 `ADC_FSR_VOLTAGE` |
 | `MOTOR_ACCEL_LEVEL` | 档位越低加减速越平缓，**大负载建议 200~240**；改档位无需联动其他参数 |
-| `TMR_SENSITIVITY` | 无需联动，但建议用标准磁场验证 |
+| `TMR_SENSITIVITY_B/_BX` | 无需联动，但建议用标准磁场分通道验证 |
 
 ### 运行时动态修改
 
@@ -411,11 +412,11 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | I2C | `I2C_ADC_SCL` | GPIO 10 | — | 引脚 |
 | I2C | `I2C_OLED_SDA` | GPIO 14 | — | 引脚 |
 | I2C | `I2C_OLED_SCL` | GPIO 13 | — | 引脚 |
-| ADC | `ADC_U2_ADDR` | 0x49 | hex | 硬件 |
+| ADC | `ADC_USED_ADDR` | 0x48 | hex | 硬件 |
 | ADC | `ADC_GAIN` | GAIN_FOUR | enum | 硬件 |
 | ADC | `ADC_FSR_VOLTAGE` | 1.024 | V | **随 GAIN 变** |
 | ADC | `ADC_MAX_RAW` | 32767 | count | 固定 |
-| 传感器 | `TMR_SENSITIVITY` | 10.89 | mV/Gs | **必校准** |
+| 传感器 | `TMR_SENSITIVITY_B/_BX` | 10.89 | mV/Gs | **必校准（分通道）** |
 | 按钮 | `BTN_NOISE_TOGGLE` | GPIO 4 | — | 引脚 |
 | 滤波 | `FILTER_WINDOW_SIZE` | 8 | 样本 | 性能调优 |
 | 滤波 | `FILTER_SAMPLE_INTERVAL_MS` | 2 | ms | 性能调优 |

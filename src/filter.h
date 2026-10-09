@@ -25,6 +25,7 @@ private:
     bool _enabled;
 };
 
-extern Filter filter;
+extern Filter filter;    // 主通道(BZ)
+extern Filter filterBx;  // 新通道(BX):参数与主滤波器同步(按钮/defect 命令处同时设置)
 
 #endif

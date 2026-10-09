@@ -4,12 +4,15 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Union
 
+# B 与 BX 字段都接受 nan/-nan:固件在对应传感器异常时输出 nan,不应静默丢弃该点。
+# BX 为行尾可选组(旧固件无此字段 → nan);不加 $ 尾锚,未来固件追加字段时旧 host 仍能解析前段
 RE_SCAN_DATA = re.compile(
-    # B 字段接受 nan/-nan:固件在传感器异常时会输出 B=nan,不应静默丢弃该点
     r"SCAN,X=(-?[\d.]+),Y=(-?[\d.]+),Z=(-?[\d.]+),B=(-?[\d.]+|-?nan)"
+    r"(?:,BX=(-?[\d.]+|-?nan))?"
 )
+# BX 追加在行尾(不在中间):组 1-4 含义不变,且旧 host 的此正则仍能匹配新固件的行(前向兼容)
 RE_IDLE_DATA = re.compile(
-    r"B=(-?[\d.]+|ERR)Gs?\s+F=([01]) W=(\d+) T=([\d]+)s"
+    r"B=(-?[\d.]+|ERR)Gs?\s+F=([01]) W=(\d+) T=([\d]+)s(?:\s+BX=(-?[\d.]+|ERR)Gs?)?"
 )
 RE_FW_MESSAGE = re.compile(r"^(ERROR|WARNING):\s*(.+)$")
 RE_OVERFLOW = re.compile(r"^SCAN,OVERFLOW=(\d+)$")
@@ -19,15 +22,17 @@ class ScanPoint:
     x: float
     y: float
     z: float
-    b: float
+    b: float                        # 主传感器(BZ)
+    bx: float = float("nan")        # 新传感器(BX);旧固件无此字段 → nan
 
 
 @dataclass
 class IdleData:
-    field_gs: float
+    field_gs: float                 # 主传感器(BZ)
     filter_on: bool
     window_size: int
     uptime_s: int
+    bx_gs: float = float("nan")     # 新传感器(BX);旧固件无此字段 → nan
 
 
 @dataclass
@@ -143,29 +148,28 @@ class DataParser:
                     y=float(m.group(2)),
                     z=float(m.group(3)),
                     b=float(m.group(4)),
+                    bx=float(m.group(5)) if m.group(5) is not None else float("nan"),
                 )
             except ValueError:
                 return None
 
         m = RE_IDLE_DATA.match(line)
         if m:
-            b_str = m.group(1).strip()
-            try:
-                b_val = float(b_str) if b_str else 0.0
-            except ValueError:
-                b_val = 0.0
-            if m.group(1) == "ERR":
-                return IdleData(
-                    field_gs=float("nan"),
-                    filter_on=m.group(2) == "1",
-                    window_size=int(m.group(3)),
-                    uptime_s=int(m.group(4)),
-                )
+            def _field(s) -> float:
+                # ERR(固件上报异常) / 缺省(旧固件) → nan
+                if s is None or s == "ERR":
+                    return float("nan")
+                try:
+                    return float(s)
+                except ValueError:
+                    return float("nan")
+
             return IdleData(
-                field_gs=b_val,
+                field_gs=_field(m.group(1)),
                 filter_on=m.group(2) == "1",
                 window_size=int(m.group(3)),
                 uptime_s=int(m.group(4)),
+                bx_gs=_field(m.group(5)),
             )
 
         m = RE_FW_MESSAGE.match(line)
@@ -186,3 +190,29 @@ class DataParser:
     @staticmethod
     def is_scan_done(line: str) -> bool:
         return line.strip() == "SCAN,DONE"
+
+
+if __name__ == "__main__":
+    # 自检:新旧两种行格式的解析(新固件带 BX / 旧固件无 BX)
+    import math as _m
+
+    p = DataParser.parse_line("SCAN,X=10.000,Y=-5.000,Z=0.000,B=12.345,BX=-2.310")
+    assert isinstance(p, ScanPoint) and p.b == 12.345 and abs(p.bx + 2.310) < 1e-9, p
+
+    p = DataParser.parse_line("SCAN,X=10.000,Y=5.000,Z=0.000,B=12.345")
+    assert isinstance(p, ScanPoint) and p.b == 12.345 and _m.isnan(p.bx), p
+
+    p = DataParser.parse_line("SCAN,X=1.000,Y=2.000,Z=3.000,B=nan,BX=4.500")
+    assert isinstance(p, ScanPoint) and _m.isnan(p.b) and p.bx == 4.5, p
+
+    d = DataParser.parse_line("B=12.345Gs F=1 W=8 T=123s BX=-2.310Gs")
+    assert isinstance(d, IdleData) and d.filter_on and d.window_size == 8 and d.uptime_s == 123
+    assert d.field_gs == 12.345 and abs(d.bx_gs + 2.310) < 1e-9, d
+
+    d = DataParser.parse_line("B=12.345Gs F=1 W=8 T=123s")
+    assert isinstance(d, IdleData) and _m.isnan(d.bx_gs), d
+
+    d = DataParser.parse_line("B=ERRGs F=0 W=8 T=9s BX=ERRGs")
+    assert isinstance(d, IdleData) and _m.isnan(d.field_gs) and _m.isnan(d.bx_gs), d
+
+    print("protocol self-check OK")

@@ -42,9 +42,18 @@ PLOT_HEATMAP = "3D 热度图"
 # 各图表的默认轴映射（列名不存在时回退：X→首列，其余→末列）
 # 键为界面控件属性名（_sc_x/_hm_y 等），非 "x"/"y"/"z"/"color" —
 # 后者会被 getattr 解析成 QWidget 的坐标方法。
-_SCATTER_DEFAULTS = {"_sc_x": "X", "_sc_y": "B_corrected"}
-_HEATMAP_2D_DEFAULTS = {"_hm_x": "X", "_hm_y": "Y", "_hm_c": "B_corrected"}
-_HEATMAP_3D_DEFAULTS = {"_gl_x": "X", "_gl_y": "Y", "_gl_z": "B_corrected", "_gl_c": "B_corrected"}
+# ⚠ 第二窗格控件名保持 "_x" 后缀（_sc2_x 而非 _sc_x2）：_apply_defaults 用
+#   endswith("_x") 决定缺列时回退首列还是末列，命名反了会静默回退错列。
+# prefer 可为候选元组：逐个尝试（新分量列不存在时精确回退到旧列，兼容旧 5 列 CSV）
+_SCATTER_DEFAULTS = {"_sc_x": "X", "_sc_y": "B_corrected",
+                     "_sc2_x": "X", "_sc2_y": ("BX_corrected", "B_corrected")}
+_HEATMAP_2D_DEFAULTS = {"_hm_x": "X", "_hm_y": "Y", "_hm_c": "B_corrected",
+                        "_hm2_x": "X", "_hm2_y": "Y",
+                        "_hm2_c": ("BX_corrected", "B_corrected")}
+_HEATMAP_3D_DEFAULTS = {"_gl_x": "X", "_gl_y": "Y", "_gl_z": "B_corrected", "_gl_c": "B_corrected",
+                        "_gl2_x": "X", "_gl2_y": "Y",
+                        "_gl2_z": ("BX_corrected", "B_corrected"),
+                        "_gl2_c": ("BX_corrected", "B_corrected")}
 
 BLUE = (25, 118, 210)
 BLUE_SEMI = (25, 118, 210, 180)
@@ -207,10 +216,12 @@ class DataAnalysisInterface(QWidget):
         right_layout.setContentsMargins(8, 8, 8, 8)
         right_layout.setSpacing(6)
 
-        # ── 行 1: 散点图 ──
+        # ── 行 1: 散点图（双窗格:左 BZ / 右 BX）──
         sc_card, sc_layout = create_card_section(PLOT_SCATTER)
         self._scatter_plot = pg.PlotWidget()
         self._scatter_plot.setBackground("w")
+        self._scatter_plot_bx = pg.PlotWidget()
+        self._scatter_plot_bx.setBackground("w")
         sc_body = QHBoxLayout()
         sc_body.setSpacing(8)
         sc_body.addWidget(self._scatter_plot, 1)
@@ -219,14 +230,23 @@ class DataAnalysisInterface(QWidget):
         self._sc_y = ComboBox()
         sc_body.addWidget(self._create_config_panel(
             [("X 轴:", self._sc_x), ("Y 轴:", self._sc_y)]))
+
+        sc_body.addWidget(self._scatter_plot_bx, 1)
+        self._sc2_x = ComboBox()
+        self._sc2_y = ComboBox()
+        sc_body.addWidget(self._create_config_panel(
+            [("X 轴:", self._sc2_x), ("Y 轴:", self._sc2_y)]))
         sc_layout.addLayout(sc_body)
         right_layout.addWidget(sc_card, 1)
 
-        # ── 行 2: 2D 热度图 ──
+        # ── 行 2: 2D 热度图（双窗格;边界阈值共用）──
         hm_card, hm_layout = create_card_section(PLOT_HEATMAP_2D)
         self._hm_container = QWidget()
         self._hm_chart_layout = QVBoxLayout(self._hm_container)
         self._hm_chart_layout.setContentsMargins(0, 0, 0, 0)
+        self._hm2_container = QWidget()
+        self._hm2_chart_layout = QVBoxLayout(self._hm2_container)
+        self._hm2_chart_layout.setContentsMargins(0, 0, 0, 0)
         hm_body = QHBoxLayout()
         hm_body.setSpacing(8)
         hm_body.addWidget(self._hm_container, 1)
@@ -243,15 +263,30 @@ class DataAnalysisInterface(QWidget):
         hm_body.addWidget(self._create_config_panel(
             [("X 轴:", self._hm_x), ("Y 轴:", self._hm_y), ("颜色:", self._hm_c),
              ("标注:", self._hm_defects_cb), ("边界:", self._hm_boundary_cb)]))
+
+        # BX 窗格:独立配置(独立色阶/缺陷标注);缺陷列表仍只由 BZ 窗格写入
+        hm_body.addWidget(self._hm2_container, 1)
+        self._hm2_x = ComboBox()
+        self._hm2_y = ComboBox()
+        self._hm2_c = ComboBox()
+        self._hm2_defects_cb = CheckBox("缺陷标注")
+        self._hm2_defects_cb.setChecked(True)
+        hm_body.addWidget(self._create_config_panel(
+            [("X 轴:", self._hm2_x), ("Y 轴:", self._hm2_y), ("颜色:", self._hm2_c),
+             ("标注:", self._hm2_defects_cb)]))
         hm_layout.addLayout(hm_body)
         right_layout.addWidget(hm_card, 1)
 
-        # ── 行 3: 3D 热度图 ──
+        # ── 行 3: 3D 热度图（双 GL 视口;"渲染 3D"一键渲两图）──
         gl_card, gl_layout = create_card_section(PLOT_HEATMAP)
         self._gl_container = QWidget()
         self._gl_chart_layout = QHBoxLayout(self._gl_container)
         self._gl_chart_layout.setContentsMargins(0, 0, 0, 0)
         self._gl_chart_layout.setSpacing(4)
+        self._gl2_container = QWidget()
+        self._gl2_chart_layout = QHBoxLayout(self._gl2_container)
+        self._gl2_chart_layout.setContentsMargins(0, 0, 0, 0)
+        self._gl2_chart_layout.setSpacing(4)
         gl_body = QHBoxLayout()
         gl_body.setSpacing(8)
         gl_body.addWidget(self._gl_container, 1)
@@ -272,6 +307,23 @@ class DataAnalysisInterface(QWidget):
              ("Z 轴:", self._gl_z), ("颜色:", self._gl_c),
              ("下限:", self._gl_cmin), ("上限:", self._gl_cmax)],
             footer=self._gl_render_btn))
+
+        # BX 窗格:独立 z/c/cmin/cmax(两分量量级不同,共用色标会冲淡其一)
+        gl_body.addWidget(self._gl2_container, 1)
+        self._gl2_x = ComboBox()
+        self._gl2_y = ComboBox()
+        self._gl2_z = ComboBox()
+        self._gl2_c = ComboBox()
+        self._gl2_cmin = DoubleSpinBox()
+        self._gl2_cmin.setRange(-99999, 99999)
+        self._gl2_cmin.setDecimals(3)
+        self._gl2_cmax = DoubleSpinBox()
+        self._gl2_cmax.setRange(-99999, 99999)
+        self._gl2_cmax.setDecimals(3)
+        gl_body.addWidget(self._create_config_panel(
+            [("X 轴:", self._gl2_x), ("Y 轴:", self._gl2_y),
+             ("Z 轴:", self._gl2_z), ("颜色:", self._gl2_c),
+             ("下限:", self._gl2_cmin), ("上限:", self._gl2_cmax)]))
         gl_layout.addLayout(gl_body)
         right_layout.addWidget(gl_card, 1)
 
@@ -296,18 +348,26 @@ class DataAnalysisInterface(QWidget):
 
         layout.addWidget(status)
 
-        # ── 信号连接 ──
+        # ── 信号连接（用 lambda 吞掉信号参数,避免把文本/勾选态当 pane 传进渲染函数）──
         self._sidebar.import_btn.clicked.connect(self._on_import_csv)
-        self._sc_x.currentTextChanged.connect(self._render_scatter)
-        self._sc_y.currentTextChanged.connect(self._render_scatter)
-        self._hm_x.currentTextChanged.connect(self._render_2d_heatmap)
-        self._hm_y.currentTextChanged.connect(self._render_2d_heatmap)
-        self._hm_c.currentTextChanged.connect(self._render_2d_heatmap)
-        self._hm_defects_cb.toggled.connect(self._render_2d_heatmap)
-        self._hm_boundary_cb.currentTextChanged.connect(self._render_2d_heatmap)
+        self._sc_x.currentTextChanged.connect(lambda _t: self._render_scatter("b"))
+        self._sc_y.currentTextChanged.connect(lambda _t: self._render_scatter("b"))
+        self._sc2_x.currentTextChanged.connect(lambda _t: self._render_scatter("bx"))
+        self._sc2_y.currentTextChanged.connect(lambda _t: self._render_scatter("bx"))
+        self._hm_x.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
+        self._hm_y.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
+        self._hm_c.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
+        self._hm_defects_cb.toggled.connect(lambda _t: self._render_2d_heatmap("b"))
+        self._hm_boundary_cb.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
+        self._hm2_x.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
+        self._hm2_y.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
+        self._hm2_c.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
+        self._hm2_defects_cb.toggled.connect(lambda _t: self._render_2d_heatmap("bx"))
         self._gl_z.currentTextChanged.connect(self._update_3d_thresholds)
         self._gl_c.currentTextChanged.connect(self._update_3d_thresholds)
-        self._gl_render_btn.clicked.connect(self._render_3d_surface)
+        self._gl2_z.currentTextChanged.connect(self._update_3d_thresholds)
+        self._gl2_c.currentTextChanged.connect(self._update_3d_thresholds)
+        self._gl_render_btn.clicked.connect(self._render_3d_both)
         self._sidebar.stats_col_combo.currentTextChanged.connect(
             self._update_stats_card
         )
@@ -393,14 +453,18 @@ class DataAnalysisInterface(QWidget):
         self._status_info_label.setText(f"{len(rows)} 行 × {len(headers)} 列")
 
         self._update_3d_thresholds()
-        self._render_scatter()
-        self._render_2d_heatmap()
-        self._render_3d_surface()
+        self._render_scatter("b")
+        self._render_scatter("bx")
+        self._render_2d_heatmap("b")
+        self._render_2d_heatmap("bx")
+        self._render_3d_both()
 
     def _populate_column_selectors(self, headers: list[str]) -> None:
-        for cb in (self._sc_x, self._sc_y,
+        for cb in (self._sc_x, self._sc_y, self._sc2_x, self._sc2_y,
                     self._hm_x, self._hm_y, self._hm_c,
+                    self._hm2_x, self._hm2_y, self._hm2_c,
                     self._gl_x, self._gl_y, self._gl_z, self._gl_c,
+                    self._gl2_x, self._gl2_y, self._gl2_z, self._gl2_c,
                     self._sidebar.stats_col_combo):
             cb.blockSignals(True)
             cb.clear()
@@ -411,13 +475,16 @@ class DataAnalysisInterface(QWidget):
         self._apply_defaults(_HEATMAP_2D_DEFAULTS)
         self._apply_defaults(_HEATMAP_3D_DEFAULTS)
 
-    def _column_index(self, headers: list[str], prefer: str) -> int:
-        """精确列名优先，其次按去单位基础名匹配（X(mm)→X）；找不到返回 -1。"""
-        if prefer in self._columns:
-            return headers.index(prefer)
-        for i, h in enumerate(headers):
-            if h.split("(")[0].strip() == prefer:
-                return i
+    def _column_index(self, headers: list[str], prefer) -> int:
+        """精确列名优先，其次按去单位基础名匹配（X(mm)→X）；
+        prefer 可为候选序列，逐个尝试（如 ("BX_corrected","B_corrected") 兼容旧 CSV）；找不到返回 -1。"""
+        candidates = prefer if isinstance(prefer, (tuple, list)) else (prefer,)
+        for name in candidates:
+            if name in self._columns:
+                return headers.index(name)
+            for i, h in enumerate(headers):
+                if h.split("(")[0].strip() == name:
+                    return i
         return -1
 
     def _apply_defaults(self, defaults: dict) -> None:
@@ -449,31 +516,35 @@ class DataAnalysisInterface(QWidget):
                 pass  # 部分平台/版本可能不支持
 
     def _update_3d_thresholds(self) -> None:
-        """根据当前选择的颜色列，自动更新阈值建议值。"""
+        """根据两窗格各自选择的颜色列，自动更新阈值建议值。"""
         if not self._columns:
             return
 
-        c_key = self._gl_c.currentText()
-        if not c_key or c_key not in self._columns:
-            return
+        for c_combo, lo_spin, hi_spin in (
+            (self._gl_c, self._gl_cmin, self._gl_cmax),
+            (self._gl2_c, self._gl2_cmin, self._gl2_cmax),
+        ):
+            c_key = c_combo.currentText()
+            if not c_key or c_key not in self._columns:
+                continue
 
-        raw = self._columns[c_key]
-        valid = raw[np.isfinite(raw)]
-        if len(valid) == 0:
-            return
+            raw = self._columns[c_key]
+            valid = raw[np.isfinite(raw)]
+            if len(valid) == 0:
+                continue
 
-        lo = float(np.percentile(valid, 2))
-        hi = float(np.percentile(valid, 98))
-        if hi - lo < 1e-9:
-            hi = lo + 1.0
+            lo = float(np.percentile(valid, 2))
+            hi = float(np.percentile(valid, 98))
+            if hi - lo < 1e-9:
+                hi = lo + 1.0
 
-        self._gl_cmin.blockSignals(True)
-        self._gl_cmin.setValue(round(lo, 3))
-        self._gl_cmin.blockSignals(False)
+            lo_spin.blockSignals(True)
+            lo_spin.setValue(round(lo, 3))
+            lo_spin.blockSignals(False)
 
-        self._gl_cmax.blockSignals(True)
-        self._gl_cmax.setValue(round(hi, 3))
-        self._gl_cmax.blockSignals(False)
+            hi_spin.blockSignals(True)
+            hi_spin.setValue(round(hi, 3))
+            hi_spin.blockSignals(False)
 
     # ── 统计卡片 ──
 
@@ -504,11 +575,15 @@ class DataAnalysisInterface(QWidget):
 
     # ── 渲染：散点图 ──
 
-    def _render_scatter(self) -> None:
+    def _render_scatter(self, pane: str = "b") -> None:
         if not self._columns:
             return
-        x_key = self._sc_x.currentText()
-        y_key = self._sc_y.currentText()
+        if pane == "bx":
+            x_combo, y_combo, plot = self._sc2_x, self._sc2_y, self._scatter_plot_bx
+        else:
+            x_combo, y_combo, plot = self._sc_x, self._sc_y, self._scatter_plot
+        x_key = x_combo.currentText()
+        y_key = y_combo.currentText()
         if not x_key or not y_key:
             return
         if x_key not in self._columns or y_key not in self._columns:
@@ -521,7 +596,6 @@ class DataAnalysisInterface(QWidget):
         if len(xv) == 0:
             return
 
-        plot = self._scatter_plot
         plot.clear()
         plot.setLabel("bottom", x_key)
         plot.setLabel("left", y_key)
@@ -535,12 +609,22 @@ class DataAnalysisInterface(QWidget):
 
     # ── 渲染：2D 热度图 ──
 
-    def _render_2d_heatmap(self) -> None:
+    def _render_2d_heatmap(self, pane: str = "b") -> None:
         if not self._columns:
             return
-        x_key = self._hm_x.currentText()
-        y_key = self._hm_y.currentText()
-        c_key = self._hm_c.currentText()
+        if pane == "bx":
+            x_combo, y_combo, c_combo = self._hm2_x, self._hm2_y, self._hm2_c
+            chart_layout = self._hm2_chart_layout
+            defects_cb = self._hm2_defects_cb
+            write_sidebar = False
+        else:
+            x_combo, y_combo, c_combo = self._hm_x, self._hm_y, self._hm_c
+            chart_layout = self._hm_chart_layout
+            defects_cb = self._hm_defects_cb
+            write_sidebar = True
+        x_key = x_combo.currentText()
+        y_key = y_combo.currentText()
+        c_key = c_combo.currentText()
         if not x_key or not y_key:
             return
         if x_key not in self._columns or y_key not in self._columns:
@@ -603,11 +687,11 @@ class DataAnalysisInterface(QWidget):
                 float(x_axis[-1]) - float(x_axis[0]) + dx,
                 float(y_axis[-1]) - float(y_axis[0]) + dy)
 
-        logger.info(f"2D heatmap: {grid_clean.shape[0]}×{grid_clean.shape[1]}"
+        logger.info(f"2D heatmap[{pane}]: {grid_clean.shape[0]}×{grid_clean.shape[1]}"
                     f" (原始 {ny}×{nx}), values [{vmin:.3f}, {vmax:.3f}]")
 
         # 清空容器并重建
-        self._clear_layout(self._hm_chart_layout)
+        self._clear_layout(chart_layout)
 
         glw = pg.GraphicsLayoutWidget()
         glw.setBackground("w")
@@ -645,31 +729,51 @@ class DataAnalysisInterface(QWidget):
         glw.addItem(colorbar, row=0, col=1)
 
         # ── 缺陷检测与标注（feng37/kong53 算法，跑在 400×400 重采样网格上） ──
-        if self._hm_defects_cb.isChecked():
-            self._defects = detect_defects(
+        if defects_cb.isChecked():
+            defects = detect_defects(
                 grid_clean, rect, nan_mask=nan_mask,
                 boundary=self._hm_boundary_cb.currentText(),
             )
-            _annotate_defects(plot, self._defects)
-            logger.info(f"缺陷检测: {len(self._defects)} 处")
+            _annotate_defects(plot, defects)
+            logger.info(f"缺陷检测[{pane}]: {len(defects)} 处")
         else:
-            self._defects = []
-        self._sidebar.set_defects(self._defects)
+            defects = []
+        if write_sidebar:
+            # 缺陷列表只由 BZ 窗格写入:两列表交替刷会让序号与主图脱节
+            self._defects = defects
+            self._sidebar.set_defects(self._defects)
 
         plot.autoRange()
 
-        self._hm_chart_layout.addWidget(glw)
+        chart_layout.addWidget(glw)
 
     # ── 渲染：3D 曲面热度图（内嵌） ──
 
-    def _render_3d_surface(self) -> None:
+    def _render_3d_both(self) -> None:
+        """"渲染 3D"按钮:一键渲染两窗格(空数据在这里只提示一次,避免双弹窗)。"""
         if not self._columns:
             notify_warning(self, "无数据", "请先导入 CSV 文件")
             return
-        x_key = self._gl_x.currentText()
-        y_key = self._gl_y.currentText()
-        z_key = self._gl_z.currentText()
-        c_key = self._gl_c.currentText()
+        self._render_3d_surface("b")
+        self._render_3d_surface("bx")
+
+    def _render_3d_surface(self, pane: str = "b") -> None:
+        if not self._columns:
+            return
+        if pane == "bx":
+            x_combo, y_combo, z_combo, c_combo = (
+                self._gl2_x, self._gl2_y, self._gl2_z, self._gl2_c)
+            cmin_spin, cmax_spin = self._gl2_cmin, self._gl2_cmax
+            chart_layout = self._gl2_chart_layout
+        else:
+            x_combo, y_combo, z_combo, c_combo = (
+                self._gl_x, self._gl_y, self._gl_z, self._gl_c)
+            cmin_spin, cmax_spin = self._gl_cmin, self._gl_cmax
+            chart_layout = self._gl_chart_layout
+        x_key = x_combo.currentText()
+        y_key = y_combo.currentText()
+        z_key = z_combo.currentText()
+        c_key = c_combo.currentText()
         if not x_key or not y_key:
             return
         if x_key not in self._columns or y_key not in self._columns:
@@ -723,12 +827,12 @@ class DataAnalysisInterface(QWidget):
 
         c_nan = np.isnan(c_grid)
         c_clean = np.where(c_nan, 0.0, c_grid)
-        vmin = self._gl_cmin.value()
-        vmax = self._gl_cmax.value()
+        vmin = cmin_spin.value()
+        vmax = cmax_spin.value()
         if vmax - vmin < 1e-9:
             vmax = vmin + 1.0
 
-        logger.info(f"3D surface: z [{z_min:.3f},{z_max:.3f}], c [{vmin:.3f},{vmax:.3f}]")
+        logger.info(f"3D surface[{pane}]: z [{z_min:.3f},{z_max:.3f}], c [{vmin:.3f},{vmax:.3f}]")
 
         cmap = pg.colormap.get("inferno")
         normed = np.clip((c_clean - vmin) / (vmax - vmin), 0.0, 1.0)
@@ -736,7 +840,7 @@ class DataAnalysisInterface(QWidget):
         colors[c_nan.T.flatten()] = (1.0, 1.0, 1.0, 0)
 
         # ── 清空容器并重建（内嵌）──
-        self._clear_layout(self._gl_chart_layout)
+        self._clear_layout(chart_layout)
 
         # 3D 需关闭 Mica 效果，避免 GLViewWidget 的 OpenGL 合成器与
         # 透明背景冲突导致导航栏/标题栏变黑。
@@ -750,8 +854,8 @@ class DataAnalysisInterface(QWidget):
         cb_glw = pg.GraphicsLayoutWidget()
         cb_glw.setMaximumWidth(60)
 
-        self._gl_chart_layout.addWidget(glw, 1)
-        self._gl_chart_layout.addWidget(cb_glw, 0)
+        chart_layout.addWidget(glw, 1)
+        chart_layout.addWidget(cb_glw, 0)
 
         # 3D 曲面
         surface = GLSurfacePlotItem(

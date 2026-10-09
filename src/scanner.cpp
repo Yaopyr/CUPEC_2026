@@ -39,10 +39,13 @@ Scanner::Scanner()
     , _settleStartMs(0)
     , _fastReturnStage(0)
     , _lastFieldValue(NAN)
+    , _lastFieldValueBx(NAN)
     , _lastFieldUpdateMs(0)
     , _nextLineSample(0)
     , _dwellFieldSum(0)
     , _dwellSampleCount(0)
+    , _dwellFieldSumBx(0)
+    , _dwellSampleCountBx(0)
     , _outputHead(0)
     , _outputTail(0)
     , _outputCount(0)
@@ -133,6 +136,8 @@ void Scanner::update()
             _dwellStartMs = millis();
             _dwellFieldSum = 0.0f;
             _dwellSampleCount = 0;
+            _dwellFieldSumBx = 0.0f;
+            _dwellSampleCountBx = 0;
             _phase = PHASE_DWELL;
         }
         break;
@@ -146,12 +151,20 @@ void Scanner::update()
                 _dwellFieldSum += _lastFieldValue;
                 _dwellSampleCount++;
             }
+            if (!isnan(_lastFieldValueBx))
+            {
+                _dwellFieldSumBx += _lastFieldValueBx;
+                _dwellSampleCountBx++;
+            }
             if (millis() - _dwellStartMs >= DWELL_MS)
             {
                 float avgField = (_dwellSampleCount > 0)
                     ? _dwellFieldSum / (float)_dwellSampleCount
                     : _lastFieldValue;
-                _emitData(false, 0, avgField);
+                float avgFieldBx = (_dwellSampleCountBx > 0)
+                    ? _dwellFieldSumBx / (float)_dwellSampleCountBx
+                    : _lastFieldValueBx;
+                _emitData(false, 0, avgField, avgFieldBx);
 
                 _targetFastStep += _fastStepSize;
 
@@ -281,7 +294,8 @@ void Scanner::update()
             {
                 if (curFast < _nextLineSample) break;
 
-                _emitData(true, _nextLineSample, _lastFieldValue);
+                // 成对快照:追赶跳点时同一拍的两个通道值一起复用,禁止跨拍拼配
+                _emitData(true, _nextLineSample, _lastFieldValue, _lastFieldValueBx);
                 _nextLineSample += _fastStepSize;
 
                 if (_nextLineSample > _totalFastSteps)
@@ -721,12 +735,14 @@ void Scanner::_cmdDefect(const String& cmd)
     if (mode)
     {
         filter.setWindowSize(FILTER_WINDOW_SIZE_DEFECT);
+        filterBx.setWindowSize(FILTER_WINDOW_SIZE_DEFECT);
         Serial.println(F("DEFECT_MODE=ON (window=3)"));
         Serial0.println(F("DEFECT_MODE=ON (window=3)"));
     }
     else
     {
         filter.setWindowSize(FILTER_WINDOW_SIZE);
+        filterBx.setWindowSize(FILTER_WINDOW_SIZE);
         Serial.println(F("DEFECT_MODE=OFF (window=8)"));
         Serial0.println(F("DEFECT_MODE=OFF (window=8)"));
     }
@@ -751,7 +767,7 @@ void Scanner::_cmdWifi(const String& cmd)
     }
 }
 
-void Scanner::_emitData(bool useGridPosition, long fastStepsOverride, float fieldValue)
+void Scanner::_emitData(bool useGridPosition, long fastStepsOverride, float fieldB, float fieldBx)
 {
     // 优先使用调用者传入的目标网格位置（PHASE_LINE_FAST 追赶采样），
     // 否则读取快速轴电机当前位置并对齐到分辨率网格
@@ -792,9 +808,10 @@ void Scanner::_emitData(bool useGridPosition, long fastStepsOverride, float fiel
 
     float z = _stepsToMm(_z->getPosition(), _stepsPerMmZ);
 
-    char buf[64];
-    snprintf(buf, sizeof(buf), "SCAN,X=%.3f,Y=%.3f,Z=%.3f,B=%.3f",
-             x, y, z, fieldValue);
+    // buf[96]:平台可配到 9999mm,双值行最坏约 67 字节,原 64 会静默截断
+    char buf[96];
+    snprintf(buf, sizeof(buf), "SCAN,X=%.3f,Y=%.3f,Z=%.3f,B=%.3f,BX=%.3f",
+             x, y, z, fieldB, fieldBx);
     _pushOutput(String(buf));
 }
 

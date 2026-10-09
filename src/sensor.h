@@ -9,8 +9,8 @@ class Sensor
 {
 public:
     void begin();
-    float readRawDifferentialVoltage();
-    float readMagneticField();
+    float readRawDifferentialVoltage(uint8_t ch);  // ch: SENSOR_CH_B / SENSOR_CH_BX
+    float readMagneticField(uint8_t ch);
     bool isConnected();
     void checkConnection();  // 周期 I2C 探测器，检测到断连则复位 _initialized 并释放硬件
 

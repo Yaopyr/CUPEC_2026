@@ -29,7 +29,7 @@ void Display::begin()
     // 启动画面保持显示直到 loop() 首次刷新主界面
 }
 
-void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabled, uint8_t windowSize)
+void Display::update(unsigned long runtimeSec, float fieldB, float fieldBx, bool noiseEnabled, uint8_t windowSize)
 {
     if (!_oled) return;
 
@@ -47,10 +47,24 @@ void Display::update(unsigned long runtimeSec, float fieldValue, bool noiseEnabl
 
     _oled->setTextSize(2);
     _oled->setCursor(0, 18);
-    if (fieldValue >= 0) _oled->print(F(" "));
-    _oled->print(fieldValue, 2);
+    if (fieldB >= 0) _oled->print(F(" "));
+    _oled->print(fieldB, 2);
     _oled->setTextSize(1);
     _oled->setCursor(82, 24);
+    _oled->print(F(" Gs"));
+
+    // 新通道(BX):放在 y34-41 空白带一行小字,其余行不动
+    _oled->setCursor(0, 34);
+    _oled->print(F("BX "));
+    if (isnan(fieldBx))
+    {
+        _oled->print(F("--"));
+    }
+    else
+    {
+        if (fieldBx >= 0) _oled->print(F(" "));
+        _oled->print(fieldBx, 2);
+    }
     _oled->print(F(" Gs"));
 
     _oled->setTextSize(1);
@@ -84,7 +98,7 @@ void Display::_formatRuntime(unsigned long totalSec, char* buffer, size_t bufSiz
     snprintf(buffer, bufSize, "%02lu:%02lu:%02lu", hours, minutes, seconds);
 }
 
-void Display::updateScan(float progress, float x, float y, float field)
+void Display::updateScan(float progress, float x, float y, float fieldB, float fieldBx)
 {
     if (!_oled) return;
 
@@ -106,10 +120,24 @@ void Display::updateScan(float progress, float x, float y, float field)
     _oled->print(F(" Y="));
     _oled->print(y, 1);
 
+    // 新通道(BX):放在 y24-31 空白带一行小字,进度条/大字行不动
+    _oled->setCursor(0, 24);
+    _oled->print(F("BX "));
+    if (isnan(fieldBx))
+    {
+        _oled->print(F("--"));
+    }
+    else
+    {
+        if (fieldBx >= 0) _oled->print(F(" "));
+        _oled->print(fieldBx, 2);
+    }
+    _oled->print(F(" Gs"));
+
     _oled->setTextSize(2);
     _oled->setCursor(0, 32);
-    if (field >= 0) _oled->print(F(" "));
-    _oled->print(field, 2);
+    if (fieldB >= 0) _oled->print(F(" "));
+    _oled->print(fieldB, 2);
     _oled->setTextSize(1);
     _oled->setCursor(82, 38);
     _oled->print(F(" Gs"));

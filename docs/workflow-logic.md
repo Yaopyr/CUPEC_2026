@@ -61,8 +61,9 @@ flowchart LR
 
 ```
 ESP32-S3-WROOM-1-N16R8
-├── I2C1 (Wire1): GPIO9=SDA, GPIO10=SCL ─── ADS1115 (0x49)
-│   └── AIN0-AIN1 差分输入 ─── TMR265x VOUT3-VREF3
+├── I2C1 (Wire1): GPIO9=SDA, GPIO10=SCL ─── ADS1115 (0x48, 双通道)
+│   ├── AIN0-AIN1 差分输入 ─── TMR265x#1 VOUT1-VREF1 (主 BZ)
+│   └── AIN2-AIN3 差分输入 ─── TMR265x#2 VOUT2-VREF2 (新 BX)
 ├── I2C0 (Wire):  GPIO14=SDA, GPIO13=SCL ── SSD1306 OLED (0x3C)
 ├── GPIO4  (INPUT_PULLUP) ─── SW1 降噪切换按钮 (按下→GND)
 ├── UART1 (Serial1): GPIO11=TX, GPIO12=RX ─── ZDT 闭环电机总线(地址1=X, 2=Y, 3=Z)
@@ -75,7 +76,7 @@ ESP32-S3-WROOM-1-N16R8
 
 | 总线 | SDA | SCL | 设备 | 地址 | 速率 |
 |------|-----|-----|------|------|------|
-| Wire1 (I2C1) | GPIO9 | GPIO10 | ADS1115 ADC | 0x49 | 400kHz |
+| Wire1 (I2C1) | GPIO9 | GPIO10 | ADS1115 ADC (双通道) | 0x48 | 400kHz |
 | Wire (I2C0) | GPIO14 | GPIO13 | SSD1306 OLED | 0x3C | 400kHz |
 
 **设计原因**：使用独立 I2C 总线隔离 ADC 高速连续采样与 OLED 低速显示刷新，避免相互阻塞。
@@ -109,7 +110,7 @@ ESP32-S3-WROOM-1-N16R8
 ┌──────────────────────────────┐
 │ sensor.begin()               │  初始化 ADS1115 (I2C1)
 │   ├─ Wire1.begin(GPIO9,10)   │
-│   ├─ ads->begin(0x49)        │  ← 失败则 _initialized=false
+│   ├─ ads->begin(0x48)        │  ← 失败则 _initialized=false
 │   ├─ ads->setGain(GAIN_FOUR) │  ±1.024V 满量程
 │   └─ 试读差分通道确认连接    │
 └──────────────┬───────────────┘
@@ -227,18 +228,19 @@ loop() 单次迭代
 ### 5.1 数据流
 
 ```
-TMR265x                  ADS1115                    Sensor                   Filter
+TMR265x#1(BZ)            ADS1115                    Sensor                   Filter
 ┌──────────┐            ┌──────────┐              ┌──────────┐             ┌──────────┐
-│ VOUT3    ├──AIN0──────►│ PGA=4x (GAIN_FOUR) │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►currentField
-│ VREF3    ├──AIN1──────►│ ±1.024V            │   raw       │ raw→mag  │  fieldGs   │ 均值     │
+│ VOUT1    ├──AIN0──────►│ PGA=4x (GAIN_FOUR) │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►rawB/(filtered)
+│ VREF1    ├──AIN1──────►│ ±1.024V            │   raw       │ raw→mag  │  各通道   │ 均值×2   │
 └──────────┘  差分      └──────────┘              └──────────┘             └──────────┘
+TMR265x#2(BX) 同构: VOUT2/VREF2 → AIN2/AIN3。两通道同拍交替读取,各配一个 Filter 实例,输出 B 与 BX
 ```
 
 ### 5.2 关键公式
 
 ```
 差分电压:  V_diff = raw × (1.024V / 32768)          // raw ∈ [-32768, 32767]
-磁场强度:  B_Gs   = V_diff × 1000 / TMR_SENSITIVITY  // TMR_SENSITIVITY = 10.89 mV/Gs
+磁场强度:  B_Gs   = V_diff × 1000 / TMR_SENSITIVITY_{B|BX}  // 两通道独立标定,默认 10.89 mV/Gs
 ```
 
 ### 5.3 Sensor::begin() 异常路径
@@ -247,8 +249,8 @@ TMR265x                  ADS1115                    Sensor                   Fil
 begin()
   ├─ _initialized = false
   ├─ 创建 Wire1 实例 (GPIO9, GPIO10, 400kHz)
-  ├─ ads->begin(0x49, Wire1)
-  │   ├─ 成功 → setGain(GAIN_FOUR) → 试读差分通道 → _initialized = true
+  ├─ ads->begin(0x48, Wire1)
+  │   ├─ 成功 → setGain(GAIN_FOUR) + setDataRate(475SPS) → 双通道各试读一次 → _initialized = true
   │   └─ 失败 → return (保持 _initialized = false)
   │
   └─ 返回后，调用方检查 isConnected()
@@ -535,7 +537,7 @@ processIncomingCommand(cmd)
 
 **普通模式**（每 100ms）：
 ```
-B=+125.300Gs F=1 T=123s
+B=+125.300Gs F=1 W=8 T=123s BX=-2.310Gs
 │          │   │
 │          │   └── 系统运行时间 (秒)
 │          └────── 滤波状态 (1=开启, 0=关闭)
@@ -544,7 +546,7 @@ B=+125.300Gs F=1 T=123s
 
 **扫描模式**（点扫: 每点一次; 线扫: 每个网格点）：
 ```
-SCAN,X=10.000,Y=5.000,Z=2.000,B=125.300
+SCAN,X=10.000,Y=5.000,Z=2.000,B=125.300,BX=-12.300
      │      │      │      │
      │      │      │      └── 磁场值
      │      │      └───────── Z 坐标 (mm)
@@ -665,7 +667,7 @@ _parseStr(json, key)
 帧M+1: DWELL  → 停留 200ms (等待机械稳定 + 传感器建立时间)
        ...
 帧M+K: DWELL完成 (200ms到)
-       ├─ _emitData() → 输出 "SCAN,X=...,Y=...,B=..."
+       ├─ _emitData() → 输出 "SCAN,X=...,Y=...,B=...,BX=..."（双值成对快照）
        ├─ targetFast += resFast
        ├─ 本行未完成? → MOVE_FAST (移动到下一个点)
        └─ 本行完成?
@@ -802,8 +804,8 @@ _cmdHome():
 |----|-----|-----------|
 | `FILTER_WINDOW_SIZE` | 8 | 滤波 |
 | `FILTER_SAMPLE_INTERVAL_MS` | 2 | 采样间隔 (ms) |
-| `TMR_SENSITIVITY` | 10.89 | 传感器 |
-| `ADC_USED_ADDR` | 0x49 | 传感器 |
+| `TMR_SENSITIVITY_B/_BX` | 10.89 | 传感器(BZ/BX 各一) |
+| `ADC_USED_ADDR` | 0x48 | 传感器(双通道) |
 | `ADC_GAIN` | GAIN_FOUR (±1.024V) | 传感器 |
 | `MOTOR_PULSES_PER_MM` | 800.0 | 电机 |
 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | 电机 |

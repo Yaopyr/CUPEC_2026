@@ -8,6 +8,12 @@ from app.utils.logger import logger
 from app.models.baseline import BaselineCorrector
 
 
+# 场字段名(ScanPoint 属性):主传感器 BZ 沿用 "b",新传感器 BX 用 "bx"。
+# 全部取值方法用 field 参数化,默认 "b" 保证旧调用方零改动
+FIELD_B = "b"
+FIELD_BX = "bx"
+
+
 class DataStore(QObject):
     scan_data_added = pyqtSignal(ScanPoint)
     scan_cleared = pyqtSignal()
@@ -25,11 +31,10 @@ class DataStore(QObject):
         self._scan_count: int = 0
         self._baseline_corrector = BaselineCorrector(order=3)
         self._baseline_enabled: bool = False
-        self._baseline_quality: Optional[dict] = None
-        # 校正结果缓存:数据/参数不变时复用,避免每轮刷新重复做多次完整拟合
+        self._baseline_quality: dict[str, Optional[dict]] = {}  # 按字段存(B/BX 各自拟合)
+        # 校正结果缓存:按字段存 {field: (version, (x,y,corrected))},数据/参数不变时复用
         self._data_version: int = 0
-        self._corrected_cache: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
-        self._corrected_cache_version: int = -1
+        self._corrected_cache: dict[str, tuple[int, tuple]] = {}
 
     @property
     def is_scanning(self) -> bool:
@@ -79,14 +84,18 @@ class DataStore(QObject):
 
     @property
     def baseline_quality(self) -> Optional[dict]:
-        return self._baseline_quality
+        """主字段(B)的拟合质量(保留旧属性供 ai_manager 等零改动使用)。"""
+        return self._baseline_quality.get(FIELD_B)
+
+    def baseline_quality_for(self, field: str) -> Optional[dict]:
+        return self._baseline_quality.get(field)
 
     def start_scan(self) -> None:
         self._scan_points.clear()
         self._scan_count = 0
         self._is_scanning = True
         self._data_version += 1
-        self._baseline_quality = None  # 清除上次拟合残留的 R² 标注
+        self._baseline_quality.clear()  # 清除上次拟合残留的 R² 标注(两字段)
         self.scan_cleared.emit()
         logger.info("Scan started, data buffer cleared")
 
@@ -117,14 +126,14 @@ class DataStore(QObject):
     def update_platform_config(self, config: PlatformConfig) -> None:
         self._platform_config = config
 
-    def get_heatmap_data(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def get_heatmap_data(self, field: str = FIELD_B) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         points = self._scan_points
         if not points:
             return np.array([]), np.array([]), np.array([])
 
         xs = np.array([p.x for p in points])
         ys = np.array([p.y for p in points])
-        bs = np.array([p.b for p in points])
+        vs = np.array([getattr(p, field) for p in points])
 
         x_unique = np.unique(xs)
         y_unique = np.unique(ys)
@@ -136,12 +145,12 @@ class DataStore(QObject):
         x_to_idx = {x: i for i, x in enumerate(x_unique)}
         y_to_idx = {y: i for i, y in enumerate(y_unique)}
 
-        for x, y, b in zip(xs, ys, bs):
+        for x, y, v in zip(xs, ys, vs):
             col = x_to_idx.get(x)
             row = y_to_idx.get(y)
             if col is not None and row is not None:
-                if not np.isnan(b):
-                    grid_sum[row, col] += b
+                if not np.isnan(v):
+                    grid_sum[row, col] += v
                     grid_count[row, col] += 1
 
         grid = np.full((ny, nx), np.nan)
@@ -150,58 +159,65 @@ class DataStore(QObject):
 
         return x_unique, y_unique, grid
 
-    def get_statistics(self) -> dict:
+    def get_statistics(self, field: str = FIELD_B) -> dict:
+        empty = {
+            "count": 0, "min": None, "max": None, "mean": None,
+            "std": None, "p2p": None, "median": None,
+            "r_squared": None, "rms_residual": None,
+            "downweighted": None, "fit_iterations": None,
+        }
         if not self._scan_points:
-            return {
-                "count": 0, "min": None, "max": None, "mean": None,
-                "std": None, "p2p": None, "median": None,
-                "r_squared": None, "rms_residual": None,
-                "downweighted": None, "fit_iterations": None,
-            }
-        bs = np.array([p.b for p in self._scan_points])
+            return empty
+        vs = np.array([getattr(p, field) for p in self._scan_points])
+        finite = vs[~np.isnan(vs)]
+        if finite.size == 0:
+            # 该通道整列无效(BX 未接/旧固件):返回 None 而非触发全 nan 警告
+            return empty
         return {
-            "count": len(bs),
-            "min": float(np.nanmin(bs)),
-            "max": float(np.nanmax(bs)),
-            "mean": float(np.nanmean(bs)),
-            "std": float(np.nanstd(bs)),
-            "p2p": float(np.nanmax(bs) - np.nanmin(bs)),
-            "median": float(np.nanmedian(bs)),
+            "count": int(finite.size),
+            "min": float(np.nanmin(finite)),
+            "max": float(np.nanmax(finite)),
+            "mean": float(np.nanmean(finite)),
+            "std": float(np.nanstd(finite)),
+            "p2p": float(np.nanmax(finite) - np.nanmin(finite)),
+            "median": float(np.nanmedian(finite)),
             "r_squared": None,
             "rms_residual": None,
             "downweighted": None,
             "fit_iterations": None,
         }
 
-    def get_corrected_heatmap_data(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """获取 2D 多项式曲面基线校正后的热力图数据。
+    def get_corrected_heatmap_data(self, field: str = FIELD_B) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """获取 2D 多项式曲面基线校正后的热力图数据（按字段独立拟合）。
 
         对整幅网格拟合 poly(X,Y) 曲面，一次消除 X、Y 两个方向的基准漂移。
         默认为 Tukey Biweight 鲁棒迭代加权模式，防止伤信号拉偏基线。
+
+        Parameters
+        ----------
+        field : 场字段名("b" 主 / "bx" 新)，两字段各自独立拟合与缓存。
 
         Returns
         -------
         (x, y, grid_corrected) : 坐标和校正后的网格。
         """
-        x, y, grid = self.get_heatmap_data()
+        x, y, grid = self.get_heatmap_data(field)
         if grid.size == 0:
-            self._baseline_quality = None
+            self._baseline_quality.pop(field, None)
             return x, y, grid
-        # 数据与拟合参数未变时直接复用缓存,同一次刷新内多处调用只拟合一次
-        if (
-            self._corrected_cache is not None
-            and self._corrected_cache_version == self._data_version
-        ):
-            return self._corrected_cache
+        # 数据与拟合参数未变时直接复用缓存(按字段),同一次刷新内多处调用只拟合一次
+        cached = self._corrected_cache.get(field)
+        if cached is not None and cached[0] == self._data_version:
+            return cached[1]
         corrected, _baseline, metrics = self._baseline_corrector.correct_grid_2d_with_metrics(x, y, grid)
-        self._baseline_quality = metrics
-        self._corrected_cache = (x, y, corrected)
-        self._corrected_cache_version = self._data_version
-        return self._corrected_cache
+        self._baseline_quality[field] = metrics
+        result = (x, y, corrected)
+        self._corrected_cache[field] = (self._data_version, result)
+        return result
 
-    def get_corrected_statistics(self) -> dict:
-        """获取校正后数据的统计指标。"""
-        _, _, grid = self.get_corrected_heatmap_data()
+    def get_corrected_statistics(self, field: str = FIELD_B) -> dict:
+        """获取校正后数据的统计指标（按字段）。"""
+        _, _, grid = self.get_corrected_heatmap_data(field)
         if grid.size == 0:
             return {
                 "count": 0, "min": 0, "max": 0, "mean": 0,
@@ -222,12 +238,13 @@ class DataStore(QObject):
             "p2p": float(np.nanmax(valid) - np.nanmin(valid)),
             "median": float(np.nanmedian(valid)),
         }
-        if self._baseline_quality:
+        quality = self._baseline_quality.get(field)
+        if quality:
             stats.update({
-                "r_squared": self._baseline_quality["r_squared"],
-                "rms_residual": self._baseline_quality["rms_residual"],
-                "downweighted": self._baseline_quality["downweighted_ratio"],
-                "fit_iterations": self._baseline_quality["actual_iterations"],
+                "r_squared": quality["r_squared"],
+                "rms_residual": quality["rms_residual"],
+                "downweighted": quality["downweighted_ratio"],
+                "fit_iterations": quality["actual_iterations"],
             })
         else:
             stats.update({
@@ -236,8 +253,8 @@ class DataStore(QObject):
             })
         return stats
 
-    def get_corrected_point_values(self) -> list[float]:
-        """获取每个扫描点经 2D 基线校正后的 B 值。
+    def get_corrected_point_values(self, field: str = FIELD_B) -> list[float]:
+        """获取每个扫描点经 2D 基线校正后的场值（按字段）。
 
         将原始点映射到校正后网格的对应单元，始终运行校正，
         不受 UI 中 baseline_enabled 开关影响。
@@ -245,13 +262,13 @@ class DataStore(QObject):
         if not self._scan_points:
             return []
 
-        x, y, grid_raw = self.get_heatmap_data()
+        x, y, grid_raw = self.get_heatmap_data(field)
         if grid_raw.size == 0:
-            return [p.b for p in self._scan_points]
+            return [getattr(p, field) for p in self._scan_points]
 
         # 复用校正缓存(数据未变时不再重复拟合)
-        corrected = self.get_corrected_heatmap_data()[2]
-        metrics = self._baseline_quality or {}
+        corrected = self.get_corrected_heatmap_data(field)[2]
+        metrics = self._baseline_quality.get(field) or {}
 
         # 诊断：对比原始值与校正值
         raw_vals = grid_raw[~np.isnan(grid_raw)]
@@ -259,7 +276,7 @@ class DataStore(QObject):
         if len(raw_vals) > 0 and len(corr_vals) > 0:
             max_diff = float(np.nanmax(np.abs(raw_vals - corr_vals)))
             logger.info(
-                f"CSV基线校正: metrics={ {k: v for k, v in metrics.items() if k != 'n_valid'} }, "
+                f"CSV基线校正[{field}]: metrics={ {k: v for k, v in metrics.items() if k != 'n_valid'} }, "
                 f"raw=[{float(np.nanmin(raw_vals)):.4f}, {float(np.nanmax(raw_vals)):.4f}], "
                 f"corr=[{float(np.nanmin(corr_vals)):.4f}, {float(np.nanmax(corr_vals)):.4f}], "
                 f"max_diff={max_diff:.4f}"
@@ -271,18 +288,19 @@ class DataStore(QObject):
         result: list[float] = []
         miss_count = 0
         for p in self._scan_points:
+            raw = getattr(p, field)
             col = x_to_idx.get(float(p.x))
             row = y_to_idx.get(float(p.y))
             if col is not None and row is not None:
                 val = corrected[row, col]
-                result.append(float(val) if not np.isnan(val) else p.b)
+                result.append(float(val) if not np.isnan(val) else raw)
             else:
                 miss_count += 1
-                result.append(p.b)
+                result.append(raw)
 
         if miss_count > 0:
             logger.warning(
-                f"CSV导出: {miss_count}/{len(self._scan_points)} "
+                f"CSV导出[{field}]: {miss_count}/{len(self._scan_points)} "
                 f"个点无法映射到校正网格"
             )
 

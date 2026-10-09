@@ -26,8 +26,10 @@ static Stepper motorZ(MOTOR_ADDR_Z, 'Z');
 static Scanner scanner;
 
 static bool           noiseEnabled = true;
-static float          filteredField = 0.0f;   // 经滤波器处理的值（空闲显示/发送用）
-static float          rawFieldLatest = 0.0f;  // 传感器原始值（扫描时注入，保留缺陷信号）
+static float          filteredField = 0.0f;     // 主通道(BZ)经滤波器处理的值（空闲显示/发送用）
+static float          filteredFieldBx = 0.0f;   // 新通道(BX)经滤波器处理的值
+static float          rawFieldLatest = 0.0f;    // 主通道原始值（扫描时注入，保留缺陷信号）
+static float          rawFieldLatestBx = 0.0f;  // 新通道原始值（与主通道同拍注入）
 static unsigned long  systemStartTime = 0;
 static unsigned long  lastSampleTime = 0;
 static unsigned long  lastSensorCheckMs = 0;
@@ -40,15 +42,16 @@ static uint8_t        motorRecheckIdx = 0;
 static String         serialCmdBuf;
 static String         serial0CmdBuf;
 
-static void transmitData(float fieldValue, bool filterStatus, unsigned long runtime)
+static void transmitData(float fieldB, float fieldBx, bool filterStatus, unsigned long runtime)
 {
-    char dataStr[64];
-    if (isnan(fieldValue))
-        snprintf(dataStr, sizeof(dataStr), "B=ERRGs F=%d W=%d T=%lus",
-                 filterStatus ? 1 : 0, filter.getWindowSize(), runtime);
-    else
-        snprintf(dataStr, sizeof(dataStr), "B=%.3fGs F=%d W=%d T=%lus",
-                 fieldValue, filterStatus ? 1 : 0, filter.getWindowSize(), runtime);
+    // 每路独立 ERR；BX 追加在行尾，旧上位机解析器仍可解析 B/F/W/T（前向兼容）
+    char bStr[16], bxStr[16];
+    if (isnan(fieldB)) strcpy(bStr, "ERR"); else snprintf(bStr, sizeof(bStr), "%.3f", fieldB);
+    if (isnan(fieldBx)) strcpy(bxStr, "ERR"); else snprintf(bxStr, sizeof(bxStr), "%.3f", fieldBx);
+
+    char dataStr[80];
+    snprintf(dataStr, sizeof(dataStr), "B=%sGs F=%d W=%d T=%lus BX=%sGs",
+             bStr, filterStatus ? 1 : 0, filter.getWindowSize(), runtime, bxStr);
     Serial.println(dataStr);
     Serial0.println(dataStr);
     wifiServer.send(dataStr);
@@ -83,7 +86,9 @@ void setup()
     }
 
     filter.begin();
+    filterBx.begin();
     filter.setEnabled(true);
+    filterBx.setEnabled(true);
     noiseEnabled = true;
 
     noiseButton.begin();
@@ -137,6 +142,7 @@ void loop()
     {
         noiseEnabled = !noiseEnabled;
         filter.setEnabled(noiseEnabled);
+        filterBx.setEnabled(noiseEnabled);  // 两路滤波器同步开关
     }
 
     // 串口命令 (USB CDC)
@@ -227,18 +233,28 @@ void loop()
         }
     }
 
-    // 传感器采集（含故障检测，NAN值不输入滤波器避免污染窗口）
+    // 传感器采集（双通道同拍读取：BZ 主 + BX 新；含故障检测，NAN 值不输入滤波器避免污染窗口）
     if (now - lastSampleTime >= FILTER_SAMPLE_INTERVAL_MS)
     {
         lastSampleTime = now;
-        float rawField = sensor.readMagneticField();
-        if (isnan(rawField))
+        float rawB = sensor.readMagneticField(SENSOR_CH_B);
+        float rawBx = sensor.readMagneticField(SENSOR_CH_BX);
+
+        // rawFieldLatest* 每拍无条件写入（含 NAN）：单通道故障时该通道如实输出 nan
+        // （热力图空洞 / CSV nan），两通道全 NAN 时 scanner 的 FIELD_TIMEOUT 保护才真正生效。
+        // 注意：旧实现只在有效时更新且初值 0.0，超时保护从未触发过——这是刻意的行为修正
+        rawFieldLatest = rawB;
+        rawFieldLatestBx = rawBx;
+
+        if (isnan(rawB) || isnan(rawBx))
         {
-            // 传感器异常：保持上次有效值，不更新滤波器
+            // 异常通道保留上次有效值（空闲显示用），不更新对应滤波器
             if (now - lastSensorErrorTime > 1000)
             {
-                Serial.println(F("WARNING: Sensor read failed — keeping last valid value"));
-                Serial0.println(F("WARNING: Sensor read failed — keeping last valid value"));
+                Serial.printf("WARNING: Sensor read failed (B=%s BX=%s) — keeping last valid value\n",
+                              isnan(rawB) ? "nan" : "ok", isnan(rawBx) ? "nan" : "ok");
+                Serial0.printf("WARNING: Sensor read failed (B=%s BX=%s) — keeping last valid value\n",
+                               isnan(rawB) ? "nan" : "ok", isnan(rawBx) ? "nan" : "ok");
                 lastSensorErrorTime = now;
             }
             // 每 30s 尝试重连
@@ -248,11 +264,8 @@ void loop()
                 lastReconnectTime = now;
             }
         }
-        else
-        {
-            filteredField = filter.update(rawField);
-            rawFieldLatest = rawField;  // 保留原始值供扫描使用
-        }
+        if (!isnan(rawB)) filteredField = filter.update(rawB);
+        if (!isnan(rawBx)) filteredFieldBx = filterBx.update(rawBx);
     }
 
     // 电机更新（扫描期间由 Scanner::update() 内部驱动，避免双重更新）
@@ -281,7 +294,9 @@ void loop()
     // 空闲显示和串口发送使用 filteredField（稳定读数）
     if (scanner.isScanning())
     {
-        if (!isnan(rawFieldLatest)) scanner.setFieldValue(rawFieldLatest);
+        // 成对注入：任一通道有效即注入（另一通道为 nan 时下游按字段跳过）
+        if (!isnan(rawFieldLatest) || !isnan(rawFieldLatestBx))
+            scanner.setFieldValue(rawFieldLatest, rawFieldLatestBx);
         scanner.update();
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
@@ -290,7 +305,8 @@ void loop()
             display.updateScan(scanner.getProgress(),
                              scanner.getCurrentX(),
                              scanner.getCurrentY(),
-                             filteredField);  // OLED显示滤波值，读数稳定
+                             filteredField,
+                             filteredFieldBx);  // OLED显示滤波值，读数稳定
         }
     }
     else
@@ -301,13 +317,13 @@ void loop()
         if (now - lastTransmitTime >= DATA_SEND_INTERVAL_MS)
         {
             lastTransmitTime = now;
-            transmitData(filteredField, noiseEnabled, runtimeSec);
+            transmitData(filteredField, filteredFieldBx, noiseEnabled, runtimeSec);
         }
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
         {
             lastDisplayTime = now;
-            display.update(runtimeSec, filteredField, noiseEnabled, filter.getWindowSize());
+            display.update(runtimeSec, filteredField, filteredFieldBx, noiseEnabled, filter.getWindowSize());
         }
     }
 }

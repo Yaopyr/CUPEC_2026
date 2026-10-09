@@ -10,9 +10,14 @@
 #define I2C_OLED_SDA      GPIO_NUM_14
 #define I2C_OLED_SCL      GPIO_NUM_13
 
-// ==================== ADS1115 ====================
-#define ADC_U2_ADDR       0x49
-#define ADC_USED_ADDR     ADC_U2_ADDR
+// ==================== ADS1115（双传感器:两通道共用 0x48） ====================
+// 0x48 (ADDR→GND) 两路差分通道接双传感器探头:
+//   通道0 AIN0/AIN1 = VOUT1 接口 = 主传感器(BZ,法向) —— 沿用原"B"的全部上游/下游
+//   通道1 AIN2/AIN3 = VOUT2 接口 = 新传感器(BX,切向) —— 上位机新栏显示
+// 原 0x49 (ADDR→VCC,VOUT3) 通道弃用:双探头不接它,代码不再读取
+#define ADC_USED_ADDR     0x48
+#define SENSOR_CH_B       0       // 通道0:AIN0/1(VOUT1)=主 BZ
+#define SENSOR_CH_BX      1       // 通道1:AIN2/3(VOUT2)=新 BX
 #define ADC_GAIN          GAIN_FOUR              // 取值来自 Adafruit_ADS1X15 枚举
 #define ADC_FSR_VOLTAGE   1.024f   // GAIN_FOUR 对应满量程 ±1.024V
 #define ADC_MAX_RAW       32767   // 16位有符号ADC正最大值，负满量程为-32768；电压转换用2^15=32768作除数
@@ -23,7 +28,10 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // ==================== TMR265x ====================
 // 有效灵敏度 = 传感器固有灵敏度(mV/V/Gs) × 供电电压(V) = 3.3 mV/V/Gs × 3.3V = 10.89 mV/Gs
 // 不同型号：TMR2652D ~3.3, TMR2651D ~1.5
-#define TMR_SENSITIVITY   10.89f
+// 两颗实物灵敏度有百分之几的散布,直接影响 B/BX 合成矢量的角度——分通道各留标定旋钮,
+// 标定法:同一匀强磁场(如亥姆霍兹)下比较两通道读数,按比例修正对应常量(同类器件同初值)
+#define TMR_SENSITIVITY_B   10.89f
+#define TMR_SENSITIVITY_BX  10.89f
 
 // ==================== 按钮 ====================
 #define BTN_NOISE_TOGGLE  GPIO_NUM_4

@@ -90,9 +90,12 @@ public:
     float getCurrentY() const;
     float getCurrentZ() const;
 
-    void setFieldValue(float field)
+    // 成对注入:同一拍的两个通道值共用一个时间戳,保证 B/BX 锁步
+    // (LINE_FAST 追赶跳点复用时不跨拍拼配)
+    void setFieldValue(float fieldB, float fieldBx)
     {
-        _lastFieldValue = field;
+        _lastFieldValue = fieldB;
+        _lastFieldValueBx = fieldBx;
         _lastFieldUpdateMs = millis();
     }
 
@@ -143,12 +146,15 @@ private:
 
     long _nextLineSample;    // 线扫中下一个采样的网格快速轴位置（步数），纯软件计数器
 
-    float _lastFieldValue;   // 主循环注入的最新磁场滤波值
-    unsigned long _lastFieldUpdateMs;  // _lastFieldValue 最近更新时间戳
+    float _lastFieldValue;    // 主循环注入的最新磁场原始值(主通道 BZ)
+    float _lastFieldValueBx;  // 同拍注入的新通道 BX 原始值
+    unsigned long _lastFieldUpdateMs;  // 两值共同的最近更新时间戳
 
-    // 点扫驻留期累积平均（充分利用 200ms 驻留时间）
-    float _dwellFieldSum;           // 驻留期内滤波值累加
-    int   _dwellSampleCount;        // 驻留期内采样次数
+    // 点扫驻留期累积平均（充分利用 200ms 驻留时间）——两通道各自累加
+    float _dwellFieldSum;           // 驻留期内 B 值累加
+    int   _dwellSampleCount;        // 驻留期内 B 采样次数
+    float _dwellFieldSumBx;         // 驻留期内 BX 值累加
+    int   _dwellSampleCountBx;      // 驻留期内 BX 采样次数
 
     // 环形输出缓冲区
     // 采样时 _emitData() 推入 → 主循环 popOutputData() 取出 → 三通道发送
@@ -189,7 +195,7 @@ private:
     // useGridPosition=true：线扫使用网格对齐位置（fastStepsOverride 有效）
     // useGridPosition=false（默认）：点扫使用快速轴电机当前位置并对齐到网格
     // fieldValue: 当前磁场滤波值（线扫时由调用者传入最新值，避免多点共用同一值）
-    void _emitData(bool useGridPosition, long fastStepsOverride, float fieldValue);
+    void _emitData(bool useGridPosition, long fastStepsOverride, float fieldB, float fieldBx);
 
     // 轻量级 JSON 解析（避免依赖完整 JSON 库）
     static float _parseFloat(const String& json, const char* key, float defVal);
