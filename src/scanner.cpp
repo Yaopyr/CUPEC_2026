@@ -84,7 +84,8 @@ void Scanner::update()
             _x->setSpeed(_speed);
             _y->setSpeed(_speed);
             _z->setSpeed(MOTOR_PROBE_SPEED_MMPS);
-            _z->searchTo(_z->getPosition() - _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
+            _z->searchTo(_z->getPosition() - _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ),
+                         true, MOTOR_PROBE_STALL_CURRENT_MA);
             _phase = PHASE_Z_APPROACH;
         }
         break;

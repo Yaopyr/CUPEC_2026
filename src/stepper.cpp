@@ -755,9 +755,10 @@ void Stepper::moveTo(long targetPulses)
 
 // 搜索移动:与 moveTo 同一套守卫与启动流程,区别在运动期间 update() 以相电流阈值判堵转。
 // announce=false 静默命中/未命中明文行(行间返回每行都搜,不能逐行刷屏)
-void Stepper::searchTo(long targetPulses, bool announce)
+void Stepper::searchTo(long targetPulses, bool announce, int stallMa)
 {
     _searchAnnounce = announce;
+    _searchStallMa = stallMa;
     _searching = true;
     _searchHit = false;
     _overCurrentCount = 0;
@@ -974,9 +975,9 @@ void Stepper::_finishSearch(bool hit)
         else snprintf(cur, sizeof(cur), "%dmA", _lastSearchMa);
 
         Serial.printf("[%c] 搜索%s: 相电流=%s(阈值=%dmA)\n", _axis,
-                      hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, MOTOR_STALL_CURRENT_MA);
+                      hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, _searchStallMa);
         Serial0.printf("[%c] 搜索%s: 相电流=%s(阈值=%dmA)\n", _axis,
-                       hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, MOTOR_STALL_CURRENT_MA);
+                       hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, _searchStallMa);
     }
 }
 
@@ -1004,7 +1005,7 @@ void Stepper::_updateSearch(unsigned long now)
 
         if (now - _moveStartMs < MOTOR_SEARCH_IGNORE_MS) return;  // 起步加速段不判定
 
-        if (ma >= MOTOR_STALL_CURRENT_MA)
+        if (ma >= _searchStallMa)
         {
             if (++_overCurrentCount >= MOTOR_SEARCH_STALL_SAMPLES) _finishSearch(true);
         }

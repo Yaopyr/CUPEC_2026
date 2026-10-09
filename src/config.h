@@ -96,8 +96,11 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // ---- 搜索移动的堵转判定(归零寻端 / 扫描对刀) ----
 // 搜索期间固件轮询驱动器相电流(0x27),超阈值即判堵转停车;驱动器自身堵转保护(驱动参数
 // 17/19/20,默认需顶住 2s 才触发)只作兜底,须保持参数 17 开启。
-#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA)。⚠需实测标定:高于正常走行电流、
-                                          // 低于驱动器堵转检测电流(参数19),步骤见 README
+#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端/行间返回。⚠需实测标定:
+                                          // 高于正常走行电流、低于驱动器堵转检测电流(参数19),
+                                          // 步骤见 README
+#define MOTOR_PROBE_STALL_CURRENT_MA 250  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
+                                          // 高于 Z 正常走行电流、低于探针接触样品时的电流
 #define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
