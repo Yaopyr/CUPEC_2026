@@ -128,7 +128,7 @@
 | 宏 | 值 | 说明 |
 |----|-----|------|
 | `FILTER_WINDOW_SIZE` | 8 | 滑动窗口样本数 |
-| `FILTER_SAMPLE_INTERVAL_MS` | 2 | ADC 采样间隔（ms），等效 500 SPS |
+| `FILTER_SAMPLE_INTERVAL_MS` | 2 | 主循环采样间隔（ms）；ADS1115 设为 475SPS（约 2.1ms/次），两通道交替各读一次 |
 
 ### 滤波原理
 
@@ -179,8 +179,8 @@
 
 | 模式 | 触发条件 | 显示内容 |
 |------|---------|---------|
-| 普通模式 | 非扫描状态 | 运行时间 + 磁场值（大字） + 滤波状态 + 通信状态 |
-| 扫描模式 | scanner 扫描中 | 进度百分比 + 当前坐标(X,Y) + 实时磁场值 + 进度条 |
+| 普通模式 | 非扫描状态 | 运行时间 + BZ 磁场值（大字） + BX 值 + 滤波状态 + 采样节拍 |
+| 扫描模式 | scanner 扫描中（含归零期间，进度恒 0%） | 进度百分比 + 当前坐标(X,Y) + BX 值 + BZ 磁场值（大字） + 进度条 |
 
 ---
 
@@ -195,7 +195,9 @@
 #define MOTOR_ADDR_X        0x01
 #define MOTOR_ADDR_Y        0x02
 #define MOTOR_ADDR_Z        0x03
-#define MOTOR_Y_INVERTED    true    // Y 轴机械安装反向,坐标取反(沿用开环版设置)
+#define MOTOR_X_INVERTED    true
+#define MOTOR_Y_INVERTED    true    // 沿用开环版设置,实测正常
+#define MOTOR_Z_INVERTED    true
 ```
 
 | 宏 | 值 | 说明 |
@@ -206,7 +208,7 @@
 | `MOTOR_ADDR_X` | 0x01 | X 轴电机地址 |
 | `MOTOR_ADDR_Y` | 0x02 | Y 轴电机地址 |
 | `MOTOR_ADDR_Z` | 0x03 | Z 轴电机地址 |
-| `MOTOR_Y_INVERTED` | true | Y 轴机械安装反向，软件坐标取反（true=取反，false=不取反） |
+| `MOTOR_X/Y/Z_INVERTED` | true | 逐轴方向取反（当前三轴均 true）：把软件坐标 s 映射为 q = 偏移 − s。装反/丝杆旋向相反时置 true；**不要交换方向字节**（会破坏位置增量与方向字节的同向不变式） |
 
 **总线硬件接线**：
 
@@ -221,6 +223,8 @@
 - 电机地址在**屏幕菜单的 `ID_Addr` 项**中设置：X=1，Y=2，Z=3
 - 命令帧按地址寻址，总线上只有目标电机会响应/执行
 
+**⚠ 驱动器固件必须是 Emm 版**（不能是 X 固件）：两者位置命令 0xFD 帧长不同（Emm 13 字节 / X 梯形 16 字节）。跑 X 固件时**读命令全部正常应答、唯独运动命令零应答**（现场表现：总线通、自检全绿、已使能已到位、电机一动不动）。用 0x1F 读版本 + 0x42 参数块应答长度判定（0x21=33 字节 Emm / 0x25=37 字节 X）。
+
 **引脚释放说明**：原开环方案的 EN/STEP/DIR 引脚（GPIO8/15/16/17/18/21/38）已**全部释放，不再需要**，可供其他功能复用。
 
 ---
@@ -234,12 +238,15 @@
 #define MOTOR_DEFAULT_SPEED_MMPS  10.0f   // ≈150 RPM
 #define MOTOR_MIN_SPEED_MMPS      0.5f    // ≈7.5 RPM
 #define MOTOR_MAX_SPEED_MMPS      100.0f  // =1500 RPM,上限 3000 留安全余量
-#define MOTOR_ACCEL_LEVEL         240     // 加减速档位:每(256-档)×50µs 变化 1RPM;0=直接启动
+#define MOTOR_HOME_SPEED_MMPS     10.0f   // 归零堵转搜索速度(mm/s),三轴共用
+#define MOTOR_PROBE_SPEED_MMPS     5.0f   // 扫描起始 Z 对刀(接触下降)速度(mm/s)
+#define MOTOR_ACCEL_LEVEL         200     // 加减速档位:每(256-档)×50µs 变化 1RPM;0=直接启动(现场验证值)
 #define MOTOR_POS_POLL_MS         12      // 运动中实时位置轮询间隔(线扫追赶采样用)
 #define MOTOR_STATUS_POLL_MS      30      // 到位标志轮询间隔
-#define MOTOR_UART_RX_TIMEOUT_MS  25      // 单次查询应答总超时
+#define MOTOR_UART_RX_TIMEOUT_MS  100     // 单次查询应答总超时
 #define MOTOR_POS_TOL_PULSES      80      // 到位校验容差 0.1mm,超差报警
 #define MOTOR_MAX_RETRY           1       // 堵转保护解除后自动重发次数
+#define MOTOR_MOVE_MODE           0x02    // 位置命令运动模式:0x02=相对当前实时位置
 ```
 
 ### 8.1 脉冲与行程换算
@@ -264,6 +271,8 @@ GX28-T6*4 电机三轴规格一致，且闭环编码器实时反馈保证定位�
 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | mm/s | 默认移动速度（≈150 RPM） |
 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | mm/s | 最低允许速度（≈7.5 RPM） |
 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | mm/s | 最高允许速度（=1500 RPM；驱动器上限 3000 RPM，留安全余量） |
+| `MOTOR_HOME_SPEED_MMPS` | 10.0 | mm/s | 归零/行间返回的堵转搜索速度（三轴共用） |
+| `MOTOR_PROBE_SPEED_MMPS` | 5.0 | mm/s | 扫描起始 Z 对刀（接触下降）速度；要慢以减小触停过冲与样品压入量 |
 
 **速度换算公式**：
 
@@ -279,14 +288,71 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `MOTOR_ACCEL_LEVEL` | 240 | 档 | **驱动器内部加减速档位**：每 (256 − 档) × 50µs 速度变化 1RPM；0=直接启动（无加减速） |
+| `MOTOR_ACCEL_LEVEL` | 200 | 档 | **驱动器内部加减速档位**：每 (256 − 档) × 50µs 速度变化 1RPM；200 → 2.8ms/RPM（150RPM 约 420ms，现场验证值）；0=直接启动（无加减速） |
 | `MOTOR_POS_POLL_MS` | 12 | ms | 运动中实时位置轮询间隔（线扫追赶采样用） |
 | `MOTOR_STATUS_POLL_MS` | 30 | ms | 到位标志轮询间隔 |
-| `MOTOR_UART_RX_TIMEOUT_MS` | 25 | ms | 单次查询应答总超时 |
+| `MOTOR_UART_RX_TIMEOUT_MS` | 100 | ms | 单次查询应答总超时（官方例程以 100ms 无数据判帧结束） |
 | `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 到位校验容差，80 脉冲 = 0.1mm，超差报警 |
-| `MOTOR_MAX_RETRY` | 1 | 次 | 堵转保护解除后自动重发命令次数 |
+| `MOTOR_MAX_RETRY` | 1 | 次 | 堵转保护解除后自动重发命令次数（搜索移动不适用） |
+| `MOTOR_MOVE_MODE` | 0x02 | hex | 位置命令运动模式：0x00 相对上一目标 / 0x01 相对零点绝对 / **0x02 相对当前实时位置**（每程从实际位置重算，急停/堵转打断后误差不累积） |
 
 **加减速说明**：加减速由**驱动器内部梯形曲线**完成，MCU 只下发目标速度与档位，**不再有 MCU 侧 S-Curve**。档位越低加减速越平缓（加减速时间越长），档位 0 表示直接启动/停止。
+
+---
+
+## 九、堵转搜索与启动参数
+
+### 9.1 搜索移动的堵转判定（归零寻端 / 扫描对刀）
+
+```cpp
+// 搜索期间固件轮询驱动器相电流(0x27),超阈值即判堵转停车;
+// 驱动器自身堵转保护(参数17/19/20,默认需顶住 2s 才触发)只作兜底,须保持开启
+#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端/行间返回
+#define MOTOR_PROBE_STALL_CURRENT_MA 250  // Z 对刀(接触样品)专用相电流阈值(mA)
+#define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
+#define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
+#define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
+#define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
+#define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
+#define MOTOR_RETURN_APPROACH_MM    5.0f  // 行间返回两段式的慢速段起点(距零点 mm)
+#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行间返回搜索顶过零点的余量(mm)
+#define SCAN_RETURN_DEBUG          0      // 行间返回搜索逐行播报(标定/排查用,平时 0)
+```
+
+| 宏 | 值 | 单位 | 说明 |
+|----|-----|------|------|
+| `MOTOR_STALL_CURRENT_MA` | 800 | mA | 相电流阈值：归零寻端 / 行间返回。⚠ 需实测标定（高于正常走行电流、低于顶住端点的电流），步骤见 README「堵转电流阈值标定」 |
+| `MOTOR_PROBE_STALL_CURRENT_MA` | 250 | mA | Z 对刀（接触样品）专用阈值，经 `searchTo` 按次传入；对刀接触电流通常低于顶端点电流，故单列标定 |
+| `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 搜索期间 0x27 轮询间隔 |
+| `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 连续超阈次数确认，抗单次电流尖峰 |
+| `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 起步加速段忽略窗，避免启动冲击电流误判 |
+| `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 0x27 连读失败上限，超过即中止搜索（拒绝盲推） |
+| `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 120 / Y 95 / Z 206 mm） |
+| `MOTOR_RETURN_APPROACH_MM` | 5.0 | mm | 行间返回段 1 终点（距零点），此前以扫描速度快跑 |
+| `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 行间返回搜索顶过零点的余量：让驱动器"够不到目标"从而持续顶住、电流维持 → 可判堵转。**不是位置余量** |
+| `SCAN_RETURN_DEBUG` | 0 | — | 置 1 时行间返回逐行打印命中/未命中明细 |
+
+### 9.2 启动与诊断参数
+
+```cpp
+#define MOTOR_SETTLE_MS           150     // 急停/换向后等机械停稳再读位置(ms)
+#define MOTOR_BOOT_DELAY_MS       2000    // 上电后等驱动器就绪的延时
+#define MOTOR_RECHECK_MS          5000    // 离线轴重探测间隔(每次只轮转探测一个轴)
+#define MOTOR_BUS_DIAG            1       // 开机打印总线自检(引脚/RX 空闲电平/广播探测)
+#define MOTOR_POS_DIAG            0       // 每次到位打印驱动器原始读数(标定"脉冲/圈"用,平时关)
+#define MOTOR_SELFTEST            0       // 开机逐寄存器自检(含 0x42 参数块:细分/电机类型/电流)
+#define MOTOR_BUS_LOOPBACK_TEST   0       // UART 片内回环自检(有风险,默认关)
+```
+
+| 宏 | 值 | 单位 | 说明 |
+|----|-----|------|------|
+| `MOTOR_SETTLE_MS` | 150 | ms | 急停/换向后等机械停稳再读位置 |
+| `MOTOR_BOOT_DELAY_MS` | 2000 | ms | 上电等驱动器就绪；不留则首轮在线检测必然全部超时 |
+| `MOTOR_RECHECK_MS` | 5000 | ms | 离线轴重探测间隔 |
+| `MOTOR_BUS_DIAG` | 1 | — | 开机打印总线自检 |
+| `MOTOR_POS_DIAG` | 0 | — | 每次到位打印 0x32/0x36/软件目标；扫描有成百上千次移动，开着会刷爆串口 |
+| `MOTOR_SELFTEST` | 0 | — | 排查电机问题时临时置 1；打印各寄存器、0x3A 状态译码、相电流与 **0x42 参数块**；每轴约 +0.7s 启动时间，期间不取 USB CDC 数据（开机即发命令会写超时） |
+| `MOTOR_BUS_LOOPBACK_TEST` | 0 | — | 片内回环自检；某些 IDF 版本关闭回环后 RX 不再挂回引脚（伪装成接线故障），已知可跑通路径不用它 |
 
 ---
 
@@ -294,30 +360,32 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 ```cpp
 // 单程距离(脉冲) = 平台尺寸(mm) × MOTOR_PULSES_PER_MM(800)
-// X: 100 × 800 = 80000脉冲 | Y: 100 × 800 = 80000脉冲 | Z: 186 × 800 = 148800脉冲
+// X: 100 × 800 = 80000脉冲 | Y: 75 × 800 = 60000脉冲(±75 半程) | Z: 186 × 800 = 148800脉冲
 #define SCAN_PLATFORM_X_MM     100.0f
-#define SCAN_PLATFORM_Y_MM     100.0f
+#define SCAN_PLATFORM_Y_MM      75.0f
 #define SCAN_PLATFORM_Z_MM     186.0f
+// Y 正止点相对零点的偏移:归零时把堵转点定义为 +75mm,再退回 75mm 到 0
+#define Y_HOME_OFFSET_MM        75.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 ```
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `SCAN_PLATFORM_X_MM` | 100.0 | mm | **X 轴软件限位**：平台 X 方向最大行程，实测后填入 |
-| `SCAN_PLATFORM_Y_MM` | 100.0 | mm | **Y 轴软件限位**：平台 Y 方向最大行程 |
-| `SCAN_PLATFORM_Z_MM` | 186.0 | mm | **Z 轴软件限位**：平台 Z 方向最大行程，通常最长（垂直升降轴） |
+| `SCAN_PLATFORM_X_MM` | 100.0 | mm | **X 轴软件限位**：平台 X 方向最大行程，实测后填入（坐标 X ∈ [0, 平台X]） |
+| `SCAN_PLATFORM_Y_MM` | 75.0 | mm | **Y 轴半程值**：坐标 Y ∈ [±平台Y]，零点居中（当前 ±75）；正止点在 +75 |
+| `SCAN_PLATFORM_Z_MM` | 186.0 | mm | **Z 轴软件限位**：Z ∈ [−平台Z, 0]，顶部止点为零点、向下为负 |
+| `Y_HOME_OFFSET_MM` | 75.0 | mm | 归零时把 Y 正向堵转点定义为 +75mm，再退回 75mm 到软件零点 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 默认扫描分辨率 |
 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 允许的最大分辨率（防止误设过大值） |
 
 ### 软件限位原理
 
-系统**不使用物理限位开关**，而是通过以下逻辑实现软件限位：
+系统**不使用物理限位开关**，坐标零点由 `home` 命令的**物理堵转寻端**建立：
 
-1. `home` 命令将当前位置记为原点 (0, 0, 0)
-2. 每次移动前计算目标位置 = 当前位置 + 位移量
-3. 将目标位置钳位到 `[0, PLATFORM_*_MM]` 范围内
-4. 超出部分被截断，电机在边界自动停止
+1. `home`：X 负向 / Y 正向 / Z 正向各自以 10mm/s 搜索堵转端点（相电流判据）；X/Z 命中点即定义为 0；Y 轴为双向轴，命中点定义为 +75mm，再退回 75mm 到软件零点
+2. 归零后坐标系：X ∈ [0, 平台X]、Y ∈ [±平台Y]（中位零点）、Z ∈ [−平台Z, 0]（顶部为零点）
+3. 每次移动前计算目标位置 = 当前位置 + 位移量，钳位到上述范围；超出部分截断，电机在边界停止
 
 **优点**：简化硬件，降低成本和故障点
 **缺点**：若平台尺寸设置过大，会撞机械尽头；**必须准确校准**
@@ -331,7 +399,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 线扫时间  ≈ 点数 × (移动速度依赖参数)
 ```
 
-例如：80mm × 80mm，1mm 分辨率 → 81×81 = 6,561 点，约 21.9 分钟（含移动）
+例如：X 0~80mm、Y −75~+75mm，1mm 分辨率 → 81 × 151 = 12,231 点，仅驻留就约 40.8 分钟
 
 ---
 
@@ -346,6 +414,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 |----|-----|------|------|
 | `DISPLAY_REFRESH_MS` | 200 | ms | OLED 显示刷新间隔（每秒 5 帧） |
 | `DATA_SEND_INTERVAL_MS` | 100 | ms | 普通模式下数据发送间隔（每秒 10 次） |
+| `MAX_TX_PER_LOOP` | 8 | 条 | 每轮 loop 最多向三通道发送的扫描数据条数（Serial0 一条约 3.4ms，不限量会饿死 USB CDC） |
 
 ### 主循环时序
 
@@ -389,7 +458,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 修改项 | 需要同步修改 |
 |--------|-------------|
 | `ADC_GAIN` | **必须**同步修改 `ADC_FSR_VOLTAGE` |
-| `MOTOR_ACCEL_LEVEL` | 档位越低加减速越平缓，**大负载建议 200~240**；改档位无需联动其他参数 |
+| `MOTOR_ACCEL_LEVEL` | 档位越低加减速越平缓；默认 200 为现场验证值，240 档端点冲击大易触发堵转/低压保护，重载应更低；改档位无需联动其他参数 |
 | `TMR_SENSITIVITY_B/_BX` | 无需联动，但建议用标准磁场分通道验证 |
 
 ### 运行时动态修改
@@ -427,25 +496,47 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机总线 | `MOTOR_UART_RX` | GPIO 12 | — | 引脚 |
 | 电机总线 | `MOTOR_UART_BAUD` | 115200 | bps | 固定 |
 | 电机总线 | `MOTOR_ADDR_X/Y/Z` | 1/2/3 | hex | 硬件 |
-| 电机总线 | `MOTOR_Y_INVERTED` | true | bool | 硬件 |
+| 电机总线 | `MOTOR_X/Y/Z_INVERTED` | true（三轴） | bool | 硬件 |
 | 电机参数 | `MOTOR_PULSES_PER_REV` | 3200 | 脉冲/圈 | 推荐值 |
 | 电机参数 | `MOTOR_PULSES_PER_MM` | 800.0 | 脉冲/mm | 推荐值 |
 | 电机参数 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | mm/s | 推荐值 |
 | 电机参数 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | mm/s | 限制 |
 | 电机参数 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | mm/s | 限制 |
-| 电机参数 | `MOTOR_ACCEL_LEVEL` | 240 | 档 | 推荐值 |
+| 电机参数 | `MOTOR_ACCEL_LEVEL` | 200 | 档 | 推荐值（现场验证） |
 | 电机参数 | `MOTOR_POS_POLL_MS` | 12 | ms | 性能调优 |
 | 电机参数 | `MOTOR_STATUS_POLL_MS` | 30 | ms | 性能调优 |
-| 电机参数 | `MOTOR_UART_RX_TIMEOUT_MS` | 25 | ms | 性能调优 |
+| 电机参数 | `MOTOR_UART_RX_TIMEOUT_MS` | 100 | ms | 性能调优 |
 | 电机参数 | `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 限制 |
 | 电机参数 | `MOTOR_MAX_RETRY` | 1 | 次 | 性能调优 |
+| 电机参数 | `MOTOR_HOME_SPEED_MMPS` | 10.0 | mm/s | 推荐值 |
+| 电机参数 | `MOTOR_PROBE_SPEED_MMPS` | 5.0 | mm/s | 推荐值 |
+| 电机参数 | `MOTOR_MOVE_MODE` | 0x02 | hex | 固定 |
+| 搜索判定 | `MOTOR_STALL_CURRENT_MA` | 800 | mA | **必标定** |
+| 搜索判定 | `MOTOR_PROBE_STALL_CURRENT_MA` | 250 | mA | **必标定** |
+| 搜索判定 | `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 性能调优 |
+| 搜索判定 | `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 性能调优 |
+| 搜索判定 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 性能调优 |
+| 搜索判定 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 性能调优 |
+| 搜索判定 | `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 推荐值 |
+| 搜索判定 | `MOTOR_RETURN_APPROACH_MM` | 5.0 | mm | 推荐值 |
+| 搜索判定 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 推荐值 |
+| 搜索判定 | `SCAN_RETURN_DEBUG` | 0 | — | 诊断 |
+| 启动/诊断 | `MOTOR_SETTLE_MS` | 150 | ms | 固定 |
+| 启动/诊断 | `MOTOR_BOOT_DELAY_MS` | 2000 | ms | 固定 |
+| 启动/诊断 | `MOTOR_RECHECK_MS` | 5000 | ms | 固定 |
+| 启动/诊断 | `MOTOR_BUS_DIAG` | 1 | — | 诊断 |
+| 启动/诊断 | `MOTOR_POS_DIAG` | 0 | — | 诊断 |
+| 启动/诊断 | `MOTOR_SELFTEST` | 0 | — | 诊断 |
+| 启动/诊断 | `MOTOR_BUS_LOOPBACK_TEST` | 0 | — | 诊断 |
 | 平台 | `SCAN_PLATFORM_X_MM` | 100.0 | mm | **必校准** |
-| 平台 | `SCAN_PLATFORM_Y_MM` | 100.0 | mm | **必校准** |
+| 平台 | `SCAN_PLATFORM_Y_MM` | 75.0 | mm | **必校准**（半程值） |
 | 平台 | `SCAN_PLATFORM_Z_MM` | 186.0 | mm | **必校准** |
 | 平台 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 推荐值 |
 | 平台 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 限制 |
+| 平台 | `Y_HOME_OFFSET_MM` | 75.0 | mm | **必校准** |
 | 定时 | `DISPLAY_REFRESH_MS` | 200 | ms | 推荐值 |
 | 定时 | `DATA_SEND_INTERVAL_MS` | 100 | ms | 性能调优 |
+| 定时 | `MAX_TX_PER_LOOP` | 8 | 条 | 性能调优 |
 | WiFi | `WIFI_TCP_PORT` | 8888 | — | 固定 |
 | 缓冲 | `OUTPUT_BUFFER_SIZE` | 256 | 条 | 性能调优 |
 | 滤波 | `FILTER_WINDOW_SIZE_DEFECT` | 3 | 样本 | 暗伤模式 |

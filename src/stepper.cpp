@@ -671,7 +671,7 @@ void Stepper::enable()
     if (_online)
     {
         _cmdEnable(true);
-        // 松轴期间可能被手动挪动,使能时以编码器实时位置重同步
+        // 松轴期间可能被手动挪动,使能时以 0x32 位置寄存器重同步
         int32_t p;
         if (_readPositionPulses(p))
         {
@@ -787,7 +787,7 @@ void Stepper::_beginMove(long targetPulses)
         return;
     }
 
-    // 离线电机:置故障标志防止扫描继续发假坐标,同时按"已到位"返回避免状态机死等
+    // 离线电机:置故障标志(当前无消费方),按"已到位"返回避免状态机死等——扫描会以假坐标继续
     if (!_online)
     {
         _fault = MotorFault::OFFLINE;
@@ -864,7 +864,7 @@ void Stepper::_startMove(long targetPulses)
 
     if (st != 0x02 && st != 0x9F && st != 0xFF)
     {
-        // 明确失败(EE 格式错误 / 持续 E2):不动,置故障让上层可以中止扫描而不是继续发假坐标
+        // 明确失败(EE 格式错误 / 持续 E2):不动,置故障标志(当前无消费方),按已到位处理避免死等
         Serial.printf("ERROR: %c 轴运动命令失败(状态 0x%02X),请检查电源/堵转/过热\n", _axis, st);
         Serial0.printf("ERROR: %c 轴运动命令失败(状态 0x%02X),请检查电源/堵转/过热\n", _axis, st);
         _fault = MotorFault::CMD_REJECTED;
@@ -896,7 +896,7 @@ bool Stepper::isMoving() const
 
 // ==================== 到位/异常处理 ====================
 
-// 到位:读编码器实时位置校验误差,超差报警;位置以实测为准
+// 到位:读 0x32 位置寄存器校验误差,超差报警;位置以实测为准
 void Stepper::_finishArrive()
 {
 #if MOTOR_POS_DIAG
@@ -1109,7 +1109,7 @@ long Stepper::getPosition() const
     return _currentPos;
 }
 
-// 把当前物理位置定义为 pos:以编码器实时位置重算坐标偏移
+// 把当前物理位置定义为 pos:以 0x32 位置寄存器重算坐标偏移
 void Stepper::setPosition(long pos)
 {
     int32_t q;

@@ -145,7 +145,7 @@ void Scanner::update()
 
     case PHASE_DWELL:
         {
-            // 驻留期内累积每帧的滤波值，结束时取平均，充分利用 200ms 驻留时间
+            // 驻留期内累积每帧的原始值，结束时取平均，充分利用 200ms 驻留时间
             // 跳过 NAN 值（传感器故障或饱和），防止污染统计均值和滤波器恢复
             if (!isnan(_lastFieldValue))
             {
@@ -514,7 +514,7 @@ void Scanner::_pushOutput(const String& data)
     }
     if (_overflowCount == 1)
     {
-        // 首次溢出：即时警告（通过环形缓冲区发送，但缓冲区已满时直接写串口）
+        // 首次溢出：缓冲区已满,直接写串口报警(不经环形缓冲区)
         Serial.println("WARNING: Ring buffer overflow — data loss");
         Serial0.println("WARNING: Ring buffer overflow — data loss");
     }

@@ -2,7 +2,7 @@
 //
 // 职责：
 //   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi / defect）
-//   2. 状态机驱动（12 扫描阶段 + 4 归零阶段，见下方流程图）
+//   2. 状态机驱动（12 扫描阶段 + 4 归零阶段，见下方流程说明）
 //   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
 //
 // 扫描模式：
@@ -24,7 +24,7 @@
 //     → PHASE_SETTLE   等待 150ms 机械稳定
 //     → PHASE_FAST_RETURN 快速轴两段式返回零点（扫描速度接近+堵转搜索压向端点，不采样）
 //     → PHASE_FAST_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
-//     → PHASE_COMPLETE 扫描完成，发送 "SCAN,DONE"，释放电机
+//     → PHASE_COMPLETE 扫描完成，释放 X/Y（Z 保持使能锁定）；DONE 前可能先发 SCAN,OVERFLOW
 //
 // 归零流程（home 命令，物理寻端；与扫描共用同一状态机，并入枚举使 isScanning() 为真、
 // 主循环才会持续驱动 update()）：
@@ -194,7 +194,7 @@ private:
     // 数据发射
     // useGridPosition=true：线扫使用网格对齐位置（fastStepsOverride 有效）
     // useGridPosition=false（默认）：点扫使用快速轴电机当前位置并对齐到网格
-    // fieldValue: 当前磁场滤波值（线扫时由调用者传入最新值，避免多点共用同一值）
+    // fieldValue: 当前磁场原始值（线扫时由调用者传入最新值，避免多点共用同一值）
     void _emitData(bool useGridPosition, long fastStepsOverride, float fieldB, float fieldBx);
 
     // 轻量级 JSON 解析（避免依赖完整 JSON 库）

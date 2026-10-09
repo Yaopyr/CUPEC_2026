@@ -2,7 +2,7 @@
 
 侧边栏 + 主内容区布局：
   左侧: AnalysisSidebar (数据源 / 数据统计 / 缺陷列表)
-  右侧: 一列 3 行图表卡片（散点图 / 2D 热度图 / 3D 热度图），各带配置栏
+  右侧: 一列 3 行图表卡片（散点图 / 2D 热度图 / 3D 热度图），每行 BZ/BX 双窗格、各带配置栏
   底部: 状态栏
 """
 
@@ -183,7 +183,7 @@ class AnalysisSidebar(QWidget):
 # ═══════════════════════════════════════════════════════════════
 
 class DataAnalysisInterface(QWidget):
-    """数据分析页面 — 侧边栏（数据源/统计/缺陷列表）+ 右侧一列 3 行图表（各带配置栏）。"""
+    """数据分析页面 — 侧边栏（数据源/统计/缺陷列表）+ 右侧一列 3 行图表（每行 BZ/BX 双窗格、各带配置栏）。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -210,7 +210,7 @@ class DataAnalysisInterface(QWidget):
         self._sidebar = AnalysisSidebar(self)
         content.addWidget(self._sidebar)
 
-        # 右侧：一列 3 行图表（散点图 / 2D 热度图 / 3D 热度图），各带配置栏
+        # 右侧：一列 3 行图表（散点图 / 2D 热度图 / 3D 热度图），每行 BZ/BX 双窗格、各带配置栏
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(8, 8, 8, 8)
