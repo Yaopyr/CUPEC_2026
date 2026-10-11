@@ -81,7 +81,7 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_DEFAULT_SPEED_MMPS  10.0f   // ≈150 RPM
 #define MOTOR_MIN_SPEED_MMPS      0.5f    // ≈7.5 RPM
 #define MOTOR_MAX_SPEED_MMPS      100.0f  // =1500 RPM,上限 3000 留安全余量
-#define MOTOR_HOME_SPEED_MMPS     10.0f   // 归零堵转搜索速度(mm/s),三轴共用
+#define MOTOR_HOME_SPEED_MMPS     10.0f   // 归零堵转搜索速度(mm/s),三轴共用;缺省值,可被 home 命令 "speed" 覆盖
 #define MOTOR_PROBE_SPEED_MMPS     5.0f   // 扫描起始 Z 对刀(接触下降)速度(mm/s)
 // 加减速档位:每 (256-档)×50µs 变化 1RPM;0 = 直接启动(无加减速)
 // 爬升时间 = RPM × (256-档) × 0.05ms,档越大越硬(端点冲击越大,易触发堵转/低压保护):
@@ -99,7 +99,7 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端/行间返回。⚠需实测标定:
                                           // 高于正常走行电流、低于驱动器堵转检测电流(参数19),
                                           // 步骤见 README
-#define MOTOR_PROBE_STALL_CURRENT_MA 250  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
+#define MOTOR_PROBE_STALL_CURRENT_MA 150  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
                                           // 高于 Z 正常走行电流、低于探针接触样品时的电流
 #define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)

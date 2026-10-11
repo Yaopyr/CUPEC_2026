@@ -132,11 +132,27 @@ class ControlPanel(QWidget):
 
         btn_row = QHBoxLayout()
         home_btn = PushButton("归零")
-        home_btn.clicked.connect(lambda: self.command_send.emit(CommandBuilder.home()))
+        home_btn.clicked.connect(
+            lambda: self.command_send.emit(
+                CommandBuilder.home(speed=self._home_speed.value())
+            )
+        )
         stop_btn = PushButton("停止")
         stop_btn.clicked.connect(lambda: self.command_send.emit(CommandBuilder.stop()))
         btn_row.addWidget(home_btn)
         btn_row.addWidget(stop_btn)
+
+        btn_row.addStretch(1)
+        home_speed_label = QLabel("归零速度")
+        btn_row.addWidget(home_speed_label)
+        self._home_speed = DoubleSpinBox()
+        self._home_speed.setRange(0.5, 100)
+        self._home_speed.setDecimals(1)
+        self._home_speed.setSingleStep(1.0)
+        self._home_speed.setValue(10)
+        self._home_speed.setSymbolVisible(False)
+        self._home_speed.setSuffix(" mm/s")
+        btn_row.addWidget(self._home_speed)
         layout.addLayout(btn_row)
 
         grid = QGridLayout()

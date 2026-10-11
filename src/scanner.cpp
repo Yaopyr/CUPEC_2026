@@ -327,7 +327,18 @@ void Scanner::update()
         break;
 
     // ==================== 物理归零(home 命令) ====================
-    // X 负向 / Y 正向 / Z 正向 搜索堵转端点;每段命中后设定坐标,未命中由 _homeFail 收尾
+    // 执行顺序 Z 正向 → X 负向 → Y 正向(含退让);每段命中后设定坐标,未命中由 _homeFail 收尾
+    // Z 先归零:探头先升到顶,之后 X/Y 水平移动不会刮蹭样品
+    case PHASE_HOME_Z:
+        if (!_z->isMoving())
+        {
+            if (!_z->searchHit()) { _homeFail('Z'); break; }
+            _z->setPosition(0);
+            _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX));
+            _phase = PHASE_HOME_X;
+        }
+        break;
+
     case PHASE_HOME_X:
         if (!_x->isMoving())
         {
@@ -352,16 +363,6 @@ void Scanner::update()
     case PHASE_HOME_Y_BACKOFF:
         if (!_y->isMoving())
         {
-            _z->searchTo(_z->getPosition() + _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
-            _phase = PHASE_HOME_Z;
-        }
-        break;
-
-    case PHASE_HOME_Z:
-        if (!_z->isMoving())
-        {
-            if (!_z->searchHit()) { _homeFail('Z'); break; }
-            _z->setPosition(0);
             _phase = PHASE_IDLE;
             Serial.println("HOME,DONE X=0 Y=0 Z=0");
             Serial0.println("HOME,DONE X=0 Y=0 Z=0");
@@ -387,7 +388,8 @@ void Scanner::processCommand(const String& cmd)
     }
     else if (cmdType == "home")
     {
-        _cmdHome();
+        // 归零速度可选,缺省 MOTOR_HOME_SPEED_MMPS(兼容旧上位机)
+        _cmdHome(_parseFloat(cmd, "speed", MOTOR_HOME_SPEED_MMPS));
     }
     else if (cmdType == "move")
     {
@@ -615,7 +617,7 @@ void Scanner::_startLineScan(const String& cmd)
     _startScanCommon(cmd, true);
 }
 
-void Scanner::_cmdHome()
+void Scanner::_cmdHome(float speedMmps)
 {
     _x->stop();
     _y->stop();
@@ -624,18 +626,19 @@ void Scanner::_cmdHome()
     _pointScan = false;
     _lineScanActive = false;
 
-    // 使用安全速度做堵转搜索
-    _x->setSpeed(MOTOR_HOME_SPEED_MMPS);
-    _y->setSpeed(MOTOR_HOME_SPEED_MMPS);
-    _z->setSpeed(MOTOR_HOME_SPEED_MMPS);
+    // 使用安全速度做堵转搜索(缺省 MOTOR_HOME_SPEED_MMPS,可经 home 命令 "speed" 定制;
+    // Stepper::setSpeed 内部钳位到 [MOTOR_MIN_SPEED_MMPS, MOTOR_MAX_SPEED_MMPS])
+    _x->setSpeed(speedMmps);
+    _y->setSpeed(speedMmps);
+    _z->setSpeed(speedMmps);
 
     _x->enable();
     _y->enable();
     _z->enable();
 
-    // 物理归零:X 负向搜索至堵转 → setPosition(0);后续 Y/Y_BACKOFF/Z 由状态机接力
-    _phase = PHASE_HOME_X;
-    _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX));
+    // 物理归零:Z 正向搜索至堵转(探头先升到顶) → setPosition(0);后续 X/Y/Y_BACKOFF 由状态机接力
+    _phase = PHASE_HOME_Z;
+    _z->searchTo(_z->getPosition() + _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
 }
 
 // 归零失败收尾:停三轴(X/Y 释放使能,Z 保持锁定) + ERROR(串口监控可见) + 回空闲

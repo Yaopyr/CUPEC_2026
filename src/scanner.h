@@ -28,10 +28,11 @@
 //
 // 归零流程（home 命令，物理寻端；与扫描共用同一状态机，并入枚举使 isScanning() 为真、
 // 主循环才会持续驱动 update()）：
-//   PHASE_HOME_X  X 负向搜索至堵转 → setPosition(0)
+//   PHASE_HOME_Z  Z 正向搜索至堵转 → setPosition(0)（先升 Z 到顶，水平移动不会刮蹭样品）
+//     → PHASE_HOME_X  X 负向搜索至堵转 → setPosition(0)
 //     → PHASE_HOME_Y  Y 正向搜索至堵转 → setPosition(+Y_HOME_OFFSET_MM)
-//     → PHASE_HOME_Y_BACKOFF  Y 退回软件 0
-//     → PHASE_HOME_Z  Z 正向搜索至堵转 → setPosition(0) → 空闲
+//     → PHASE_HOME_Y_BACKOFF  Y 退回软件 0 → 空闲
+// 搜索速度缺省 MOTOR_HOME_SPEED_MMPS，可被 home 命令的可选 "speed" 参数覆盖（三轴共用）
 //
 // 输出缓冲：
 //   _emitData() → _pushOutput() 入队（采样线程，无阻塞）
@@ -181,7 +182,7 @@ private:
     void _startPointScan(const String& cmd);
     void _startLineScan(const String& cmd);
     void _startScanCommon(const String& cmd, bool isLineScan);
-    void _cmdHome();
+    void _cmdHome(float speedMmps = MOTOR_HOME_SPEED_MMPS);
     bool _isHoming() const;     // 归零阶段(PHASE_HOME_*)
     void _homeFail(char axis);  // 归零失败:停三轴 + ERROR + 回空闲
     void _cmdMove(const String& cmd);

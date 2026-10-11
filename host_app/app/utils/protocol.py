@@ -69,8 +69,11 @@ class ScanConfig:
 
 class CommandBuilder:
     @staticmethod
-    def home() -> str:
-        return '{"cmd":"home"}'
+    def home(speed: Optional[float] = None) -> str:
+        """归零。speed 省略时固件用缺省归零速度(MOTOR_HOME_SPEED_MMPS,10 mm/s)。"""
+        if speed is None:
+            return '{"cmd":"home"}'
+        return '{"cmd":"home","speed":' + _format_float(speed) + "}"
 
     @staticmethod
     def stop() -> str:

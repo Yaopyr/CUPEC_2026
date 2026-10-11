@@ -507,7 +507,7 @@ processIncomingCommand(cmd)
 
 ### 8.5 坐标系统
 
-- **软件零点**：`home` 命令做物理寻端（X 负向 / Y 正向 / Z 正向搜索至堵转）后定义：
+- **软件零点**：`home` 命令做物理寻端（Z 正向 / X 负向 / Y 正向搜索至堵转）后定义：
   X∈[0,平台X]、Y∈[±平台Y]（0 居中）、Z∈[-平台Z,0]（顶部=0，向下为负）；上电时 `0A 6D` 清零使上电位置暂为 0，归零后才与机械端点对齐
 - **位置追踪**：`_currentPos`（脉冲）←→ `_stepsToMm()` (毫米)；运动中由位置寄存器 0x32 轮询实时刷新
 - **扫描零点**：扫描起始 X/Y 到原点、Z 对刀提离后把该处定义为 (0,0,0)；行间返回用堵转搜索压住硬端点时把该处重锚为 0（原点压在端点上即 x0=0 / y0=−端点 时每行重锚）
@@ -617,7 +617,7 @@ SCAN,DONE
 
 | 命令 | 参数 | 说明 |
 |------|------|------|
-| `home` | — | 物理寻端归零：X 负向 / Y 正向 / Z 正向搜索堵转端点，定义软件零点 |
+| `home` | speed(可选) | 物理寻端归零（顺序 Z→X→Y）：Z 正向 / X 负向 / Y 正向搜索堵转端点，定义软件零点；speed 覆盖缺省搜索速度(10mm/s) |
 | `stop` | — | 立即停止所有电机并释放使能 |
 | `move` | x, y, z, speed | 相对位移（mm），speed 可选 |
 | `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向回零点扫 |
@@ -708,10 +708,11 @@ _parseStr(json, key)
 
 ```
 _cmdHome():
-  1. 停止三轴、清空扫描状态，进入 PHASE_HOME_X
-  2. X 负向搜索至堵转 → setPosition(0)
-  3. Y 正向搜索至堵转 → setPosition(+75mm) → moveTo(0)（退回 75mm）
-  4. Z 正向搜索至堵转 → setPosition(0) → 空闲，打印 "HOME,DONE"
+  1. 停止三轴、清空扫描状态，设三轴搜索速度（可选 speed 参数，缺省 MOTOR_HOME_SPEED_MMPS），
+     进入 PHASE_HOME_Z
+  2. Z 正向搜索至堵转 → setPosition(0)（先升 Z 到顶，防水平移动刮蹭样品）
+  3. X 负向搜索至堵转 → setPosition(0)
+  4. Y 正向搜索至堵转 → setPosition(+75mm) → moveTo(0)（退回 75mm）→ 空闲，打印 "HOME,DONE"
   每段由 Stepper::searchTo() 驱动：相电流(0x27)超阈值即停；未命中 → ERROR + 回空闲
   归零阶段并入 ScanPhase 枚举（isScanning() 为真），由主循环持续驱动 update()
 ```
