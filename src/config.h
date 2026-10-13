@@ -101,7 +101,7 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // ---- 搜索移动的堵转判定(归零寻端 / 扫描对刀) ----
 // 搜索期间固件轮询驱动器相电流(0x27),超阈值即判堵转停车;驱动器自身堵转保护(驱动参数
 // 17/19/20,默认需顶住 2s 才触发)只作兜底,须保持参数 17 开启。
-#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端/行间返回。⚠需实测标定:
+#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端。⚠需实测标定:
                                           // 高于正常走行电流、低于驱动器堵转检测电流(参数19),
                                           // 步骤见 README
 #define MOTOR_PROBE_STALL_CURRENT_MA 150  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
@@ -111,11 +111,6 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
 #define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
-#define MOTOR_RETURN_APPROACH_MM    5.0f  // 行间返回两段式的慢速段起点(距零点 mm)
-#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行间返回搜索顶过零点的余量(mm):让驱动器"够不到目标"
-                                          // 从而持续顶住,电流维持 → 可判堵转(非位置余量)
-// 行间返回搜索逐行播报(标定/排查用;平时 0 保持安静,与 MOTOR_POS_DIAG 同款编译期开关)
-#define SCAN_RETURN_DEBUG          0
 #define MOTOR_SETTLE_MS           150     // 急停/换向后等机械停稳再读位置(ms),test1 REVERSE_SETTLE_MS 同款
 #define MOTOR_BOOT_DELAY_MS       2000    // 上电后等驱动器就绪的延时:不留的话首轮在线检测必然全部超时
 #define MOTOR_RECHECK_MS          5000    // 离线轴重探测间隔(每次只轮转探测一个轴)

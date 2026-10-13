@@ -2,7 +2,7 @@
 //
 // 职责：
 //   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi / defect）
-//   2. 状态机驱动（12 扫描阶段 + 4 归零阶段，见下方流程说明）
+//   2. 状态机驱动（12 扫描阶段 + 2 归零阶段，见下方流程说明）
 //   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
 //
 // 扫描模式：
@@ -22,17 +22,19 @@
 //     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
 //     → PHASE_STEP_SLOW  慢速轴前进一行
 //     → PHASE_SETTLE   等待 150ms 机械稳定
-//     → PHASE_FAST_RETURN 快速轴两段式返回零点（扫描速度接近+堵转搜索压向端点，不采样）
+//     → PHASE_FAST_RETURN 快速轴以扫描速度跑回零点（不采样；原"减速+堵转搜索压向端点"已删除）
 //     → PHASE_FAST_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
 //     → PHASE_COMPLETE 扫描完成，释放 X/Y（Z 保持使能锁定）；DONE 前可能先发 SCAN,OVERFLOW
 //
 // 归零流程（home 命令，物理寻端；与扫描共用同一状态机，并入枚举使 isScanning() 为真、
 // 主循环才会持续驱动 update()）：
-//   PHASE_HOME_Z  Z 正向搜索至堵转 → setPosition(0)（先升 Z 到顶，水平移动不会刮蹭样品）
-//     → PHASE_HOME_X  X 负向搜索至堵转 → setPosition(0)
-//     → PHASE_HOME_Y  Y 正向搜索至堵转 → setPosition(+Y_HOME_OFFSET_MM)
+//   PHASE_HOME_ALL  X 负向 / Y 正向 / Z 正向 三轴同时堵转搜索 → 全部停稳后
+//                   X/Z setPosition(0)、Y setPosition(+Y_HOME_OFFSET_MM)
 //     → PHASE_HOME_Y_BACKOFF  Y 退回软件 0 → 空闲
 // 搜索速度缺省 MOTOR_HOME_SPEED_MMPS，可被 home 命令的可选 "speed" 参数覆盖（三轴共用）
+// ⚠ 三轴同时动作意味着 X/Y 水平移动开始时不保证 Z(探头)已抬到顶——归零前须确认
+//   探针不会与样品/夹具水平干涉（原先"先升 Z 再水平移动"的防刮蹭顺序已不适用）。
+//   探针被障碍卡住拖行时,堵转会被判成"命中"并把该处定义为零点(零点静默错位)
 //
 // 输出缓冲：
 //   _emitData() → _pushOutput() 入队（采样线程，无阻塞）
@@ -55,15 +57,13 @@ enum ScanPhase
     PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
     PHASE_STEP_SLOW,   // 慢速轴前进一行
     PHASE_SETTLE,             // 慢速轴走完后等待 150ms 机械振荡衰减
-    PHASE_FAST_RETURN,        // 快速轴两段式返回零点(段1扫描速度/段2堵转搜索)，不采集数据
+    PHASE_FAST_RETURN,        // 快速轴以扫描速度跑回零点（不采样）
     PHASE_FAST_RETURN_SETTLE, // 快速轴归零后等待 150ms 机械稳定再反转，避免未归零就正转
     PHASE_LINE_FAST,          // 快速轴连续正向移动 + 位置追赶采样（仅线扫）
     PHASE_COMPLETE,           // 扫描完成
-    // 物理归零（堵转搜索）：并入同一枚举，使 isScanning() 为真 → 主循环持续驱动 update()
-    PHASE_HOME_X,             // X 负向搜索至堵转 → setPosition(0)
-    PHASE_HOME_Y,             // Y 正向搜索至堵转 → setPosition(+Y_HOME_OFFSET_MM)
-    PHASE_HOME_Y_BACKOFF,     // Y 退回软件 0（即退回 Y_HOME_OFFSET_MM）
-    PHASE_HOME_Z              // Z 正向搜索至堵转 → setPosition(0)
+    // 物理归零（堵转搜索）：三轴同时行动。并入同一枚举，使 isScanning() 为真 → 主循环持续驱动 update()
+    PHASE_HOME_ALL,           // X/Y/Z 三轴同时堵转搜索；全部停稳后按命中情况设坐标
+    PHASE_HOME_Y_BACKOFF      // Y 退回软件 0（即退回 Y_HOME_OFFSET_MM）
 };
 
 // WiFi 重配置回调（由 main.cpp 注入，解耦 scanner ↔ wifi_server）
@@ -142,8 +142,6 @@ private:
 
     unsigned long _settleStartMs;
     static const unsigned long SETTLE_MS = 150;
-
-    uint8_t _fastReturnStage;  // 行间返回两段式阶段:0=快跑段 1=慢速搜索段 2=修正退回段
 
     long _nextLineSample;    // 线扫中下一个采样的网格快速轴位置（步数），纯软件计数器
 

@@ -754,7 +754,7 @@ void Stepper::moveTo(long targetPulses)
 }
 
 // 搜索移动:与 moveTo 同一套守卫与启动流程,区别在运动期间 update() 以相电流阈值判堵转。
-// announce=false 静默命中/未命中明文行(行间返回每行都搜,不能逐行刷屏)
+// announce=false 静默命中/未命中明文行(批量搜索场景避免逐行刷屏;当前调用方均用默认 true)
 void Stepper::searchTo(long targetPulses, bool announce, int stallMa)
 {
     _searchAnnounce = announce;
@@ -777,6 +777,7 @@ void Stepper::_beginMove(long targetPulses)
         _currentPos = targetPulses;
         _targetPos = targetPulses;
         _moving = false;
+        _searching = false;  // 命令被丢弃,搜索同步终止(否则残留标志挂在没有运动的轴上)
         unsigned long now = millis();
         if (now - _lastWarnMs >= 2000)
         {
@@ -794,6 +795,7 @@ void Stepper::_beginMove(long targetPulses)
         _currentPos = targetPulses;
         _targetPos = targetPulses;
         _moving = false;
+        _searching = false;  // 命令被跳过,搜索同步终止(标志残留会污染下一次 searchHit() 判读)
         unsigned long now = millis();
         if (now - _lastWarnMs >= 2000)
         {
@@ -830,6 +832,7 @@ void Stepper::_startMove(long targetPulses)
         _currentPos = targetPulses;
         _targetPos = targetPulses;
         _moving = false;
+        if (_searching) { _searching = false; _searchHit = false; }  // 已在目标=非堵转命中,别留搜索标志
         return;
     }
 
@@ -967,7 +970,7 @@ void Stepper::_finishSearch(bool hit)
     uint8_t flags = 0;
     if (_readStatusFlags(flags) && (flags & 0x08)) _cmdClearProtect();
 
-    // 明文行可静默(行间返回逐行打印太吵);错误/告警行不受 announce 影响,另有出处
+    // 明文行可静默(批量搜索逐行打印太吵);错误/告警行不受 announce 影响,另有出处
     if (_searchAnnounce)
     {
         char cur[16];
@@ -981,11 +984,42 @@ void Stepper::_finishSearch(bool hit)
     }
 }
 
-// 搜索轮询:相电流(0x27)判定优先,0x3A 兜底(驱动保护=命中、到达=未命中)。
-// 搜索期间不做 0x32 位置轮询 —— 收尾 stop()/_finishArrive 会重同步,总线让给电流采样
+// 搜索轮询:相电流(0x27)判命中,0x3A 兜底(驱动保护=命中、到达=未命中),两者公平交替。
+// ⚠ 每次事务本身含 ≥20ms 帧间隔(busReadReply 等 gap 判帧),"now - _lastCurrentPollMs >= 20"
+// 几乎恒成立——原实现把电流分支放最前且每次 return,0x3A 兜底被彻底饿死(驱动保护=命中、
+// 到达=未命中两条路径永不执行,搜索未命中只能等运动超时兜底、误报"运动超时")。
+// 两者都到期时优先"超期比例"更大的一方,保证各自按自身周期被服务;仍保持每次最多一次事务
 void Stepper::_updateSearch(unsigned long now)
 {
-    if (now - _lastCurrentPollMs >= MOTOR_SEARCH_CURRENT_POLL_MS)
+    const unsigned long overdueCur = now - _lastCurrentPollMs;
+    const unsigned long overdueSt  = now - _lastStatusPollMs;
+    const bool curDue = overdueCur >= MOTOR_SEARCH_CURRENT_POLL_MS;
+    const bool stDue  = overdueSt  >= MOTOR_STATUS_POLL_MS;
+
+    if (stDue && (!curDue || overdueSt * MOTOR_SEARCH_CURRENT_POLL_MS > overdueCur * MOTOR_STATUS_POLL_MS))
+    {
+        _lastStatusPollMs = now;
+        uint8_t flags;
+        if (_readStatusFlags(flags))
+        {
+            if (flags & 0x0C)  // 驱动保护触发:电机已被驱动器停住,按堵转命中
+            {
+                _finishSearch(true);
+                return;
+            }
+            if (flags & 0x02)  // 到达搜索终点而非堵转 = 未命中
+            {
+                if (_sawClear || now - _moveStartMs >= _estMoveMs) _finishArrive();
+            }
+            else
+            {
+                _sawClear = true;
+            }
+        }
+        return;
+    }
+
+    if (curDue)
     {
         _lastCurrentPollMs = now;
 
@@ -1012,29 +1046,6 @@ void Stepper::_updateSearch(unsigned long now)
         else
         {
             _overCurrentCount = 0;
-        }
-        return;
-    }
-
-    if (now - _lastStatusPollMs >= MOTOR_STATUS_POLL_MS)
-    {
-        _lastStatusPollMs = now;
-        uint8_t flags;
-        if (_readStatusFlags(flags))
-        {
-            if (flags & 0x0C)  // 驱动保护触发:电机已被驱动器停住,按堵转命中
-            {
-                _finishSearch(true);
-                return;
-            }
-            if (flags & 0x02)  // 到达搜索终点而非堵转 = 未命中
-            {
-                if (_sawClear || now - _moveStartMs >= _estMoveMs) _finishArrive();
-            }
-            else
-            {
-                _sawClear = true;
-            }
         }
     }
 }

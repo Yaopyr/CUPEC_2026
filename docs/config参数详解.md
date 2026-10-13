@@ -271,7 +271,7 @@ GX28-T6*4 电机三轴规格一致，且闭环编码器实时反馈保证定位�
 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | mm/s | 默认移动速度（≈150 RPM） |
 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | mm/s | 最低允许速度（≈7.5 RPM） |
 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | mm/s | 最高允许速度（=1500 RPM；驱动器上限 3000 RPM，留安全余量） |
-| `MOTOR_HOME_SPEED_MMPS` | 10.0 | mm/s | 归零/行间返回的堵转搜索速度（三轴共用） |
+| `MOTOR_HOME_SPEED_MMPS` | 10.0 | mm/s | 归零的堵转搜索速度（三轴共用） |
 | `MOTOR_PROBE_SPEED_MMPS` | 5.0 | mm/s | 扫描起始 Z 对刀（接触下降）速度；要慢以减小触停过冲与样品压入量 |
 
 **速度换算公式**：
@@ -307,30 +307,24 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 ```cpp
 // 搜索期间固件轮询驱动器相电流(0x27),超阈值即判堵转停车;
 // 驱动器自身堵转保护(参数17/19/20,默认需顶住 2s 才触发)只作兜底,须保持开启
-#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端/行间返回
-#define MOTOR_PROBE_STALL_CURRENT_MA 250  // Z 对刀(接触样品)专用相电流阈值(mA)
+#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端
+#define MOTOR_PROBE_STALL_CURRENT_MA 150  // Z 对刀(接触样品)专用相电流阈值(mA)
 #define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
 #define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
-#define MOTOR_RETURN_APPROACH_MM    5.0f  // 行间返回两段式的慢速段起点(距零点 mm)
-#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行间返回搜索顶过零点的余量(mm)
-#define SCAN_RETURN_DEBUG          0      // 行间返回搜索逐行播报(标定/排查用,平时 0)
 ```
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `MOTOR_STALL_CURRENT_MA` | 800 | mA | 相电流阈值：归零寻端 / 行间返回。⚠ 需实测标定（高于正常走行电流、低于顶住端点的电流），步骤见 README「堵转电流阈值标定」 |
-| `MOTOR_PROBE_STALL_CURRENT_MA` | 250 | mA | Z 对刀（接触样品）专用阈值，经 `searchTo` 按次传入；对刀接触电流通常低于顶端点电流，故单列标定 |
+| `MOTOR_STALL_CURRENT_MA` | 800 | mA | 相电流阈值：归零寻端。⚠ 需实测标定（高于正常走行电流、低于顶住端点的电流），步骤见 README「堵转电流阈值标定」 |
+| `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | mA | Z 对刀（接触样品）专用阈值，经 `searchTo` 按次传入；对刀接触电流通常低于顶端点电流，故单列标定 |
 | `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 搜索期间 0x27 轮询间隔 |
 | `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 连续超阈次数确认，抗单次电流尖峰 |
 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 起步加速段忽略窗，避免启动冲击电流误判 |
 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 0x27 连读失败上限，超过即中止搜索（拒绝盲推） |
 | `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 120 / Y 95 / Z 206 mm） |
-| `MOTOR_RETURN_APPROACH_MM` | 5.0 | mm | 行间返回段 1 终点（距零点），此前以扫描速度快跑 |
-| `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 行间返回搜索顶过零点的余量：让驱动器"够不到目标"从而持续顶住、电流维持 → 可判堵转。**不是位置余量** |
-| `SCAN_RETURN_DEBUG` | 0 | — | 置 1 时行间返回逐行打印命中/未命中明细 |
 
 ### 9.2 启动与诊断参数
 
@@ -383,7 +377,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 系统**不使用物理限位开关**，坐标零点由 `home` 命令的**物理堵转寻端**建立：
 
-1. `home`：Z 正向 / X 负向 / Y 正向依次搜索堵转端点（相电流判据，速度缺省 10mm/s，可选 `speed` 参数覆盖）；Z/X 命中点即定义为 0；Y 轴为双向轴，命中点定义为 +75mm，再退回 75mm 到软件零点
+1. `home`：X 负向 / Y 正向 / Z 正向**三轴同时**搜索堵转端点（相电流判据，速度缺省 10mm/s，可选 `speed` 参数覆盖）；X/Z 命中点即定义为 0；Y 轴为双向轴，命中点定义为 +75mm，再退回 75mm 到软件零点
 2. 归零后坐标系：X ∈ [0, 平台X]、Y ∈ [±平台Y]（中位零点）、Z ∈ [−平台Z, 0]（顶部为零点）
 3. 每次移动前计算目标位置 = 当前位置 + 位移量，钳位到上述范围；超出部分截断，电机在边界停止
 
@@ -512,15 +506,12 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机参数 | `MOTOR_PROBE_SPEED_MMPS` | 5.0 | mm/s | 推荐值 |
 | 电机参数 | `MOTOR_MOVE_MODE` | 0x02 | hex | 固定 |
 | 搜索判定 | `MOTOR_STALL_CURRENT_MA` | 800 | mA | **必标定** |
-| 搜索判定 | `MOTOR_PROBE_STALL_CURRENT_MA` | 250 | mA | **必标定** |
+| 搜索判定 | `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | mA | **必标定** |
 | 搜索判定 | `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 性能调优 |
 | 搜索判定 | `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 性能调优 |
 | 搜索判定 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 性能调优 |
 | 搜索判定 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 性能调优 |
 | 搜索判定 | `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 推荐值 |
-| 搜索判定 | `MOTOR_RETURN_APPROACH_MM` | 5.0 | mm | 推荐值 |
-| 搜索判定 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 推荐值 |
-| 搜索判定 | `SCAN_RETURN_DEBUG` | 0 | — | 诊断 |
 | 启动/诊断 | `MOTOR_SETTLE_MS` | 150 | ms | 固定 |
 | 启动/诊断 | `MOTOR_BOOT_DELAY_MS` | 2000 | ms | 固定 |
 | 启动/诊断 | `MOTOR_RECHECK_MS` | 5000 | ms | 固定 |

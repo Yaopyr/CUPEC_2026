@@ -64,9 +64,9 @@ public:
     void moveRelative(long pulses);
 
     // 搜索移动:朝 targetPulses 方向持续运动,期间以相电流(0x27)阈值判堵转,命中即停。
-    // 归零寻端/扫描对刀/行间返回用。结果用 searchHit() 取:true=堵转命中;
+    // 归零寻端/扫描对刀用。结果用 searchHit() 取:true=堵转命中;
     // false=到达搜索终点(未命中)/被停止/故障(未使能、离线、命令被拒)。
-    // announce=false 静默命中/未命中明文行(行间返回每行都搜,不能逐行刷屏)
+    // announce=false 静默命中/未命中明文行(批量搜索场景避免逐行刷屏;当前调用方均用默认 true)
     // stallMa=本次搜索的堵转相电流阈值(mA),默认归零/返回的通用阈值;
     // 扫描对刀接触样品力度不同,传 MOTOR_PROBE_STALL_CURRENT_MA
     void searchTo(long targetPulses, bool announce = true, int stallMa = MOTOR_STALL_CURRENT_MA);
@@ -113,7 +113,7 @@ private:
     int     _lastSearchMa;         // 最近一次读到的相电流(mA,-1=未读到)
     int     _searchStallMa;        // 本次搜索的堵转阈值(mA),searchTo 入参,默认通用阈值
     unsigned long _lastCurrentPollMs;
-    bool    _searchAnnounce;       // 搜索收尾打印明文行(false=行间返回静默)
+    bool    _searchAnnounce;       // 搜索收尾打印明文行(false=静默)
 
     // ---- 坐标换算 ----
     int32_t _softToDriver(long s) const;

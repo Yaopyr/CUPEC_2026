@@ -37,7 +37,6 @@ Scanner::Scanner()
     , _totalLines(0)
     , _dwellStartMs(0)
     , _settleStartMs(0)
-    , _fastReturnStage(0)
     , _lastFieldValue(NAN)
     , _lastFieldValueBx(NAN)
     , _lastFieldUpdateMs(0)
@@ -205,55 +204,23 @@ void Scanner::update()
         // 慢速轴走完后等150ms让快速轴电机机械振荡衰减再反转，避免三声连续冲击
         if (millis() - _settleStartMs >= SETTLE_MS)
         {
-            // 线扫描与点扫描统一：快速轴两段式返回零点，下一行重新正向扫描
-            // (单向扫描消除蛇形锯齿，返回期间不采集数据)
-            // 段1:扫描速度跑到距零点 MOTOR_RETURN_APPROACH_MM;
-            // 段2:慢速堵转搜索压向零点,顶过 MOTOR_RETURN_MARGIN_MM——压住硬端点即判"已到零点"
+            // 线扫描与点扫描统一：快速轴以扫描速度直接跑回零点，下一行重新正向扫描
+            // (单向扫描消除蛇形锯齿,返回期间不采集数据)。
+            // 原两段式的"慢速堵转搜索压向端点/重锚零点"已删除——不再每行减速触底,
+            // 回零精度由驱动器闭环与到位校验保证
+            _fast()->setSpeed(_speed);
+            _fast()->moveTo(0);
             _phase = PHASE_FAST_RETURN;
-            long approach = _mmToSteps(MOTOR_RETURN_APPROACH_MM, _fastSpm());
-            if (_fast()->getPosition() > approach)
-            {
-                _fast()->setSpeed(_speed);
-                _fast()->moveTo(approach);
-                _fastReturnStage = 0;
-            }
-            else
-            {
-                // 行太短(终点就在慢速段内):跳过段1直接慢搜索
-                _fast()->setSpeed(MOTOR_HOME_SPEED_MMPS);
-                _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()), SCAN_RETURN_DEBUG);
-                _fastReturnStage = 1;
-            }
         }
         break;
 
-    // PHASE_FAST_RETURN: 两段式回零的段间推进,期间不采集数据。
-    // 段2 堵转命中 → 端点即零点,setPosition(0) 重锚(消除逐行累积漂移);
-    // 未命中(零点在自由空间) → 修正退回顶过的余量。
-    // 命中条件=硬端点落在搜索带 (-MOTOR_RETURN_MARGIN_MM, +MOTOR_RETURN_APPROACH_MM] 内:
-    // 起点压在端点上(x0=0 / y0=-端点)才命中,起点离端点 >2mm 走修正
+    // PHASE_FAST_RETURN: 等待快速轴跑回零点(期间不采集数据)。
+    // 到位后先等机械稳定再反转方向,避免未停稳就开始正转记录数据
     case PHASE_FAST_RETURN:
         if (!_fast()->isMoving())
         {
-            if (_fastReturnStage == 0)
-            {
-                _fast()->setSpeed(MOTOR_HOME_SPEED_MMPS);
-                _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()), SCAN_RETURN_DEBUG);
-                _fastReturnStage = 1;
-            }
-            else if (_fastReturnStage == 1 && !_fast()->searchHit())
-            {
-                _fast()->setSpeed(_speed);
-                _fast()->moveTo(0);
-                _fastReturnStage = 2;
-            }
-            else
-            {
-                if (_fastReturnStage == 1) _fast()->setPosition(0);  // 压住端点 → 重定义零点
-                // 等待机械稳定后再反转方向，避免未完全归零就开始正转记录数据
-                _settleStartMs = millis();
-                _phase = PHASE_FAST_RETURN_SETTLE;
-            }
+            _settleStartMs = millis();
+            _phase = PHASE_FAST_RETURN_SETTLE;
         }
         break;
 
@@ -281,7 +248,7 @@ void Scanner::update()
 
     case PHASE_LINE_FAST:
         {
-            // 快速轴回零单向扫描：始终正向采集，行间由 PHASE_FAST_RETURN 两段式返回(段1快跑+段2堵转搜索)
+            // 快速轴回零单向扫描：始终正向采集，行间由 PHASE_FAST_RETURN 跑回零点(不采样)
             // 基于位置的追赶采样：每帧 while(true) 追赶所有已被电机越过的网格位置，
             // 确保每个 _fastStepSize 网格点都有数据，不依赖定时器也不遗漏
             //
@@ -327,32 +294,16 @@ void Scanner::update()
         break;
 
     // ==================== 物理归零(home 命令) ====================
-    // 执行顺序 Z 正向 → X 负向 → Y 正向(含退让);每段命中后设定坐标,未命中由 _homeFail 收尾
-    // Z 先归零:探头先升到顶,之后 X/Y 水平移动不会刮蹭样品
-    case PHASE_HOME_Z:
-        if (!_z->isMoving())
-        {
-            if (!_z->searchHit()) { _homeFail('Z'); break; }
-            _z->setPosition(0);
-            _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX));
-            _phase = PHASE_HOME_X;
-        }
-        break;
-
-    case PHASE_HOME_X:
-        if (!_x->isMoving())
+    // 三轴同时做堵转搜索(总时长=最慢一轴,不再逐轴等待);全部停稳后统一判定与设坐标,
+    // 任一段未命中由 _homeFail 收尾。⚠ 水平移动不再等 Z 先抬顶——归零前须确认探针不会与样品干涉
+    case PHASE_HOME_ALL:
+        if (!_x->isMoving() && !_y->isMoving() && !_z->isMoving())
         {
             if (!_x->searchHit()) { _homeFail('X'); break; }
-            _x->setPosition(0);
-            _y->searchTo(_y->getPosition() + _mmToSteps(_platformY + MOTOR_HOME_MARGIN_MM, _stepsPerMmY));
-            _phase = PHASE_HOME_Y;
-        }
-        break;
-
-    case PHASE_HOME_Y:
-        if (!_y->isMoving())
-        {
             if (!_y->searchHit()) { _homeFail('Y'); break; }
+            if (!_z->searchHit()) { _homeFail('Z'); break; }
+            _x->setPosition(0);
+            _z->setPosition(0);   // Z 顶止点 = 0
             // 堵转点定义为 +Y_HOME_OFFSET_MM,再退回 75mm 到零点
             _y->setPosition(_mmToSteps(Y_HOME_OFFSET_MM, _stepsPerMmY));
             _y->moveTo(0);
@@ -425,7 +376,7 @@ bool Scanner::isScanning() const
 
 bool Scanner::_isHoming() const
 {
-    return _phase >= PHASE_HOME_X && _phase <= PHASE_HOME_Z;
+    return _phase >= PHASE_HOME_ALL && _phase <= PHASE_HOME_Y_BACKOFF;
 }
 
 float Scanner::getProgress() const
@@ -626,6 +577,17 @@ void Scanner::_startLineScan(const String& cmd)
 
 void Scanner::_cmdHome(float speedMmps)
 {
+    // 前置在线检查:离线轴的运动命令会被静默跳过(软件坐标还会被写成搜索目标值),
+    // 并行归零下更要等其余轴搜完(12~21s)才报"未检测到堵转"——先查后动,失败原因一目了然
+    if (!_x->isOnline() || !_y->isOnline() || !_z->isOnline())
+    {
+        Serial.printf("ERROR: 归零中止:%s%s%s轴电机离线 — 等待自动重探测(每5s)或检查接线后再试\n",
+                      _x->isOnline() ? "" : "X ", _y->isOnline() ? "" : "Y ", _z->isOnline() ? "" : "Z ");
+        Serial0.printf("ERROR: 归零中止:%s%s%s轴电机离线 — 等待自动重探测(每5s)或检查接线后再试\n",
+                       _x->isOnline() ? "" : "X ", _y->isOnline() ? "" : "Y ", _z->isOnline() ? "" : "Z ");
+        return;
+    }
+
     _x->stop();
     _y->stop();
     _z->stop();
@@ -643,8 +605,11 @@ void Scanner::_cmdHome(float speedMmps)
     _y->enable();
     _z->enable();
 
-    // 物理归零:Z 正向搜索至堵转(探头先升到顶) → setPosition(0);后续 X/Y/Y_BACKOFF 由状态机接力
-    _phase = PHASE_HOME_Z;
+    // 物理归零:三轴同时开始堵转搜索(总时长=最慢一轴);坐标设定与 Y 退让由状态机在
+    // PHASE_HOME_ALL 全部停稳后统一执行
+    _phase = PHASE_HOME_ALL;
+    _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX));
+    _y->searchTo(_y->getPosition() + _mmToSteps(_platformY + MOTOR_HOME_MARGIN_MM, _stepsPerMmY));
     _z->searchTo(_z->getPosition() + _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
 }
 
