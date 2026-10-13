@@ -249,12 +249,12 @@ void loop()
 
         if (isnan(rawB) || isnan(rawBx))
         {
-            // 异常通道保留上次有效值（空闲显示用），不更新对应滤波器
+            // 异常通道保留上次有效值（仅 OLED 显示与滤波器用），不更新对应滤波器
             if (now - lastSensorErrorTime > 1000)
             {
-                Serial.printf("WARNING: Sensor read failed (B=%s BX=%s) — keeping last valid value\n",
+                Serial.printf("WARNING: Sensor read failed (B=%s BX=%s) — 该通道数据行输出 ERR,OLED 保持上次有效值\n",
                               isnan(rawB) ? "nan" : "ok", isnan(rawBx) ? "nan" : "ok");
-                Serial0.printf("WARNING: Sensor read failed (B=%s BX=%s) — keeping last valid value\n",
+                Serial0.printf("WARNING: Sensor read failed (B=%s BX=%s) — 该通道数据行输出 ERR,OLED 保持上次有效值\n",
                                isnan(rawB) ? "nan" : "ok", isnan(rawBx) ? "nan" : "ok");
                 lastSensorErrorTime = now;
             }
@@ -318,13 +318,22 @@ void loop()
         if (now - lastTransmitTime >= DATA_SEND_INTERVAL_MS)
         {
             lastTransmitTime = now;
-            transmitData(filteredField, filteredFieldBx, noiseEnabled, runtimeSec);
+            // 有效性以最新原始值为准:filteredField* 只在有效时更新(见采样段),永远不是 NaN,
+            // 直接传它会让故障通道一直重复"上次有效值"(初值 0.0 还会显示成 B=0.000Gs),上位机看不出异常。
+            // 传 NAN → transmitData 走 ERR 分支,protocol.py 解析为 nan(README §3.4 早已声明该格式)
+            transmitData(isnan(rawFieldLatest) ? NAN : filteredField,
+                         isnan(rawFieldLatestBx) ? NAN : filteredFieldBx,
+                         noiseEnabled, runtimeSec);
         }
 
         if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
         {
             lastDisplayTime = now;
-            display.update(runtimeSec, filteredField, filteredFieldBx, noiseEnabled, filter.getWindowSize());
+            // 同上:无效通道传 NAN,OLED 显示 "--" 而不是冻结的旧值(初值 0.0 会显示成 0.00)
+            display.update(runtimeSec,
+                           isnan(rawFieldLatest) ? NAN : filteredField,
+                           isnan(rawFieldLatestBx) ? NAN : filteredFieldBx,
+                           noiseEnabled, filter.getWindowSize());
         }
     }
 }

@@ -511,14 +511,18 @@ void Scanner::_pushOutput(const String& data)
 {
     if (_outputCount >= _bufSize)
     {
+        // 溢出:计数 + 仅在本轮扫描第一次溢出时打印一次。
+        // 原实现把打印放在成功入队路径上用 `_overflowCount == 1` 判首次:
+        // 首次溢出后每一次成功入队(扫描期间 ≈100 条/s)都会重打两行,
+        // 把 Serial0(115200) 的带宽吃光——正是要修的刷屏类问题
         _overflowCount++;
+        if (_overflowCount == 1)
+        {
+            // 首次溢出：缓冲区已满,直接写串口报警(不经环形缓冲区)
+            Serial.println("WARNING: Ring buffer overflow — data loss");
+            Serial0.println("WARNING: Ring buffer overflow — data loss");
+        }
         return;
-    }
-    if (_overflowCount == 1)
-    {
-        // 首次溢出：缓冲区已满,直接写串口报警(不经环形缓冲区)
-        Serial.println("WARNING: Ring buffer overflow — data loss");
-        Serial0.println("WARNING: Ring buffer overflow — data loss");
     }
     _outputBuffer[_outputHead] = data;
     _outputHead = (_outputHead + 1) % _bufSize;
@@ -590,6 +594,9 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     _currentLine = 0;
     _pointScan = !isLineScan;
     _lineScanActive = isLineScan;
+    // 溢出计数属于本轮扫描:上一轮若被 stop 打断(_cmdStop 不走 _completeScan)会残留 ≥1,
+    // 不清零则本轮"首次溢出"判不成立、告警被静默吞掉
+    _overflowCount = 0;
 
     _liftMm = pz;  // 提离距离:Z 对刀接触样品后正向退回该距离
 

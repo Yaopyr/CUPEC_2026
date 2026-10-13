@@ -25,6 +25,11 @@
 static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
               "ADC_FSR_VOLTAGE mismatch — expected ~1.024V for GAIN_FOUR");
 
+// ADS1115 饱和告警节流间隔(ms):同一路首次立即打印(带定位提示),之后最短该间隔一条。
+// 不节流时:两通道 475SPS 交替读 ≈4.8ms/帧 → 单路饱和刷出约 200 条/s(≈9kB/s),
+// 会淹没上位机日志并掩盖真正有用的告警
+#define ADC_SAT_WARN_INTERVAL_MS  2000
+
 // ==================== TMR265x ====================
 // 有效灵敏度 = 传感器固有灵敏度(mV/V/Gs) × 供电电压(V) = 3.3 mV/V/Gs × 3.3V = 10.89 mV/Gs
 // 不同型号：TMR2652D ~3.3, TMR2651D ~1.5

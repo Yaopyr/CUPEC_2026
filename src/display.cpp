@@ -47,8 +47,15 @@ void Display::update(unsigned long runtimeSec, float fieldB, float fieldBx, bool
 
     _oled->setTextSize(2);
     _oled->setCursor(0, 18);
-    if (fieldB >= 0) _oled->print(F(" "));
-    _oled->print(fieldB, 2);
+    if (isnan(fieldB))
+    {
+        _oled->print(F("--"));  // 读数无效(如饱和/掉线)如实显示,不显示冻结的旧值
+    }
+    else
+    {
+        if (fieldB >= 0) _oled->print(F(" "));
+        _oled->print(fieldB, 2);
+    }
     _oled->setTextSize(1);
     _oled->setCursor(82, 24);
     _oled->print(F(" Gs"));
