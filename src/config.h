@@ -111,6 +111,14 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
 #define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
+#define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 行间返回重锚判定容差(mm):堵转搜索命中点离零点超过该值,
+                                          // 判为"返回途中卡阻"而非止点 → 不重锚并告警(防零点静默错位)。
+                                          // 须大于顶入深度的逐行离散(10mm/s 下约 0.6mm),否则每行都不重锚
+#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行间返回目标顶过零点的余量(mm):让驱动器"够不到目标"从而持续顶住,
+                                          // 相电流才涨得起来 → 判堵转(与归零同一判据,原理同 MOTOR_HOME_MARGIN_MM;
+                                          // 实测顶住时 1393~1779mA≫阈值 800mA)。
+                                          // ⚠ 去掉余量=判据失效:目标是"归零压到的那个深度"时驱动器顶到位就停,
+                                          // 电流涨不上阈值,判不出堵转 → 只能等 2×预估时长+2s 超时(实测卡 20 余秒)
 #define MOTOR_SETTLE_MS           150     // 急停/换向后等机械停稳再读位置(ms),test1 REVERSE_SETTLE_MS 同款
 #define MOTOR_BOOT_DELAY_MS       2000    // 上电后等驱动器就绪的延时:不留的话首轮在线检测必然全部超时
 #define MOTOR_RECHECK_MS          5000    // 离线轴重探测间隔(每次只轮转探测一个轴)

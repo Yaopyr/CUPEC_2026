@@ -22,7 +22,10 @@
 //     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
 //     → PHASE_STEP_SLOW  慢速轴前进一行
 //     → PHASE_SETTLE   等待 150ms 机械稳定
-//     → PHASE_FAST_RETURN 快速轴以扫描速度跑回零点（不采样；原"减速+堵转搜索压向端点"已删除）
+//     → PHASE_FAST_RETURN 快速轴以扫描速度跑回零点（堵转搜索，不采样；目标越过零点
+//                          MOTOR_RETURN_MARGIN_MM——驱动器够不到才会持续顶住、相电流才涨得起来）：
+//                          命中(顶住止点) → 把该处重锚为零点，消除逐行累积漂移；
+//                          未命中(零点在自由空间) → 顶过后退回零点
 //     → PHASE_FAST_RETURN_SETTLE 等待 150ms 机械稳定再反转 → 循环
 //     → PHASE_COMPLETE 扫描完成，释放 X/Y（Z 保持使能锁定）；DONE 前可能先发 SCAN,OVERFLOW
 //
@@ -57,7 +60,7 @@ enum ScanPhase
     PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
     PHASE_STEP_SLOW,   // 慢速轴前进一行
     PHASE_SETTLE,             // 慢速轴走完后等待 150ms 机械振荡衰减
-    PHASE_FAST_RETURN,        // 快速轴以扫描速度跑回零点（不采样）
+    PHASE_FAST_RETURN,        // 快速轴跑回零点(不采样):目标越过零点的堵转搜索,命中重锚/未命中退回
     PHASE_FAST_RETURN_SETTLE, // 快速轴归零后等待 150ms 机械稳定再反转，避免未归零就正转
     PHASE_LINE_FAST,          // 快速轴连续正向移动 + 位置追赶采样（仅线扫）
     PHASE_COMPLETE,           // 扫描完成
@@ -142,6 +145,9 @@ private:
 
     unsigned long _settleStartMs;
     static const unsigned long SETTLE_MS = 150;
+
+    bool _returnCorrected;   // 行间返回:未命中(零点在自由空间)后的修正退回已发出
+    bool _returnHitLogged;   // 行间返回:本轮扫描首行的命中/未命中明细已打印(之后静默,避免逐行刷屏)
 
     long _nextLineSample;    // 线扫中下一个采样的网格快速轴位置（步数），纯软件计数器
 

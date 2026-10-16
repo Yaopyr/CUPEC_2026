@@ -37,6 +37,8 @@ Scanner::Scanner()
     , _totalLines(0)
     , _dwellStartMs(0)
     , _settleStartMs(0)
+    , _returnCorrected(false)
+    , _returnHitLogged(false)
     , _lastFieldValue(NAN)
     , _lastFieldValueBx(NAN)
     , _lastFieldUpdateMs(0)
@@ -204,23 +206,62 @@ void Scanner::update()
         // 慢速轴走完后等150ms让快速轴电机机械振荡衰减再反转，避免三声连续冲击
         if (millis() - _settleStartMs >= SETTLE_MS)
         {
-            // 线扫描与点扫描统一：快速轴以扫描速度直接跑回零点，下一行重新正向扫描
+            // 线扫描与点扫描统一：快速轴以扫描速度单程跑回零点，下一行重新正向扫描
             // (单向扫描消除蛇形锯齿,返回期间不采集数据)。
-            // 原两段式的"慢速堵转搜索压向端点/重锚零点"已删除——不再每行减速触底,
-            // 回零精度由驱动器闭环与到位校验保证
+            // 判到位用堵转搜索(与归零同一判据):零点就是归零时"顶住止点"的位置(见 PHASE_HOME_ALL),
+            // 纯 moveTo 要驱动器精确到达该压入点并回报到位标志,而顶住时误差永不清零、到位标志不来
+            // —— 只能等 2×预估时长+2s 超时(实测卡 20 余秒)。
+            // ⚠ 目标必须越过零点 MOTOR_RETURN_MARGIN_MM:驱动器够不到目标才会持续顶住,相电流才涨得起来
+            //   (归零靠 MOTOR_HOME_MARGIN_MM 同理,实测顶住时 1393~1779mA≫800mA);只顶到零点时顶到位就停,
+            //   电流涨不到阈值,判不出堵转。
+            // announce=首行播报:命中/未命中明细是阈值标定与现场排查的唯一正反馈,首行打一次,之后静默不刷屏
             _fast()->setSpeed(_speed);
-            _fast()->moveTo(0);
+            _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()), !_returnHitLogged);
+            _returnHitLogged = true;
+            _returnCorrected = false;
             _phase = PHASE_FAST_RETURN;
         }
         break;
 
-    // PHASE_FAST_RETURN: 等待快速轴跑回零点(期间不采集数据)。
+    // PHASE_FAST_RETURN: 等待快速轴跑回零点(期间不采集数据)。三种结局:
+    //   未命中(零点不在止点上,如扫描起点停在行程中间)= 搜索顶过了 2mm → 退回零点再收尾
+    //   命中(顶住止点)→ 该处就是零点,重锚(逐行消除累积漂移)
+    //   其余(途中卡阻 / 相电流读失败中止 / 超时兜底)→ 位置对不上就只告警,绝不静默改零点
     // 到位后先等机械稳定再反转方向,避免未停稳就开始正转记录数据
     case PHASE_FAST_RETURN:
         if (!_fast()->isMoving())
         {
-            _settleStartMs = millis();
-            _phase = PHASE_FAST_RETURN_SETTLE;
+            if (!_fast()->searchHit() && !_returnCorrected && _fast()->getPosition() <= 0)
+            {
+                // 未命中 + 位置已越过零点 = 零点在自由空间(搜索真的走到了越过零点的目标):
+                // 退回零点。自由空间里纯 moveTo 必到位,不会卡。
+                // (位置没越过零点的未命中是中止/超时兜底,不在这里修正 —— 落到下面告警,别白跑一趟顶压)
+                _fast()->setSpeed(_speed);
+                _fast()->moveTo(0);
+                _returnCorrected = true;
+            }
+            else
+            {
+                long off = _fast()->getPosition();
+                if (off < 0) off = -off;
+                if (off <= _mmToSteps(MOTOR_RETURN_ANCHOR_TOL_MM, _fastSpm()))
+                {
+                    // 只有"顶住止点命中"才重锚:自由空间到点没有绝对物理基准,重锚会把驱动器
+                    // 每次到位的残余误差逐行累加(零点静默走位)
+                    if (_fast()->searchHit()) _fast()->setPosition(0);
+                }
+                else
+                {
+                    // 命中点离零点过远=返回途中卡阻;未命中却停在远处=相电流读失败中止/超时兜底。
+                    // 两种情况都不能静默改零点(后果链见 PHASE_HOME_ALL 注释),只告警
+                    Serial.printf("WARNING: 快速轴返回未到零点(距%.2fmm,命中=%d),未重锚 — 本行起点可疑,建议停止后重新归零\n",
+                                  _stepsToMm(off, _fastSpm()), _fast()->searchHit() ? 1 : 0);
+                    Serial0.printf("WARNING: 快速轴返回未到零点(距%.2fmm,命中=%d),未重锚\n",
+                                   _stepsToMm(off, _fastSpm()), _fast()->searchHit() ? 1 : 0);
+                }
+                _settleStartMs = millis();
+                _phase = PHASE_FAST_RETURN_SETTLE;
+            }
         }
         break;
 
@@ -253,23 +294,25 @@ void Scanner::update()
             // 确保每个 _fastStepSize 网格点都有数据，不依赖定时器也不遗漏
             //
             // 现场值过期保护：若传感器超过 FIELD_TIMEOUT_MS 未更新（如 NAN 跳过），
-            // 暂停发射等待传感器恢复，避免过期值污染多个网格点
-            if (millis() - _lastFieldUpdateMs > FIELD_TIMEOUT_MS)
-                break;
-
-            long curFast = _fast()->getPosition();
-            while (true)
+            // 暂停发射等待传感器恢复，避免过期值污染多个网格点。
+            // ⚠ 只包住发射:原先在此处直接 break 会把下面的行末判定一并跳过 —— 两路全 NAN 时
+            // 快速轴跑完一行就卡在行末,状态机不再推进(慢速轴不步进、下一行也不开始)
+            if (millis() - _lastFieldUpdateMs <= FIELD_TIMEOUT_MS)
             {
-                if (curFast < _nextLineSample) break;
-
-                // 成对快照:追赶跳点时同一拍的两个通道值一起复用,禁止跨拍拼配
-                _emitData(true, _nextLineSample, _lastFieldValue, _lastFieldValueBx);
-                _nextLineSample += _fastStepSize;
-
-                if (_nextLineSample > _totalFastSteps)
+                long curFast = _fast()->getPosition();
+                while (true)
                 {
-                    _nextLineSample = _totalFastSteps + 1;
-                    break;
+                    if (curFast < _nextLineSample) break;
+
+                    // 成对快照:追赶跳点时同一拍的两个通道值一起复用,禁止跨拍拼配
+                    _emitData(true, _nextLineSample, _lastFieldValue, _lastFieldValueBx);
+                    _nextLineSample += _fastStepSize;
+
+                    if (_nextLineSample > _totalFastSteps)
+                    {
+                        _nextLineSample = _totalFastSteps + 1;
+                        break;
+                    }
                 }
             }
 
@@ -548,6 +591,8 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     // 溢出计数属于本轮扫描:上一轮若被 stop 打断(_cmdStop 不走 _completeScan)会残留 ≥1,
     // 不清零则本轮"首次溢出"判不成立、告警被静默吞掉
     _overflowCount = 0;
+    // 同理:"首行返回播报"也属于本轮扫描,不清零则第二轮扫描的返回明细一行都不打
+    _returnHitLogged = false;
 
     _liftMm = pz;  // 提离距离:Z 对刀接触样品后正向退回该距离
 
