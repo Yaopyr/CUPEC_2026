@@ -93,7 +93,11 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 //   240 → 0.8ms/RPM(10mm/s=150RPM 仅 120ms,端点冲击大,易触发堵转/低压保护)
 //   200 → 2.8ms/RPM(150RPM 420ms,test1 现场验证值)
 #define MOTOR_ACCEL_LEVEL         200
-#define MOTOR_POS_POLL_MS         12      // 运动中实时位置轮询间隔(线扫追赶采样用)
+#define MOTOR_POS_POLL_MS         6       // 运动中实时位置轮询间隔(线扫追赶采样用)。
+                                          // 它就是线扫坐标新鲜度的决定量:刷新周期 ≈ 该值 + 一次读取耗时。
+                                          // 定长寄存器收齐即返后一次 0x32 只需 ~1ms,故 6ms 可达;
+                                          // 原 12ms 从来没达成过 —— 读取固定等满 MOTOR_FRAME_GAP_MS(20ms),
+                                          // 再叠加"状态轮询每圈独占",实测退化成 70~90ms(7~9 个网格点同值)
 #define MOTOR_STATUS_POLL_MS      30      // 到位标志轮询间隔
 #define MOTOR_UART_RX_TIMEOUT_MS  100     // 单次查询应答总超时(官方例程以 100ms 无数据判帧结束;test1 用 150ms 窗口)
 #define MOTOR_POS_TOL_PULSES      80      // 到位校验容差 0.1mm,超差报警
@@ -148,7 +152,10 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // test1 启动路径里没有它,故默认关闭;需要单独确认 MCU 侧串口时才临时开。
 #define MOTOR_BUS_LOOPBACK_TEST   0
 #define MOTOR_ACK_WINDOW_MS       150     // 命令应答观察窗口(test1 现场验证值;原 100ms 偏紧)
-#define MOTOR_FRAME_GAP_MS        20      // 帧结束判定:字节间隔超过该值即认为一帧读完(test1 同款)
+#define MOTOR_FRAME_GAP_MS        20      // 帧结束判定:字节间隔超过该值即认为一帧读完(test1 同款)。
+                                          // 只用于长度不定、可能粘其他帧的应答(命令 ACK 等);
+                                          // 0x32/0x3A/0x27 这类定长寄存器改按长度收齐即返(见 busReadReply),
+                                          // 否则每次读取固定耗掉这 20ms,位置轮询(6~12ms)永远排不上
 
 // ==================== 扫描平台 ====================
 // X: 100 × 800 = 80000脉冲 | Y: 75 × 800 = 60000脉冲 | Z: 186 × 800 = 148800脉冲
@@ -181,9 +188,25 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 
 // ==================== 系统定时 ====================
 #define DISPLAY_REFRESH_MS       200
+#define DISPLAY_REFRESH_SCAN_MS  500     // 扫描期间的显示刷新周期。一次全屏 1024B@400kHz ≈23ms 阻塞,
+                                         // 每 200ms 一次会在采样数据里留下 2~3 个重复点(约占 1~2%);
+                                         // 降到 500ms 后残留到千分之几,代价是扫描中进度刷新变慢
 #define DATA_SEND_INTERVAL_MS    100
-// 每轮 loop 最多向三通道发送多少条扫描数据。Serial0(硬件 UART@115200)一条约 3.4ms,
-// 不限量时一次泼出 256 条 = 近 1 秒不服务 USB CDC,主机侧无写超时的阻塞写会永久挂住
+// 扫描数据是否也发 UART0(Serial0,硬件串口 @115200)。默认 1 = 发:
+// 上位机可能连的就是 UART0 —— 开发板上插一根 USB 线会同时出现 "USB CDC" 与 "USB-UART 桥(UART0)"
+// 两个 COM 口,上位机的串口下拉框不区分二者,而空闲状态行两个口都有、看起来都"连上了"。
+// 关掉它会表现成"扫描时图表全空、日志却还有空闲读数"(2026-10-16 踩过)。
+// 该开关只留给"UART0 确实没接设备、要省一点主循环时间"的场合;省阻塞的正确手段是下面的 TX 环形缓冲。
+// 日志/告警/搜索明细行不受此开关影响。
+#define SERIAL0_SCAN_DATA        1
+// UART0 发送环形缓冲(字节)。有空间时 println 立即返回,不再每条 SCAN 行阻塞 4.4ms(每圈最多 8 条 = 24ms);
+// 环满时仍是阻塞等待、不丢字节(IDF 用 portMAX_DELAY),与旧行为同语义,只是多了约 178ms 余量。
+// ⚠ 必须大于 128:HardwareSerial 把 ≤128 当成"不要环形缓冲"而静默退回 FIFO 路径
+// ⚠ 绝不能给 Serial1(电机总线)装环 —— flush() 只看硬件 FIFO,装了环就不再保证命令已上线
+#define SERIAL0_TX_BUFFER_SIZE   2048
+// 每轮 loop 最多向启用通道发送多少条扫描数据。仍限量,避免一次把环形缓冲泼出去后长时间不服务
+// USB CDC(CDC 写是阻塞的,主机侧无限期阻塞写会与之互相等成死锁)。
+// 一条 SCAN 行约 51 字节 @115200 ≈ 4.4ms(旧注释的 3.4ms 是按 39 字节的状态行算的)
 #define MAX_TX_PER_LOOP          8
 
 #endif

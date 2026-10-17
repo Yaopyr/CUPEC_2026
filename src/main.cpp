@@ -67,6 +67,10 @@ static void processIncomingCommand(const String& cmd)
 void setup()
 {
     Serial.begin(115200);
+    // UART0 是上位机可能连的那个 COM 口(板载 USB-UART 桥)。先装 TX 环形缓冲再 begin():
+    // 有空间时 println 立即返回,扫描数据每圈最多 8 条 × 4.4ms 的阻塞写就没了;
+    // 环满仍阻塞不丢字节(与旧行为同语义),约 178ms 余量。详见 config.h 的 SERIAL0_TX_BUFFER_SIZE
+    Serial0.setTxBufferSize(SERIAL0_TX_BUFFER_SIZE);  // 必须在 begin() 之前
     Serial0.begin(115200, SERIAL_8N1, 44, 43);  // UART0 硬件串口 (COM口)
     delay(500);  // USB CDC 枚举等待
 
@@ -277,17 +281,20 @@ void loop()
         motorZ.update();
     }
 
-    // 扫描数据发送（环形缓冲区 → Serial + Serial0 + WiFi）
-    // 每轮 loop 限量发 MAX_TX_PER_LOOP 条,不要一次把整个环形缓冲泼出去:
-    // Serial0(硬件 UART @115200)一条约 3.4ms,256 条就是近 1 秒不服务 USB CDC ——
-    // 而 USB CDC 的写是阻塞的,主机侧若是无限期的阻塞写就会和这里互相等成死锁
+    // 扫描数据发送（环形缓冲区 → Serial + WiFi；UART0 由 SERIAL0_SCAN_DATA 决定）
+    // 每轮 loop 限量发 MAX_TX_PER_LOOP 条,不要一次把整个环形缓冲泼出去 ——
+    // USB CDC 的写是阻塞的,主机侧若无限期阻塞就会和这里互相等成死锁
     // (固件卡在 TX、不读 RX;主机卡在写、不读 RX)。摊到多轮里发,主循环保持响应。
+    // UART0 默认不发扫描数据:一条约 4.4ms 阻塞写 × 最多 8 条 = 24ms/圈,是主循环里最大的一块,
+    // 而本机 UART0 未接设备、USB/WiFi 已覆盖数据通道(日志行照发,不受该开关影响)。
     // 环形缓冲满了由 scanner 记溢出,状态机不受影响。
     for (int i = 0; i < MAX_TX_PER_LOOP && scanner.hasOutputData(); i++)
     {
         String data = scanner.popOutputData();
         Serial.println(data);
+#if SERIAL0_SCAN_DATA
         Serial0.println(data);
+#endif
         wifiServer.send(data.c_str());
     }
 
@@ -300,7 +307,9 @@ void loop()
             scanner.setFieldValue(rawFieldLatest, rawFieldLatestBx);
         scanner.update();
 
-        if (now - lastDisplayTime >= DISPLAY_REFRESH_MS)
+        // 扫描期间用更长的显示周期:一次全屏刷新 1024B@400kHz ≈23ms 阻塞,会把位置轮询挤到后面,
+        // 在采样数据里留下 2~3 个重复点(每 200ms 一次)。降到 DISPLAY_REFRESH_SCAN_MS 后残留到千分之几
+        if (now - lastDisplayTime >= DISPLAY_REFRESH_SCAN_MS)
         {
             lastDisplayTime = now;
             display.updateScan(scanner.getProgress(),

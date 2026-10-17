@@ -31,8 +31,17 @@ static void busSend(const uint8_t* buf, size_t len)
     Serial1.flush();
 }
 
-// 读一帧应答:字节间隔 > gapMs 判定帧结束,总超时 totalMs。返回字节数,0 = 无应答
-static size_t busReadReply(uint8_t* buf, size_t cap, uint32_t gapMs, uint32_t totalMs)
+// 读一帧应答。两种收尾方式(都以 totalMs 总超时兜底):
+//   frameLen > 0:该寄存器应答长度固定且调用方给了帧头(addr/func)—— 缓冲里出现**完整匹配帧**
+//     (帧尾 6B 已到)就返回,不再等满帧间隔。0x32 一次读取因此从 ~20.9ms 降到 ~1ms ——
+//     线扫位置轮询(MOTOR_POS_POLL_MS)靠这个才跑得动,否则坐标新鲜度退化成 70~90ms、
+//     7~9 个 0.1mm 网格点被打上同一个值。
+//     用"匹配帧"而不是"收够 N 字节":共用总线上可能粘着残留帧,按字节数收会在残留帧上提前截断。
+//   frameLen == 0:字节间隔 > gapMs 判定帧结束(命令应答等长度不定、可能粘多帧的场景,维持原行为)。
+// ⚠ 仍建议调用方先 busDrain():匹配帧之前的"同地址同功能码旧帧"同样会抢先匹配(协议无序号)。
+// 返回字节数,0 = 无应答
+static size_t busReadReply(uint8_t* buf, size_t cap, uint32_t gapMs, uint32_t totalMs,
+                           uint8_t addr = 0, uint8_t func = 0, size_t frameLen = 0)
 {
     size_t n = 0;
     uint32_t tStart = millis(), tLast = millis();
@@ -42,6 +51,14 @@ static size_t busReadReply(uint8_t* buf, size_t cap, uint32_t gapMs, uint32_t to
         {
             buf[n++] = (uint8_t)Serial1.read();
             tLast = millis();
+        }
+        if (frameLen > 1)
+        {
+            for (size_t i = 0; i + frameLen <= n; i++)
+            {
+                if (buf[i] == addr && buf[i + 1] == func && buf[i + frameLen - 1] == 0x6B)
+                    return n;
+            }
         }
         if (n > 0 && millis() - tLast >= gapMs) break;
     }
@@ -56,8 +73,13 @@ static size_t busReadReply(uint8_t* buf, size_t cap, uint32_t gapMs, uint32_t to
 static void busDrain()
 {
     if (!Serial1.available()) return;
+    // 清残留只丢不要的字节,不必等满 MOTOR_FRAME_GAP_MS 判帧:窗口收到 3ms/5ms,
+    // 最坏 5×5=25ms(原 5×25=125ms)。丢弃的帧被截断无所谓 —— 我们要的应答在发送命令之后才到
+    // (真漏掉一帧也只是下一次读取匹配不上、优雅失败,轮询下一拍自会补上)
+    static const uint32_t DRAIN_GAP_MS = 3;
+    static const uint32_t DRAIN_WINDOW_MS = 5;
     uint8_t tmp[64];
-    for (int i = 0; i < 5 && busReadReply(tmp, sizeof(tmp), MOTOR_FRAME_GAP_MS, 25); i++) {}
+    for (int i = 0; i < 5 && busReadReply(tmp, sizeof(tmp), DRAIN_GAP_MS, DRAIN_WINDOW_MS); i++) {}
 }
 
 // 打印一帧原始应答(hex),无应答返回 false。用于区分"总线不通"与"收到但解析不了"
@@ -293,9 +315,10 @@ uint8_t Stepper::_sendExpectAck(const uint8_t* cmd, size_t len, uint8_t func)
 bool Stepper::_readStatusFlags(uint8_t& flags)
 {
     uint8_t c[3] = {_addr, 0x3A, 0x6B};
+    busDrain();  // 残留帧会占满 expect 字节,发送前先清(总线空闲时立即返回,不花时间)
     busSend(c, 3);
     uint8_t rx[24];
-    size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, MOTOR_UART_RX_TIMEOUT_MS);
+    size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, MOTOR_UART_RX_TIMEOUT_MS, _addr, 0x3A, 4);  // [addr][3A][flags][6B]
     for (size_t i = 0; i + 3 < n; i++)
     {
         if (rx[i] == _addr && rx[i + 1] == 0x3A && rx[i + 3] == 0x6B)
@@ -319,9 +342,10 @@ bool Stepper::_readArrived()
 int32_t Stepper::_readPosReg(uint8_t func)
 {
     uint8_t c[3] = {_addr, func, 0x6B};
+    busDrain();  // 残留帧会占满 expect 字节,发送前先清(总线空闲时立即返回,不花时间)
     busSend(c, 3);
     uint8_t rx[24];
-    size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, MOTOR_UART_RX_TIMEOUT_MS);
+    size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, MOTOR_UART_RX_TIMEOUT_MS, _addr, func, 8);  // [addr][func][符号][值4B][6B]
     for (size_t i = 0; i + 7 < n; i++)
     {
         if (rx[i] == _addr && rx[i + 1] == func && rx[i + 7] == 0x6B)
@@ -355,9 +379,10 @@ static const uint32_t CURRENT_RX_TIMEOUT_MS = 30;
 int Stepper::_readPhaseCurrent()
 {
     uint8_t c[3] = {_addr, 0x27, 0x6B};
+    busDrain();  // 残留帧会占满 expect 字节,发送前先清(总线空闲时立即返回,不花时间)
     busSend(c, 3);
     uint8_t rx[16];
-    size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, CURRENT_RX_TIMEOUT_MS);
+    size_t n = busReadReply(rx, sizeof(rx), MOTOR_FRAME_GAP_MS, CURRENT_RX_TIMEOUT_MS, _addr, 0x27, 5);  // [addr][27][电流2B][6B]
     for (size_t i = 0; i + 4 < n; i++)
     {
         if (rx[i] == _addr && rx[i + 1] == 0x27 && rx[i + 4] == 0x6B)
@@ -1080,7 +1105,16 @@ void Stepper::update()
         return;
     }
 
-    if (now - _lastStatusPollMs >= MOTOR_STATUS_POLL_MS)
+    // 状态(到位判定)与位置(线扫追赶采样的坐标新鲜度)两次轮询都到期时,按"谁超期更久"选一个,
+    // 与 _updateSearch 同一套。原实现是硬优先级 if / else if:只要循环一圈 ≥ MOTOR_STATUS_POLL_MS,
+    // 状态分支就每圈独占、位置分支永远轮不到 —— 实测位置 70~90ms 才刷一次,
+    // 线扫 7~9 个 0.1mm 网格点被打上同一个值。仍保持每次调用最多一次总线事务。
+    const unsigned long overdueSt  = now - _lastStatusPollMs;
+    const unsigned long overduePos = now - _lastPosPollMs;
+    const bool stDue  = overdueSt  >= MOTOR_STATUS_POLL_MS;
+    const bool posDue = overduePos >= MOTOR_POS_POLL_MS;
+
+    if (stDue && (!posDue || overdueSt * MOTOR_POS_POLL_MS > overduePos * MOTOR_STATUS_POLL_MS))
     {
         _lastStatusPollMs = now;
         uint8_t flags;
@@ -1103,8 +1137,10 @@ void Stepper::update()
                 _sawClear = true;
             }
         }
+        return;
     }
-    else if (now - _lastPosPollMs >= MOTOR_POS_POLL_MS)
+
+    if (posDue)
     {
         _lastPosPollMs = now;
         int32_t p;

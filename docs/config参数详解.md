@@ -241,7 +241,7 @@
 #define MOTOR_HOME_SPEED_MMPS     10.0f   // 归零堵转搜索速度(mm/s),三轴共用
 #define MOTOR_PROBE_SPEED_MMPS     5.0f   // 扫描起始 Z 对刀(接触下降)速度(mm/s)
 #define MOTOR_ACCEL_LEVEL         200     // 加减速档位:每(256-档)×50µs 变化 1RPM;0=直接启动(现场验证值)
-#define MOTOR_POS_POLL_MS         12      // 运动中实时位置轮询间隔(线扫追赶采样用)
+#define MOTOR_POS_POLL_MS         6       // 运动中实时位置轮询间隔(线扫追赶采样用;它决定线扫坐标新鲜度)
 #define MOTOR_STATUS_POLL_MS      30      // 到位标志轮询间隔
 #define MOTOR_UART_RX_TIMEOUT_MS  100     // 单次查询应答总超时
 #define MOTOR_POS_TOL_PULSES      80      // 到位校验容差 0.1mm,超差报警
@@ -289,7 +289,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
 | `MOTOR_ACCEL_LEVEL` | 200 | 档 | **驱动器内部加减速档位**：每 (256 − 档) × 50µs 速度变化 1RPM；200 → 2.8ms/RPM（150RPM 约 420ms，现场验证值）；0=直接启动（无加减速） |
-| `MOTOR_POS_POLL_MS` | 12 | ms | 运动中实时位置轮询间隔（线扫追赶采样用） |
+| `MOTOR_POS_POLL_MS` | 6 | ms | 运动中实时位置轮询间隔（线扫追赶采样用；它决定线扫坐标新鲜度：太长会让多个网格点配到同一个位置/同一个磁场值） |
 | `MOTOR_STATUS_POLL_MS` | 30 | ms | 到位标志轮询间隔 |
 | `MOTOR_UART_RX_TIMEOUT_MS` | 100 | ms | 单次查询应答总超时（官方例程以 100ms 无数据判帧结束） |
 | `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 到位校验容差，80 脉冲 = 0.1mm，超差报警 |
@@ -405,14 +405,20 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 ```cpp
 #define DISPLAY_REFRESH_MS       200
+#define DISPLAY_REFRESH_SCAN_MS  500     // 扫描期间的显示刷新周期(一次全屏 23ms 阻塞,太长会挤后位置轮询)
+#define SERIAL0_SCAN_DATA        1       // 扫描数据是否也发 UART0(上位机可能连的就是它,默认发)
+#define SERIAL0_TX_BUFFER_SIZE   2048    // UART0 发送环形缓冲(有空间时立即返回,环满仍阻塞不丢字节)
 #define DATA_SEND_INTERVAL_MS    100
 ```
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `DISPLAY_REFRESH_MS` | 200 | ms | OLED 显示刷新间隔（每秒 5 帧） |
+| `DISPLAY_REFRESH_MS` | 200 | ms | OLED 空闲显示刷新间隔（每秒 5 帧） |
+| `DISPLAY_REFRESH_SCAN_MS` | 500 | ms | 扫描期间的显示刷新周期：一次全屏 1024B@400kHz ≈23ms 阻塞，每 200ms 一次会在采样数据里留下 2~3 个重复点；降到 500ms 后残留到千分之几 |
+| `SERIAL0_SCAN_DATA` | 1 | — | 扫描数据是否也发 UART0：**默认 1（发）**。上位机可能连的就是 UART0（板载 USB-UART 桥），两个 COM 口的空闲状态行一样、看不出区别，关掉会表现成"扫描时图表全空、日志却还有空闲读数"。只留给"UART0 确实没接设备"的场合 |
+| `SERIAL0_TX_BUFFER_SIZE` | 2048 | 字节 | UART0 发送环形缓冲：有空间时 `println` 立即返回，扫描数据每圈最多 8×4.4ms 的阻塞写被吸收（≈178ms 余量）；环满仍是阻塞等待、不丢字节。⚠ 必须 >128（≤128 会被当成"不要环形缓冲"静默退回 FIFO）；⚠ 绝不能给 `Serial1` 装环（`flush()` 只看硬件 FIFO） |
 | `DATA_SEND_INTERVAL_MS` | 100 | ms | 普通模式下数据发送间隔（每秒 10 次） |
-| `MAX_TX_PER_LOOP` | 8 | 条 | 每轮 loop 最多向三通道发送的扫描数据条数（Serial0 一条约 3.4ms，不限量会饿死 USB CDC） |
+| `MAX_TX_PER_LOOP` | 8 | 条 | 每轮 loop 最多向启用通道发送的扫描数据条数（一条 SCAN 行约 51 字节 @115200 ≈4.4ms，不限量会饿死 USB CDC） |
 
 ### 主循环时序
 
@@ -501,7 +507,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机参数 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | mm/s | 限制 |
 | 电机参数 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | mm/s | 限制 |
 | 电机参数 | `MOTOR_ACCEL_LEVEL` | 200 | 档 | 推荐值（现场验证） |
-| 电机参数 | `MOTOR_POS_POLL_MS` | 12 | ms | 性能调优 |
+| 电机参数 | `MOTOR_POS_POLL_MS` | 6 | ms | 性能调优 |
 | 电机参数 | `MOTOR_STATUS_POLL_MS` | 30 | ms | 性能调优 |
 | 电机参数 | `MOTOR_UART_RX_TIMEOUT_MS` | 100 | ms | 性能调优 |
 | 电机参数 | `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 限制 |
