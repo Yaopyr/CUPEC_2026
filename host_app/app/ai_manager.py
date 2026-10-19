@@ -31,7 +31,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "3. 当用户提供扫描数据摘要时，记住你看到的只是统计摘要"
     "（极值、均值、标准差、分位数、降采样网格、截面与直方图），"
     "不是原始逐点数据；基于摘要做出判断，并明确说明结论的局限性与不确定性，"
-    "不要编造摘要中没有的细节。"
+    "不要编造摘要中没有的细节。\n"
+    "4. 系统有两路磁场：BZ 为主传感器（法向），BX 为新传感器（切向）；"
+    "摘要中的主字段默认指 BZ，引用数值时请注明 BZ/BX。"
 )
 
 DEFAULT_ANALYSIS_PROMPT = (
@@ -330,14 +332,16 @@ def _find_column(columns: dict, targets: tuple[str, ...]) -> Optional[str]:
 
 
 def build_csv_digest(columns: dict, file_path: str) -> dict:
-    """CSV 列数据 → 统计摘要（自动识别 X/Y/B 并附网格摘要）。"""
+    """CSV 列数据 → 统计摘要（自动识别 X/Y/BZ 并附网格摘要）。"""
     rows = len(next(iter(columns.values()))) if columns else 0
     digest = {
         "source": "csv",
         "file": Path(file_path).name,
         "rows": rows,
         "columns": {name: _column_stats(col) for name, col in columns.items()},
-        "value_column": _find_column(columns, ("B_corrected", "B")),
+        "channel": "BZ",
+        "value_column": _find_column(
+            columns, ("BZ_corrected", "BZ", "B_corrected", "B")),
         "field": None,
     }
 
@@ -383,6 +387,7 @@ def build_live_digest(data_store) -> Optional[dict]:
 
     digest = {
         "source": "live",
+        "channel": "BZ",
         "points": data_store.scan_count,
         "z_height": _r4(data_store.platform_config.z_mm),
         "baseline_enabled": bool(data_store.baseline_enabled),
@@ -499,11 +504,18 @@ if __name__ == "__main__":
     assert d["peak"]["value"] > d["valley"]["value"]
 
     cols = {
-        "X(mm)": xx.ravel(), "Y(mm)": yy.ravel(), "B(Gs)": grid.ravel(),
+        "X(mm)": xx.ravel(), "Y(mm)": yy.ravel(), "BZ(Gs)": grid.ravel(),
     }
     c = build_csv_digest(cols, "测试.csv")
-    assert c["value_column"] == "B(Gs)" and c["field"] is not None
+    assert c["value_column"] == "BZ(Gs)" and c["field"] is not None
+    assert c["channel"] == "BZ"
     assert c["rows"] == nx * ny
+
+    # 旧格式兼容:B(Gs) 仍能被识别
+    c_old = build_csv_digest(
+        {"X(mm)": xx.ravel(), "Y(mm)": yy.ravel(), "B(Gs)": grid.ravel()},
+        "旧格式.csv")
+    assert c_old["value_column"] == "B(Gs)"
 
     s = json.dumps(c, ensure_ascii=False)
     assert len(s) < 6000, f"digest too large: {len(s)}"

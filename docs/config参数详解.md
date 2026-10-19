@@ -326,7 +326,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 连续超阈次数确认，抗单次电流尖峰 |
 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 起步加速段忽略窗，避免启动冲击电流误判 |
 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 0x27 连读失败上限，超过即中止搜索（拒绝盲推） |
-| `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 120 / Y 170 / Z 206 mm） |
+| `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 170 / Y 170 / Z 120 mm） |
 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 行间返回目标顶过零点的余量：让驱动器"够不到目标"从而持续顶住、相电流才涨得起来（与归零的 `MOTOR_HOME_MARGIN_MM` 同一原理，实测顶住时 1393~1779 mA ≫ 阈值 800 mA）。⚠ 去掉余量＝判据失效：目标正好是归零压到的那个深度时，驱动器顶到位就停，电流涨不上阈值，判不出堵转，只能等 2×预估时长+2s 超时（实测卡 20 余秒） |
 | `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 行间返回重锚容差：返回搜索命中堵转点后，只有命中点离零点 ≤ 该值才把该处重锚为 0（否则只告警，防零点静默错位）。须大于顶入深度的逐行离散（10 mm/s 下约 0.6 mm），否则每行都不重锚 |
 
@@ -358,11 +358,11 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 ```cpp
 // 单程距离(脉冲) = 平台尺寸(mm) × MOTOR_PULSES_PER_MM(800)
-// X: 100 × 800 = 80000脉冲 | Y: 150 × 800 = 120000脉冲(总行程150mm) | Z: 186 × 800 = 148800脉冲
-#define SCAN_PLATFORM_X_MM     100.0f
+// X: 150 × 800 = 120000脉冲 | Y: 150 × 800 = 120000脉冲(总行程150mm) | Z: 100 × 800 = 80000脉冲
+#define SCAN_PLATFORM_X_MM     150.0f
 #define SCAN_PLATFORM_Y_MIN_MM  -20.0f
 #define SCAN_PLATFORM_Y_MAX_MM  130.0f
-#define SCAN_PLATFORM_Z_MM     186.0f
+#define SCAN_PLATFORM_Z_MM     100.0f
 // Y 正止点相对零点的偏移:归零时把堵转点定义为 +130mm,再退回 130mm 到 0
 #define Y_HOME_OFFSET_MM        130.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
@@ -371,10 +371,10 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `SCAN_PLATFORM_X_MM` | 100.0 | mm | **X 轴软件限位**：平台 X 方向最大行程，实测后填入（坐标 X ∈ [0, 平台X]） |
+| `SCAN_PLATFORM_X_MM` | 150.0 | mm | **X 轴软件限位**：平台 X 方向最大行程，实测后填入（坐标 X ∈ [0, 平台X]） |
 | `SCAN_PLATFORM_Y_MIN_MM` | −20.0 | mm | **Y 轴负端软限位**：坐标 Y ∈ [Y_MIN, Y_MAX]，负端 −20 |
 | `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | mm | **Y 轴正端软限位**：正止点 +130（= 归零堵转点） |
-| `SCAN_PLATFORM_Z_MM` | 186.0 | mm | **Z 轴软件限位**：Z ∈ [−平台Z, 0]，顶部止点为零点、向下为负 |
+| `SCAN_PLATFORM_Z_MM` | 100.0 | mm | **Z 轴软件限位**：Z ∈ [−平台Z, 0]，顶部止点为零点、向下为负 |
 | `Y_HOME_OFFSET_MM` | 130.0 | mm | 归零时把 Y 正向堵转点定义为 +130mm，再退回 130mm 到软件零点 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 默认扫描分辨率 |
 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 允许的最大分辨率（防止误设过大值） |
@@ -531,10 +531,10 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 启动/诊断 | `MOTOR_POS_DIAG` | 0 | — | 诊断 |
 | 启动/诊断 | `MOTOR_SELFTEST` | 0 | — | 诊断 |
 | 启动/诊断 | `MOTOR_BUS_LOOPBACK_TEST` | 0 | — | 诊断 |
-| 平台 | `SCAN_PLATFORM_X_MM` | 100.0 | mm | **必校准** |
+| 平台 | `SCAN_PLATFORM_X_MM` | 150.0 | mm | **必校准** |
 | 平台 | `SCAN_PLATFORM_Y_MIN_MM` | −20.0 | mm | **必校准**（负端） |
 | 平台 | `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | mm | **必校准**（正端=正止点） |
-| 平台 | `SCAN_PLATFORM_Z_MM` | 186.0 | mm | **必校准** |
+| 平台 | `SCAN_PLATFORM_Z_MM` | 100.0 | mm | **必校准** |
 | 平台 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 推荐值 |
 | 平台 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 限制 |
 | 平台 | `Y_HOME_OFFSET_MM` | 130.0 | mm | **必校准** |

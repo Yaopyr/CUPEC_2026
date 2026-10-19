@@ -48,17 +48,17 @@ class OverflowWarning:
 
 @dataclass
 class PlatformConfig:
-    x_mm: float = 100.0      # X: 行程(0 ~ x)
+    x_mm: float = 150.0      # X: 行程(0 ~ x)
     y_min_mm: float = -20.0  # Y: 负端软限位
     y_max_mm: float = 130.0  # Y: 正端软限位(归零堵转点)
-    z_mm: float = 186.0      # Z: 行程(顶部止点=0,向下为负)
+    z_mm: float = 100.0      # Z: 行程(顶部止点=0,向下为负)
 
 
 @dataclass
 class ScanConfig:
     cmd: str = "scan_point"
     x0_mm: float = 0.0
-    x1_mm: float = 100.0
+    x1_mm: float = 150.0
     y0_mm: float = 0.0
     y1_mm: float = 130.0
     z_mm: float = 0.0
@@ -223,7 +223,7 @@ if __name__ == "__main__":
     # 平台配置:Y 为非对称区间,命令用 ymin/ymax
     cfg = PlatformConfig()
     assert cfg.y_min_mm == -20.0 and cfg.y_max_mm == 130.0, cfg
-    assert CommandBuilder.config(cfg) == '{"cmd":"config","x":100,"ymin":-20,"ymax":130,"z":186}'
+    assert CommandBuilder.config(cfg) == '{"cmd":"config","x":150,"ymin":-20,"ymax":130,"z":100}'
     assert ScanConfig().y1_mm == 130.0
 
     print("protocol self-check OK")

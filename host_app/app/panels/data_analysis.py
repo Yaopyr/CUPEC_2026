@@ -46,15 +46,19 @@ PLOT_HEATMAP = "3D 热度图"
 # ⚠ 第二窗格控件名保持 "_x" 后缀（_sc2_x 而非 _sc_x2）：_apply_defaults 用
 #   endswith("_x") 决定缺列时回退首列还是末列，命名反了会静默回退错列。
 # prefer 可为候选元组：逐个尝试（新分量列不存在时精确回退到旧列，兼容旧 5 列 CSV）
-_SCATTER_DEFAULTS = {"_sc_x": "X", "_sc_y": "B_corrected",
-                     "_sc2_x": "X", "_sc2_y": ("BX_corrected", "B_corrected")}
-_HEATMAP_2D_DEFAULTS = {"_hm_x": "X", "_hm_y": "Y", "_hm_c": "B_corrected",
+_SCATTER_DEFAULTS = {"_sc_x": "X", "_sc_y": ("BZ_corrected", "B_corrected"),
+                     "_sc2_x": "X",
+                     "_sc2_y": ("BX_corrected", "BZ_corrected", "B_corrected")}
+_HEATMAP_2D_DEFAULTS = {"_hm_x": "X", "_hm_y": "Y",
+                        "_hm_c": ("BZ_corrected", "B_corrected"),
                         "_hm2_x": "X", "_hm2_y": "Y",
-                        "_hm2_c": ("BX_corrected", "B_corrected")}
-_HEATMAP_3D_DEFAULTS = {"_gl_x": "X", "_gl_y": "Y", "_gl_z": "B_corrected", "_gl_c": "B_corrected",
+                        "_hm2_c": ("BX_corrected", "BZ_corrected", "B_corrected")}
+_HEATMAP_3D_DEFAULTS = {"_gl_x": "X", "_gl_y": "Y",
+                        "_gl_z": ("BZ_corrected", "B_corrected"),
+                        "_gl_c": ("BZ_corrected", "B_corrected"),
                         "_gl2_x": "X", "_gl2_y": "Y",
-                        "_gl2_z": ("BX_corrected", "B_corrected"),
-                        "_gl2_c": ("BX_corrected", "B_corrected")}
+                        "_gl2_z": ("BX_corrected", "BZ_corrected", "B_corrected"),
+                        "_gl2_c": ("BX_corrected", "BZ_corrected", "B_corrected")}
 
 BLUE = (25, 118, 210)
 BLUE_SEMI = (25, 118, 210, 180)
@@ -126,7 +130,7 @@ class AnalysisSidebar(QWidget):
 
         self.baseline_cb = CheckBox("启用")
         self.baseline_cb.setToolTip(
-            "在本页内存中重算 B_corrected/BX_corrected，不改写 CSV 文件")
+            "在本页内存中重算 BZ_corrected/BX_corrected（旧 CSV 为 B_corrected），不改写 CSV 文件")
         layout.addWidget(self.baseline_cb)
 
         row = QHBoxLayout()
@@ -200,7 +204,7 @@ class AnalysisSidebar(QWidget):
             else:
                 size_s = f"{d.size_mm[0]:.1f}×{d.size_mm[1]:.1f}mm"
             lines.append(f"{num} {d.kind} {size_s}  ({d.x_mm:.1f},{d.y_mm:.1f})mm  "
-                         f"FWHM {d.fwhm_mm:.1f}mm  B {d.b_peak:.2f}Gs")
+                         f"FWHM {d.fwhm_mm:.1f}mm  峰值 {d.b_peak:.2f}Gs")
         return lines
 
     def update_stat_values(self, values: dict[str, str]) -> None:
@@ -264,8 +268,10 @@ class DataAnalysisInterface(QWidget):
         sc_card, sc_layout = create_card_section(PLOT_SCATTER)
         self._scatter_plot = pg.PlotWidget()
         self._scatter_plot.setBackground("w")
+        self._scatter_plot.setTitle("BZ（主传感器）")
         self._scatter_plot_bx = pg.PlotWidget()
         self._scatter_plot_bx.setBackground("w")
+        self._scatter_plot_bx.setTitle("BX（新传感器）")
         sc_body = QHBoxLayout()
         sc_body.setSpacing(8)
         sc_body.addWidget(self._scatter_plot, 1)
@@ -273,13 +279,15 @@ class DataAnalysisInterface(QWidget):
         self._sc_x = ComboBox()
         self._sc_y = ComboBox()
         sc_body.addWidget(self._create_config_panel(
-            [("X 轴:", self._sc_x), ("Y 轴:", self._sc_y)]))
+            [("X 轴:", self._sc_x), ("Y 轴:", self._sc_y)],
+            title="BZ（主传感器）"))
 
         sc_body.addWidget(self._scatter_plot_bx, 1)
         self._sc2_x = ComboBox()
         self._sc2_y = ComboBox()
         sc_body.addWidget(self._create_config_panel(
-            [("X 轴:", self._sc2_x), ("Y 轴:", self._sc2_y)]))
+            [("X 轴:", self._sc2_x), ("Y 轴:", self._sc2_y)],
+            title="BX（新传感器）"))
         sc_layout.addLayout(sc_body)
         right_layout.addWidget(sc_card, 1)
 
@@ -306,7 +314,8 @@ class DataAnalysisInterface(QWidget):
         self._hm_boundary_cb.setToolTip("伤边界等高线阈值：自动=圆形孔用53%、裂缝/椭圆用37%")
         hm_body.addWidget(self._create_config_panel(
             [("X 轴:", self._hm_x), ("Y 轴:", self._hm_y), ("颜色:", self._hm_c),
-             ("标注:", self._hm_defects_cb), ("边界:", self._hm_boundary_cb)]))
+             ("标注:", self._hm_defects_cb), ("边界:", self._hm_boundary_cb)],
+            title="BZ（主传感器）"))
 
         # BX 窗格:独立配置(独立色阶/缺陷标注);缺陷列表按通道分组写侧边栏
         hm_body.addWidget(self._hm2_container, 1)
@@ -317,7 +326,8 @@ class DataAnalysisInterface(QWidget):
         self._hm2_defects_cb.setChecked(True)
         hm_body.addWidget(self._create_config_panel(
             [("X 轴:", self._hm2_x), ("Y 轴:", self._hm2_y), ("颜色:", self._hm2_c),
-             ("标注:", self._hm2_defects_cb)]))
+             ("标注:", self._hm2_defects_cb)],
+            title="BX（新传感器）"))
         hm_layout.addLayout(hm_body)
         right_layout.addWidget(hm_card, 1)
 
@@ -350,7 +360,7 @@ class DataAnalysisInterface(QWidget):
             [("X 轴:", self._gl_x), ("Y 轴:", self._gl_y),
              ("Z 轴:", self._gl_z), ("颜色:", self._gl_c),
              ("下限:", self._gl_cmin), ("上限:", self._gl_cmax)],
-            footer=self._gl_render_btn))
+            footer=self._gl_render_btn, title="BZ（主传感器）"))
 
         # BX 窗格:独立 z/c/cmin/cmax(两分量量级不同,共用色标会冲淡其一)
         gl_body.addWidget(self._gl2_container, 1)
@@ -367,7 +377,8 @@ class DataAnalysisInterface(QWidget):
         gl_body.addWidget(self._create_config_panel(
             [("X 轴:", self._gl2_x), ("Y 轴:", self._gl2_y),
              ("Z 轴:", self._gl2_z), ("颜色:", self._gl2_c),
-             ("下限:", self._gl2_cmin), ("上限:", self._gl2_cmax)]))
+             ("下限:", self._gl2_cmin), ("上限:", self._gl2_cmax)],
+            title="BX（新传感器）"))
         gl_layout.addLayout(gl_body)
         right_layout.addWidget(gl_card, 1)
 
@@ -426,18 +437,27 @@ class DataAnalysisInterface(QWidget):
     # ── 图表行构建辅助 ──
 
     def _create_config_panel(self, fields: list[tuple[str, QWidget]],
-                             footer: Optional[QWidget] = None) -> QWidget:
-        """每图表的配置栏：2 列网格（标签+控件），每行 1 个参数。"""
+                             footer: Optional[QWidget] = None,
+                             title: Optional[str] = None) -> QWidget:
+        """每图表的配置栏：可选通道标题 + 2 列网格（标签+控件），每行 1 个参数。"""
         panel = QWidget()
         panel.setFixedWidth(220)
         grid = QGridLayout(panel)
         grid.setContentsMargins(4, 4, 4, 4)
         grid.setSpacing(4)
+        offset = 0
+        if title:
+            head = QLabel(title)
+            font = head.font()
+            font.setBold(True)
+            head.setFont(font)
+            grid.addWidget(head, 0, 0, 1, 2)
+            offset = 1
         for i, (label_text, widget) in enumerate(fields):
-            grid.addWidget(QLabel(label_text), i, 0)
-            grid.addWidget(widget, i, 1)
+            grid.addWidget(QLabel(label_text), i + offset, 0)
+            grid.addWidget(widget, i + offset, 1)
         grid.setColumnStretch(1, 1)
-        n_rows = len(fields)
+        n_rows = len(fields) + offset
         if footer is not None:
             grid.addWidget(footer, n_rows, 0, 1, 2)
             n_rows += 1
@@ -538,7 +558,7 @@ class DataAnalysisInterface(QWidget):
 
     def _column_index(self, headers: list[str], prefer) -> int:
         """精确列名优先，其次按去单位基础名匹配（X(mm)→X）；
-        prefer 可为候选序列，逐个尝试（如 ("BX_corrected","B_corrected") 兼容旧 CSV）；找不到返回 -1。"""
+        prefer 可为候选序列，逐个尝试（如 ("BZ_corrected","B_corrected") 兼容旧 CSV）；找不到返回 -1。"""
         candidates = prefer if isinstance(prefer, (tuple, list)) else (prefer,)
         for name in candidates:
             if name in self._columns:
@@ -597,10 +617,18 @@ class DataAnalysisInterface(QWidget):
         order = self._baseline_order()
         robust = self._sidebar.baseline_robust_cb.isChecked()
         corrector = BaselineCorrector(order=order, robust=robust)
-        for src_name, dst_name in (("B", "B_corrected"), ("BX", "BX_corrected")):
-            src_key = self._find_header(src_name, self._csv_columns)
+        # 新格式 BZ/BZ_corrected;旧 CSV 回退 B/B_corrected
+        for new_name, old_name, new_dst, old_dst in (
+            ("BZ", "B", "BZ_corrected", "B_corrected"),
+            ("BX", None, "BX_corrected", "BX_corrected"),
+        ):
+            src_key = self._find_header(new_name, self._csv_columns)
+            dst_name = new_dst
+            if src_key is None and old_name is not None:
+                src_key = self._find_header(old_name, self._csv_columns)
+                dst_name = old_dst
             if src_key is None:
-                logger.warning(f"基线校正跳过 {dst_name}: CSV 缺少 {src_name} 列")
+                logger.warning(f"基线校正跳过 {new_dst}: CSV 缺少 {new_name} 列")
                 continue
             # CSV 已有同名列则原地覆盖内存值,否则追加纯名派生列
             dst_key = self._find_header(dst_name, self._csv_columns) or dst_name
@@ -832,6 +860,7 @@ class DataAnalysisInterface(QWidget):
         glw.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         plot = glw.addPlot(row=0, col=0)
+        plot.setTitle("BX（新传感器）" if pane == "bx" else "BZ（主传感器）")
         plot.setLabel("bottom", x_key)
         plot.setLabel("left", y_key)
         plot.showGrid(x=True, y=True, alpha=0.3)

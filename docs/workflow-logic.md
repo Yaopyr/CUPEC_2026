@@ -821,10 +821,10 @@ _cmdHome():
 | `MOTOR_UART_RX_TIMEOUT_MS` | 100 | 电机 |
 | `MOTOR_POS_TOL_PULSES` | 80 | 电机 |
 | `MOTOR_MAX_RETRY` | 1 | 电机 |
-| `SCAN_PLATFORM_X_MM` | 100.0 | 扫描 |
+| `SCAN_PLATFORM_X_MM` | 150.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MIN_MM` | −20.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | 扫描 |
-| `SCAN_PLATFORM_Z_MM` | 186.0 | 扫描 |
+| `SCAN_PLATFORM_Z_MM` | 100.0 | 扫描 |
 | `DISPLAY_REFRESH_MS` | 200 | 系统 |
 | `DATA_SEND_INTERVAL_MS` | 100 | 系统 |
 | `MOTOR_UART_BAUD` | 115200 | 电机 |

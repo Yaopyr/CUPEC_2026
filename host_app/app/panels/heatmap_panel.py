@@ -39,7 +39,7 @@ class HeatmapPanel(QWidget):
 
         self._baseline_cb = CheckBox("基线校正")
         self._baseline_cb.setToolTip(
-            "2D 多项式曲面拟合消除金属块残余磁性导致的 X/Y 双向基准漂移（两传感器各自独立拟合）"
+            "2D 多项式曲面拟合消除金属块残余磁性导致的 X/Y 双向基准漂移（BZ/BX 各自独立拟合）"
         )
         self._baseline_cb.toggled.connect(self.baseline_toggled.emit)
         title_row.addWidget(self._baseline_cb)

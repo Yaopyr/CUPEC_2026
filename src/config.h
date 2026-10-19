@@ -158,15 +158,15 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
                                           // 否则每次读取固定耗掉这 20ms,位置轮询(6~12ms)永远排不上
 
 // ==================== 扫描平台 ====================
-// X: 100 × 800 = 80000脉冲 | Y: 150 × 800 = 120000脉冲 | Z: 186 × 800 = 148800脉冲
+// X: 150 × 800 = 120000脉冲 | Y: 150 × 800 = 120000脉冲 | Z: 100 × 800 = 80000脉冲
 // 坐标系(归零后生效):X ∈ [0, SCAN_PLATFORM_X_MM]          负止点为零点
 //                     Y ∈ [SCAN_PLATFORM_Y_MIN_MM, SCAN_PLATFORM_Y_MAX_MM]
 //                         正止点(归零堵转点)=+130,负端=-20,总行程150mm
 //                     Z ∈ [-SCAN_PLATFORM_Z_MM, 0]          顶部止点为零点,向下为负
-#define SCAN_PLATFORM_X_MM     100.0f
+#define SCAN_PLATFORM_X_MM     150.0f
 #define SCAN_PLATFORM_Y_MIN_MM  -20.0f
 #define SCAN_PLATFORM_Y_MAX_MM  130.0f
-#define SCAN_PLATFORM_Z_MM     186.0f
+#define SCAN_PLATFORM_Z_MM     100.0f
 // Y 正止点相对零点的偏移:归零时把堵转点定义为 +130mm,再退回 130mm 到 0
 #define Y_HOME_OFFSET_MM        130.0f
 // 软限位不得超过物理正止点,否则 move/scan 会命令电机顶住止点
@@ -176,8 +176,8 @@ static_assert(SCAN_PLATFORM_Y_MAX_MM <= Y_HOME_OFFSET_MM,
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 
 // 位置读数合理性上限(脉冲):0x32 读数超出 ±该值视为异常,退回软件跟踪值
-// 取最长轴(186mm)的两倍,容忍驱动器坐标零点不在平台边角的情况
-#define MOTOR_POS_SANE_PULSES  ((long)(SCAN_PLATFORM_Z_MM * MOTOR_PULSES_PER_MM * 2))
+// 取最长轴(150mm)的两倍,容忍驱动器坐标零点不在平台边角的情况
+#define MOTOR_POS_SANE_PULSES  ((long)(SCAN_PLATFORM_X_MM * MOTOR_PULSES_PER_MM * 2))
 
 // ==================== WiFi (STA 模式) ====================
 // ESP32 作为 STA 连入局域网路由器

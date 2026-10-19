@@ -507,7 +507,7 @@ class MainWindow(FluentWindow):
         if len(self._last_idle_values) > self.MAX_TREND_POINTS:
             self._last_idle_values = self._last_idle_values[-self.MAX_TREND_POINTS:]
         self._status_widget.set_connection_text(
-            f"磁场: {data.field_gs:.3f} Gs | BX: {data.bx_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'} | 窗口: {data.window_size}"
+            f"BZ: {data.field_gs:.3f} Gs | BX: {data.bx_gs:.3f} Gs | 滤波: {'开' if data.filter_on else '关'} | 窗口: {data.window_size}"
         )
 
     def _on_connection_changed(self, connected: bool) -> None:
@@ -557,8 +557,8 @@ class MainWindow(FluentWindow):
             corrected_bx = self._data_store.get_corrected_point_values(FIELD_BX)
             with open(path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
-                # 新列追加在末尾:旧分析脚本按名取 B/B_corrected 不受影响
-                writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "B(Gs)", "B_corrected(Gs)",
+                # 主传感器列名用 BZ(旧版为 B):旧分析脚本需按新列名取值
+                writer.writerow(["X(mm)", "Y(mm)", "Z(mm)", "BZ(Gs)", "BZ_corrected(Gs)",
                                  "BX(Gs)", "BX_corrected(Gs)"])
                 for i, p in enumerate(points):
                     writer.writerow([
