@@ -1,7 +1,7 @@
 """可视化数据分析面板 — CSV 导入 + pyqtgraph 图表。
 
 侧边栏 + 主内容区布局：
-  左侧: AnalysisSidebar (数据源 / 数据统计 / 缺陷列表)
+  左侧: AnalysisSidebar (数据源 / 基线校正 / 数据统计 / 缺陷列表)
   右侧: 一列 3 行图表卡片（散点图 / 2D 热度图 / 3D 热度图），每行 BZ/BX 双窗格、各带配置栏
   底部: 状态栏
 """
@@ -33,6 +33,7 @@ from qfluentwidgets import (
 from app.notifications import notify_warning, notify_error
 from app.widgets import create_card_section
 from app.utils.logger import logger
+from app.models.baseline import BaselineCorrector
 from app.models.defect_detector import Defect, detect_defects
 
 PLOT_SCATTER = "散点图"
@@ -60,13 +61,17 @@ BLUE_SEMI = (25, 118, 210, 180)
 
 SIDEBAR_WIDTH = 280
 
+# 逐点校正的唯一坐标网格上限:外部 CSV 可能是稀疏点云,唯一 x×y 过大时不拟合,
+# 直接保留原值,避免分配巨型网格导致内存爆炸
+_MAX_BASELINE_GRID_CELLS = 1_000_000
+
 
 # ═══════════════════════════════════════════════════════════════
 # 左侧边栏
 # ═══════════════════════════════════════════════════════════════
 
 class AnalysisSidebar(QWidget):
-    """数据分析左侧边栏 — 数据源 / 数据统计 / 缺陷列表 3 张卡片。"""
+    """数据分析左侧边栏 — 数据源 / 基线校正 / 数据统计 / 缺陷列表 4 张卡片。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -84,6 +89,7 @@ class AnalysisSidebar(QWidget):
         layout.setSpacing(6)
 
         layout.addWidget(self._create_source_card())
+        layout.addWidget(self._create_baseline_card())
         layout.addWidget(self._create_stats_card())
         layout.addWidget(self._create_defects_card())
         layout.addStretch()
@@ -113,7 +119,35 @@ class AnalysisSidebar(QWidget):
 
         return card
 
-    # ── 卡片 2: 数据统计 ──
+    # ── 卡片 2: 基线校正 ──
+
+    def _create_baseline_card(self) -> CardWidget:
+        card, layout = create_card_section("基线校正")
+
+        self.baseline_cb = CheckBox("启用")
+        self.baseline_cb.setToolTip(
+            "在本页内存中重算 B_corrected/BX_corrected，不改写 CSV 文件")
+        layout.addWidget(self.baseline_cb)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(QLabel("阶数:"))
+        self.baseline_order_combo = ComboBox()
+        self.baseline_order_combo.addItems(["1", "2", "3", "4"])
+        self.baseline_order_combo.setCurrentText("3")
+        self.baseline_order_combo.setToolTip(
+            "多项式阶数: 1=平面 2=二次曲面 3=三次曲面(默认) 4=四次曲面")
+        row.addWidget(self.baseline_order_combo)
+        self.baseline_robust_cb = CheckBox("鲁棒")
+        self.baseline_robust_cb.setChecked(True)
+        self.baseline_robust_cb.setToolTip(
+            "鲁棒迭代加权: 自动识别伤信号区域并降低其对基线拟合的影响")
+        row.addWidget(self.baseline_robust_cb)
+        row.addStretch()
+        layout.addLayout(row)
+        return card
+
+    # ── 卡片 3: 数据统计 ──
 
     def _create_stats_card(self) -> CardWidget:
         card, layout = create_card_section("数据统计")
@@ -136,20 +170,28 @@ class AnalysisSidebar(QWidget):
         layout.addLayout(self._stats_grid)
         return card
 
-    # ── 卡片 3: 缺陷列表 ──
+    # ── 卡片 4: 缺陷列表 ──
 
     def _create_defects_card(self) -> CardWidget:
         card, layout = create_card_section("缺陷列表")
-        self._defects_label = BodyLabel("未检测到缺陷")
+        self._defects_label = BodyLabel("未检测")
         self._defects_label.setWordWrap(True)
         layout.addWidget(self._defects_label)
         return card
 
-    def set_defects(self, defects: list[Defect]) -> None:
-        """更新缺陷列表（来自 2D 热度图检测结果）。"""
+    def set_defects(self, defects_bz: Optional[list[Defect]],
+                    defects_bx: Optional[list[Defect]]) -> None:
+        """更新 BZ/BX 两组缺陷列表。None=该窗格未评估，[]=已评估但无缺陷。"""
+        lines = ["【BZ】", *self._format_defects(defects_bz),
+                 "", "【BX】", *self._format_defects(defects_bx)]
+        self._defects_label.setText("\n".join(lines))
+
+    @staticmethod
+    def _format_defects(defects: Optional[list[Defect]]) -> list[str]:
+        if defects is None:
+            return ["未检测（标注未开启）"]
         if not defects:
-            self._defects_label.setText("未检测到缺陷")
-            return
+            return ["未检测到缺陷"]
         lines = []
         for d in defects:
             num = chr(0x2460 + d.id - 1) if d.id <= 20 else str(d.id)  # ①..⑳
@@ -159,7 +201,7 @@ class AnalysisSidebar(QWidget):
                 size_s = f"{d.size_mm[0]:.1f}×{d.size_mm[1]:.1f}mm"
             lines.append(f"{num} {d.kind} {size_s}  ({d.x_mm:.1f},{d.y_mm:.1f})mm  "
                          f"FWHM {d.fwhm_mm:.1f}mm  B {d.b_peak:.2f}Gs")
-        self._defects_label.setText("\n".join(lines))
+        return lines
 
     def update_stat_values(self, values: dict[str, str]) -> None:
         """更新统计卡片中的数值。"""
@@ -189,9 +231,11 @@ class DataAnalysisInterface(QWidget):
         super().__init__(parent)
         self.setObjectName("DataAnalysisInterface")
 
-        self._columns: dict[str, np.ndarray] = {}
+        self._csv_columns: dict[str, np.ndarray] = {}   # 磁盘 CSV 原始列(只读基准)
+        self._columns: dict[str, np.ndarray] = {}       # 工作列(含页内派生校正列)
         self._file_path: str = ""
-        self._defects: list[Defect] = []
+        self._defects_b: Optional[list[Defect]] = None
+        self._defects_bx: Optional[list[Defect]] = None
 
         self._setup_ui()
 
@@ -264,7 +308,7 @@ class DataAnalysisInterface(QWidget):
             [("X 轴:", self._hm_x), ("Y 轴:", self._hm_y), ("颜色:", self._hm_c),
              ("标注:", self._hm_defects_cb), ("边界:", self._hm_boundary_cb)]))
 
-        # BX 窗格:独立配置(独立色阶/缺陷标注);缺陷列表仍只由 BZ 窗格写入
+        # BX 窗格:独立配置(独立色阶/缺陷标注);缺陷列表按通道分组写侧边栏
         hm_body.addWidget(self._hm2_container, 1)
         self._hm2_x = ComboBox()
         self._hm2_y = ComboBox()
@@ -358,7 +402,7 @@ class DataAnalysisInterface(QWidget):
         self._hm_y.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
         self._hm_c.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
         self._hm_defects_cb.toggled.connect(lambda _t: self._render_2d_heatmap("b"))
-        self._hm_boundary_cb.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
+        self._hm_boundary_cb.currentTextChanged.connect(self._on_boundary_changed)
         self._hm2_x.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
         self._hm2_y.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
         self._hm2_c.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
@@ -370,6 +414,13 @@ class DataAnalysisInterface(QWidget):
         self._gl_render_btn.clicked.connect(self._render_3d_both)
         self._sidebar.stats_col_combo.currentTextChanged.connect(
             self._update_stats_card
+        )
+        self._sidebar.baseline_cb.toggled.connect(self._on_baseline_toggled)
+        self._sidebar.baseline_order_combo.currentTextChanged.connect(
+            self._on_baseline_params_changed
+        )
+        self._sidebar.baseline_robust_cb.toggled.connect(
+            self._on_baseline_params_changed
         )
 
     # ── 图表行构建辅助 ──
@@ -410,7 +461,10 @@ class DataAnalysisInterface(QWidget):
         )
         if not path:
             return
+        self._load_csv(path)
 
+    def _load_csv(self, path: str) -> bool:
+        """读取 CSV 到 _csv_columns 并重建工作列;读失败时保持原状态。"""
         try:
             rows = []
             with open(path, "r", encoding="utf-8") as f:
@@ -423,13 +477,13 @@ class DataAnalysisInterface(QWidget):
         except Exception as e:
             notify_error(self, "导入失败", f"无法读取文件: {e}")
             logger.error(f"CSV import failed: {e}")
-            return
+            return False
 
         if len(rows) == 0:
             notify_warning(self, "无数据", "CSV 文件中没有数据行")
-            return
+            return False
 
-        self._columns.clear()
+        csv_columns: dict[str, np.ndarray] = {}
         for ci, h in enumerate(headers):
             col_vals = []
             for row in rows:
@@ -440,10 +494,16 @@ class DataAnalysisInterface(QWidget):
                         col_vals.append(np.nan)
                 else:
                     col_vals.append(np.nan)
-            self._columns[h] = np.array(col_vals, dtype=np.float64)
-        self._file_path = path
+            csv_columns[h] = np.array(col_vals, dtype=np.float64)
 
-        self._populate_column_selectors(headers)
+        self._csv_columns = csv_columns
+        self._file_path = path
+        self._defects_b = None
+        self._defects_bx = None
+        self._sidebar.set_defects(None, None)
+
+        self._rebuild_columns()
+        self._populate_column_selectors(list(self._columns.keys()))
 
         # 更新侧边栏文件信息
         self._sidebar.update_file_info(path, len(rows), len(headers))
@@ -458,6 +518,7 @@ class DataAnalysisInterface(QWidget):
         self._render_2d_heatmap("b")
         self._render_2d_heatmap("bx")
         self._render_3d_both()
+        return True
 
     def _populate_column_selectors(self, headers: list[str]) -> None:
         for cb in (self._sc_x, self._sc_y, self._sc2_x, self._sc2_y,
@@ -501,6 +562,80 @@ class DataAnalysisInterface(QWidget):
             combo.blockSignals(True)
             combo.setCurrentIndex(idx)
             combo.blockSignals(False)
+
+    # ── 基线校正 ──
+
+    def _find_header(self, base: str,
+                     columns: Optional[dict] = None) -> Optional[str]:
+        """按精确名或去单位基础名查找表头(B(Gs) → B)。"""
+        cols = self._columns if columns is None else columns
+        if base in cols:
+            return base
+        for h in cols:
+            if h.split("(")[0].strip() == base:
+                return h
+        return None
+
+    def _baseline_order(self) -> int:
+        try:
+            return int(self._sidebar.baseline_order_combo.currentText())
+        except ValueError:
+            return 3
+
+    def _rebuild_columns(self) -> None:
+        """从 CSV 原始列重建工作列;启用校正时重算 B/BX 的校正列。"""
+        self._columns = dict(self._csv_columns)
+        if not self._columns or not self._sidebar.baseline_cb.isChecked():
+            return
+        x_key = self._find_header("X", self._csv_columns)
+        y_key = self._find_header("Y", self._csv_columns)
+        if x_key is None or y_key is None:
+            logger.warning("基线校正跳过: CSV 缺少 X/Y 列")
+            return
+        x = self._columns[x_key]
+        y = self._columns[y_key]
+        order = self._baseline_order()
+        robust = self._sidebar.baseline_robust_cb.isChecked()
+        corrector = BaselineCorrector(order=order, robust=robust)
+        for src_name, dst_name in (("B", "B_corrected"), ("BX", "BX_corrected")):
+            src_key = self._find_header(src_name, self._csv_columns)
+            if src_key is None:
+                logger.warning(f"基线校正跳过 {dst_name}: CSV 缺少 {src_name} 列")
+                continue
+            # CSV 已有同名列则原地覆盖内存值,否则追加纯名派生列
+            dst_key = self._find_header(dst_name, self._csv_columns) or dst_name
+            self._columns[dst_key] = _correct_points(
+                x, y, self._columns[src_key], corrector)
+            logger.info(f"基线校正[{dst_key}]: order={order}, robust={robust}")
+
+    def _on_baseline_toggled(self, _checked: bool = False) -> None:
+        if not self._csv_columns:
+            return
+        stats_key = self._sidebar.stats_col_combo.currentText()
+        self._rebuild_columns()
+        # 列集合可能增减 → 重建下拉并重新应用默认映射,保证校正列被选中
+        self._populate_column_selectors(list(self._columns.keys()))
+        if stats_key in self._columns:
+            cb = self._sidebar.stats_col_combo
+            cb.blockSignals(True)
+            cb.setCurrentText(stats_key)
+            cb.blockSignals(False)
+        self._refresh_views()
+
+    def _on_baseline_params_changed(self, _value=None) -> None:
+        if not self._csv_columns:
+            return
+        self._rebuild_columns()   # 列集合不变,无需重建下拉
+        self._refresh_views()
+
+    def _refresh_views(self) -> None:
+        if not self._columns:
+            return
+        self._update_stats_card()
+        self._update_3d_thresholds()
+        for pane in ("b", "bx"):
+            self._render_scatter(pane)
+            self._render_2d_heatmap(pane)
 
     def _toggle_mica(self, enabled: bool) -> None:
         """启用/禁用 FluentWindow 的 Mica 半透明效果。
@@ -616,12 +751,10 @@ class DataAnalysisInterface(QWidget):
             x_combo, y_combo, c_combo = self._hm2_x, self._hm2_y, self._hm2_c
             chart_layout = self._hm2_chart_layout
             defects_cb = self._hm2_defects_cb
-            write_sidebar = False
         else:
             x_combo, y_combo, c_combo = self._hm_x, self._hm_y, self._hm_c
             chart_layout = self._hm_chart_layout
             defects_cb = self._hm_defects_cb
-            write_sidebar = True
         x_key = x_combo.currentText()
         y_key = y_combo.currentText()
         c_key = c_combo.currentText()
@@ -736,16 +869,26 @@ class DataAnalysisInterface(QWidget):
             )
             _annotate_defects(plot, defects)
             logger.info(f"缺陷检测[{pane}]: {len(defects)} 处")
+            self._set_pane_defects(pane, defects)
         else:
-            defects = []
-        if write_sidebar:
-            # 缺陷列表只由 BZ 窗格写入:两列表交替刷会让序号与主图脱节
-            self._defects = defects
-            self._sidebar.set_defects(self._defects)
+            self._set_pane_defects(pane, None)
 
         plot.autoRange()
 
         chart_layout.addWidget(glw)
+
+    def _set_pane_defects(self, pane: str,
+                          defects: Optional[list[Defect]]) -> None:
+        if pane == "bx":
+            self._defects_bx = defects
+        else:
+            self._defects_b = defects
+        self._sidebar.set_defects(self._defects_b, self._defects_bx)
+
+    def _on_boundary_changed(self, _text: str = "") -> None:
+        """边界阈值两窗格共用 → 两图都重算,避免 BX 标注/列表过期。"""
+        self._render_2d_heatmap("b")
+        self._render_2d_heatmap("bx")
 
     # ── 渲染：3D 曲面热度图（内嵌） ──
 
@@ -902,6 +1045,58 @@ class DataAnalysisInterface(QWidget):
 
 
 # ═══════════════════════════════════════════════════════════════
+# 基线校正（模块级工具函数）
+# ═══════════════════════════════════════════════════════════════
+
+def _correct_points(x: np.ndarray, y: np.ndarray, values: np.ndarray,
+                    corrector: BaselineCorrector) -> np.ndarray:
+    """逐点 2D 基线校正:唯一坐标网格拟合 + 每点映射回所在单元格。
+
+    重复 (x,y) 在拟合时取均值;完成后每个输入行映射到其单元格的校正值
+    (与 DataStore.get_corrected_point_values 同思路)。NaN 输入保持 NaN;
+    有效点不足/拟合失败(基线全零)时原样返回,避免把重复点悄悄改成均值。
+    """
+    out = np.array(values, dtype=np.float64, copy=True)
+    xr = np.round(x, 6)   # 与 _render_2d_heatmap 的坐标格键一致
+    yr = np.round(y, 6)
+    valid_xy = np.isfinite(xr) & np.isfinite(yr)
+    ok = valid_xy & np.isfinite(out)
+    if not ok.any():
+        return out
+
+    xu = np.unique(xr[valid_xy])
+    yu = np.unique(yr[valid_xy])
+    if xu.size == 0 or yu.size == 0:
+        return out
+    if xu.size * yu.size > _MAX_BASELINE_GRID_CELLS:
+        logger.warning("基线校正跳过: 点云过于稀疏(唯一网格过大)")
+        return out
+
+    cols = np.searchsorted(xu, xr)
+    rows = np.searchsorted(yu, yr)
+    flat = rows[ok] * xu.size + cols[ok]
+    n_cells = xu.size * yu.size
+    sums = np.bincount(flat, weights=out[ok], minlength=n_cells)
+    counts = np.bincount(flat, minlength=n_cells)
+    grid = np.full(n_cells, np.nan)
+    nz = counts > 0
+    grid[nz] = sums[nz] / counts[nz]
+    grid = grid.reshape(yu.size, xu.size)
+
+    corrected, baseline, _metrics = corrector.correct_grid_2d_with_metrics(
+        xu, yu, grid)
+    if not np.any(baseline):
+        # 有效点不足/拟合失败:校正器返回原网格 + 全零基线
+        return out
+
+    mapped = corrected.ravel()[flat]
+    finite = np.isfinite(mapped)
+    idx = np.flatnonzero(ok)
+    out[idx[finite]] = mapped[finite]
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════
 # IDW 插值（模块级工具函数）
 # ═══════════════════════════════════════════════════════════════
 
@@ -986,3 +1181,30 @@ def _annotate_defects(plot: pg.PlotItem, defects: list[Defect]) -> None:
         label = pg.TextItem(html=f"<b>{num}</b>", color="w", anchor=(0.5, 1))
         plot.addItem(label)
         label.setPos(*num_pos)
+
+
+if __name__ == "__main__":
+    # _correct_points 自检:线性漂移 + 负高斯伤;重复点/NaN/有效点不足分支
+    xs = np.linspace(0, 100, 41)
+    ys = np.linspace(0, 30, 21)
+    XX, YY = np.meshgrid(xs, ys)
+    defect = -3.0 * np.exp(-((XX - 50) ** 2 + (YY - 15) ** 2) / 8.0)
+    field = 120 + 0.08 * XX - 0.05 * YY + defect
+    x, y, v = XX.ravel(), YY.ravel(), field.ravel()
+
+    out = _correct_points(x, y, v, BaselineCorrector(order=3, robust=True))
+    bg = np.abs(defect.ravel()) < 0.05
+    assert np.max(np.abs(out[bg])) < 0.05, np.max(np.abs(out[bg]))
+    assert np.min(out) < -2.0, np.min(out)
+
+    out2 = _correct_points(np.repeat(x, 2), np.repeat(y, 2), np.repeat(v, 2),
+                           BaselineCorrector(order=3, robust=True))
+    assert np.allclose(out2[::2], out, atol=1e-6)
+    assert np.allclose(out2[::2], out2[1::2])
+
+    v3 = v.copy()
+    v3[0] = np.nan
+    assert np.isnan(_correct_points(x, y, v3, BaselineCorrector())[0])
+    assert np.allclose(
+        _correct_points(x[:5], y[:5], v[:5], BaselineCorrector()), v[:5])
+    print("_correct_points self-check OK")
