@@ -501,17 +501,17 @@ processIncomingCommand(cmd)
 | `dir` | "x" | 扫描方向："x"=沿X轴（默认），"y"=沿Y轴，指定轴为快速扫描轴 |
 
 参数容错：
-- 超出平台范围自动钳位（X [0,平台X]、Y ±平台Y、`z` 提离 ≤ 平台Z）
+- 超出平台范围自动钳位（X [0,平台X]、Y [Y下限,Y上限]、`z` 提离 ≤ 平台Z）
 - `x0 > x1` → `x0 = x1` (退化到单点)
 - `resX` / `resY` 最小值 1 步
 
 ### 8.5 坐标系统
 
 - **软件零点**：`home` 命令做物理寻端（Z 正向 / X 负向 / Y 正向搜索至堵转）后定义：
-  X∈[0,平台X]、Y∈[±平台Y]（0 居中）、Z∈[-平台Z,0]（顶部=0，向下为负）；上电时 `0A 6D` 清零使上电位置暂为 0，归零后才与机械端点对齐
+  X∈[0,平台X]、Y∈[Y下限,Y上限]（正止点=+Y上限）、Z∈[-平台Z,0]（顶部=0，向下为负）；上电时 `0A 6D` 清零使上电位置暂为 0，归零后才与机械端点对齐
 - **位置追踪**：`_currentPos`（脉冲）←→ `_stepsToMm()` (毫米)；运动中由位置寄存器 0x32 轮询实时刷新
 - **扫描零点**：扫描起始 X/Y 到原点、Z 对刀提离后把该处定义为 (0,0,0)；绝对零点由 `home` 的三轴堵转寻端定义。行间返回用堵转搜索收尾：目标越过零点 `MOTOR_RETURN_MARGIN_MM`（驱动器"够不到目标"才会持续顶住、相电流才涨得起来，与归零同一判据）——顶住止点（命中）时把该处重锚为 0（逐行消漂），零点在自由空间（未命中）则顶过后退回零点、不重锚；命中点离零点超过 `MOTOR_RETURN_ANCHOR_TOL_MM` 判为途中卡阻，只告警不重锚
-- **纯软件限位**：无物理限位开关，`move` 按上述坐标系钳位（X [0,平台X]、Y ±平台Y、Z [-平台Z,0]）
+- **纯软件限位**：无物理限位开关，`move` 按上述坐标系钳位（X [0,平台X]、Y [Y下限,Y上限]、Z [-平台Z,0]）
 
 ---
 
@@ -713,7 +713,7 @@ _cmdHome():
   1. 停止三轴、清空扫描状态，设三轴搜索速度（可选 speed 参数，缺省 MOTOR_HOME_SPEED_MMPS），
      进入 PHASE_HOME_ALL，三轴同时发起 searchTo
   2. X 负向 / Y 正向 / Z 正向同时搜索至堵转（三轴共用 UART 总线，按地址轮询，各轴独立判停）
-  3. 三轴全部停稳后统一设坐标：X/Z setPosition(0)、Y setPosition(+75mm) → moveTo(0)（退回 75mm）
+  3. 三轴全部停稳后统一设坐标：X/Z setPosition(0)、Y setPosition(+130mm) → moveTo(0)（退回 130mm）
      → 空闲，打印 "HOME,DONE"；任一轴未命中 → ERROR + 回空闲
   ⚠ 三轴同时行动，水平移动不再等 Z 先抬顶——归零前须确认探针不会与样品水平干涉
   每段由 Stepper::searchTo() 驱动：相电流(0x27)超阈值即停
@@ -822,7 +822,8 @@ _cmdHome():
 | `MOTOR_POS_TOL_PULSES` | 80 | 电机 |
 | `MOTOR_MAX_RETRY` | 1 | 电机 |
 | `SCAN_PLATFORM_X_MM` | 100.0 | 扫描 |
-| `SCAN_PLATFORM_Y_MM` | 75.0 | 扫描 |
+| `SCAN_PLATFORM_Y_MIN_MM` | −20.0 | 扫描 |
+| `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | 扫描 |
 | `SCAN_PLATFORM_Z_MM` | 186.0 | 扫描 |
 | `DISPLAY_REFRESH_MS` | 200 | 系统 |
 | `DATA_SEND_INTERVAL_MS` | 100 | 系统 |

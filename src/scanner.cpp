@@ -19,7 +19,8 @@ Scanner::Scanner()
     , _z(nullptr)
     , _phase(PHASE_IDLE)
     , _platformX(SCAN_PLATFORM_X_MM)
-    , _platformY(SCAN_PLATFORM_Y_MM)
+    , _platformYMin(SCAN_PLATFORM_Y_MIN_MM)
+    , _platformYMax(SCAN_PLATFORM_Y_MAX_MM)
     , _platformZ(SCAN_PLATFORM_Z_MM)
     , _resolution(SCAN_DEFAULT_RESOLUTION_MM)
     , _speed(MOTOR_DEFAULT_SPEED_MMPS)
@@ -347,7 +348,7 @@ void Scanner::update()
             if (!_z->searchHit()) { _homeFail('Z'); break; }
             _x->setPosition(0);
             _z->setPosition(0);   // Z 顶止点 = 0
-            // 堵转点定义为 +Y_HOME_OFFSET_MM,再退回 75mm 到零点
+            // 堵转点定义为 +Y_HOME_OFFSET_MM,再退回该距离到零点
             _y->setPosition(_mmToSteps(Y_HOME_OFFSET_MM, _stepsPerMmY));
             _y->moveTo(0);
             _phase = PHASE_HOME_Y_BACKOFF;
@@ -448,10 +449,11 @@ float Scanner::getProgress() const
     return (float)completedPoints / (float)_totalPoints;
 }
 
-void Scanner::setPlatformSize(float x, float y, float z)
+void Scanner::setPlatformSize(float x, float yMin, float yMax, float z)
 {
     _platformX = x;
-    _platformY = y;
+    _platformYMin = yMin;
+    _platformYMax = yMax;
     _platformZ = z;
 }
 
@@ -536,7 +538,7 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     }
 
     // Parse scan range with backward compat (old "x"/"y" = end range from 0)
-    // Y 合法范围为 ±平台Y(含负值),缺省哨兵用 -9999 避免与负坐标冲突
+    // Y 合法范围为 [Y下限,Y上限](含负值),缺省哨兵用 -9999 避免与负坐标冲突
     float x0 = _parseFloat(cmd, "x0", 0);
     float x1 = _parseFloat(cmd, "x1", -1);
     float y0 = _parseFloat(cmd, "y0", 0);
@@ -548,13 +550,13 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     String dirStr = _parseStr(cmd, "dir");
 
     if (x1 < 0) x1 = _parseFloat(cmd, "x", _platformX);
-    if (y1 < -9998) y1 = _parseFloat(cmd, "y", _platformY);
+    if (y1 < -9998) y1 = _parseFloat(cmd, "y", _platformYMax);
 
     if (x0 < 0) x0 = 0;
-    if (y0 < -_platformY) y0 = -_platformY;
+    if (y0 < _platformYMin) y0 = _platformYMin;
     if (x1 > _platformX) x1 = _platformX;
-    if (y1 > _platformY) y1 = _platformY;
-    if (y1 < -_platformY) y1 = -_platformY;
+    if (y1 > _platformYMax) y1 = _platformYMax;
+    if (y1 < _platformYMin) y1 = _platformYMin;
     if (x0 > x1) x0 = x1;
     if (y0 > y1) y0 = y1;
     if (pz > _platformZ) pz = _platformZ;  // 提离距离上限
@@ -654,7 +656,8 @@ void Scanner::_cmdHome(float speedMmps)
     // PHASE_HOME_ALL 全部停稳后统一执行
     _phase = PHASE_HOME_ALL;
     _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX));
-    _y->searchTo(_y->getPosition() + _mmToSteps(_platformY + MOTOR_HOME_MARGIN_MM, _stepsPerMmY));
+    // Y 行程不对称:取全程(Y_MAX-Y_MIN)+余量,保证从负端(-20)也能一次搜到正止点(+130)
+    _y->searchTo(_y->getPosition() + _mmToSteps((_platformYMax - _platformYMin) + MOTOR_HOME_MARGIN_MM, _stepsPerMmY));
     _z->searchTo(_z->getPosition() + _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
 }
 
@@ -695,7 +698,8 @@ void Scanner::_cmdMove(const String& cmd)
     if (spd > 0) setSpeed(spd);
 
     long platformStepsX = _mmToSteps(_platformX, _stepsPerMmX);
-    long platformStepsY = _mmToSteps(_platformY, _stepsPerMmY);
+    long minStepsY = _mmToSteps(_platformYMin, _stepsPerMmY);
+    long maxStepsY = _mmToSteps(_platformYMax, _stepsPerMmY);
     long platformStepsZ = _mmToSteps(_platformZ, _stepsPerMmZ);
 
     if (mx > AXIS_NOT_SET)
@@ -708,10 +712,10 @@ void Scanner::_cmdMove(const String& cmd)
     }
     if (my > AXIS_NOT_SET)
     {
-        // Y 零点居中:软限位 ±平台Y(半程)
+        // Y 零点偏正止点一侧:软限位 [Y下限,Y上限]
         long targetY = _y->getPosition() + _mmToSteps(my, _stepsPerMmY);
-        if (targetY < -platformStepsY) targetY = -platformStepsY;
-        if (targetY > platformStepsY) targetY = platformStepsY;
+        if (targetY < minStepsY) targetY = minStepsY;
+        if (targetY > maxStepsY) targetY = maxStepsY;
         _y->enable();
         _y->moveTo(targetY);
     }
@@ -740,11 +744,36 @@ void Scanner::_cmdStop()
 void Scanner::_cmdConfig(const String& cmd)
 {
     static const float MAX_PLATFORM_MM = 9999.0f;
+    static const float NOT_SET = -1e9f;
     float px = _parseFloat(cmd, "x", -1);
-    float py = _parseFloat(cmd, "y", -1);
+    float py = _parseFloat(cmd, "y", NOT_SET);       // 旧字段:对称 ±py,兼容旧上位机
+    float pyMin = _parseFloat(cmd, "ymin", NOT_SET); // 新字段:可只发其中一个
+    float pyMax = _parseFloat(cmd, "ymax", NOT_SET);
     float pz = _parseFloat(cmd, "z", -1);
+
     if (px > 0) _platformX = (px > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : px;
-    if (py > 0) _platformY = (py > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : py;
+
+    // 先应用旧字段,再让 ymin/ymax 覆盖:两者同时出现时以新字段为准
+    if (py != NOT_SET && py > 0)
+    {
+        float half = (py > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : py;
+        _platformYMin = -half;
+        _platformYMax = half;
+    }
+
+    float newMin = (pyMin != NOT_SET) ? pyMin : _platformYMin;
+    float newMax = (pyMax != NOT_SET) ? pyMax : _platformYMax;
+    if (newMin < -MAX_PLATFORM_MM) newMin = -MAX_PLATFORM_MM;
+    if (newMin >  MAX_PLATFORM_MM) newMin =  MAX_PLATFORM_MM;
+    if (newMax < -MAX_PLATFORM_MM) newMax = -MAX_PLATFORM_MM;
+    if (newMax >  MAX_PLATFORM_MM) newMax =  MAX_PLATFORM_MM;
+    // 顺序不合理时不改(保留原值),避免把 Y 限位改成反的
+    if ((pyMin != NOT_SET || pyMax != NOT_SET) && newMin < newMax)
+    {
+        _platformYMin = newMin;
+        _platformYMax = newMax;
+    }
+
     if (pz > 0) _platformZ = (pz > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : pz;
 }
 

@@ -20,6 +20,8 @@ class AnalysisPanel(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._saved_section_idx: dict[int, int] = {0: 0, 1: 0}
+        self._last_section_dir = 0   # 下拉框当前内容对应的方向(切方向时用于正确保存旧索引)
+        self._follow_latest = False  # 扫描中位置下拉自动跟随最新切片
         self._current_x = np.array([])
         self._current_y = np.array([])
         self._current_grid = np.array([])            # BZ(主)
@@ -110,7 +112,7 @@ class AnalysisPanel(QWidget):
         ctrl.addWidget(QLabel("方向:"))
         self._section_dir = ComboBox()
         self._section_dir.addItems(["X轴截面", "Y轴截面"])
-        self._section_dir.currentIndexChanged.connect(self._update_section)
+        self._section_dir.currentIndexChanged.connect(self._update_section_positions)
         ctrl.addWidget(self._section_dir)
 
         ctrl.addWidget(QLabel("位置:"))
@@ -208,12 +210,18 @@ class AnalysisPanel(QWidget):
         self._current_grid_corrected_bx = corrected_bx
         self._update_section_positions()
 
+    def set_follow_latest(self, follow: bool) -> None:
+        """扫描期间自动选中最新切片;扫描结束后关闭,允许手动浏览。"""
+        self._follow_latest = follow
+
     def _update_section_positions(self) -> None:
         dir_idx = self._section_dir.currentIndex()
         if self._section_pos.count() > 0:
             cur = self._section_pos.currentIndex()
             if cur >= 0:
-                self._saved_section_idx[dir_idx] = cur
+                # 列表内容属于上一次的方向:切方向时若按新方向存,会把旧索引写进新方向的槽
+                self._saved_section_idx[self._last_section_dir] = cur
+        self._last_section_dir = dir_idx
 
         self._section_pos.blockSignals(True)
         self._section_pos.clear()
@@ -224,7 +232,11 @@ class AnalysisPanel(QWidget):
             for val in self._current_x:
                 self._section_pos.addItem(f"X={val:.1f}")
 
-        saved = self._saved_section_idx.get(dir_idx, 0)
+        if self._follow_latest and self._section_pos.count() > 0:
+            saved = self._section_pos.count() - 1
+            self._saved_section_idx[dir_idx] = saved
+        else:
+            saved = self._saved_section_idx.get(dir_idx, 0)
         if saved < self._section_pos.count():
             self._section_pos.setCurrentIndex(saved)
         self._section_pos.blockSignals(False)

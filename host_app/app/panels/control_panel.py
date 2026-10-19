@@ -245,7 +245,7 @@ class ControlPanel(QWidget):
         _add_spin("X终点(mm)",    "x1", 100.0,   0.1, 999.0,  0, 2)
         _add_spin("X分辨率(mm)",  "resx",  0.1,  0.1,  10.0,  0, 4)
         _add_spin("Y起点(mm)",    "y0",   0.0, -999.0,  999.0,  1, 0)
-        _add_spin("Y终点(mm)",    "y1",  75.0, -999.0,  999.0,  1, 2)
+        _add_spin("Y终点(mm)",    "y1", 130.0, -999.0,  999.0,  1, 2)
         _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.1,  10.0,  1, 4)
         _add_spin("提离(mm)",      "z",     0.0,  0.0,  999.0,  2, 0)
         _add_spin("速度(mm/s)",  "speed", 10.0, 0.5, 100.0,  2, 2)
@@ -272,18 +272,22 @@ class ControlPanel(QWidget):
         grid = QGridLayout()
         grid.setSpacing(3)
         self._config_spins = {}
-        for i, axis in enumerate(["x", "y", "z"]):
-            # Y 归零后零点居中,平台 Y 即 ±半程
-            lb = QLabel("Y范围(±mm)" if axis == "y" else f"{axis.upper()}行程(mm)")
-            grid.addWidget(lb, 0, i * 2)
+        # 两行布置:一行 4 个 spin 会超出左栏宽度(spin 有最小宽度)
+        specs = [
+            ("x",    "X行程(mm)", 100.0,   1.0,  9999.0, 0, 0),
+            ("z",    "Z行程(mm)", 186.0,   1.0,  9999.0, 0, 2),
+            ("ymin", "Y下限(mm)", -20.0, -9999.0, 9999.0, 1, 0),
+            ("ymax", "Y上限(mm)", 130.0, -9999.0, 9999.0, 1, 2),
+        ]
+        for key, label, default, lo, hi, row, col in specs:
+            grid.addWidget(QLabel(label), row, col)
             sp = DoubleSpinBox()
-            sp.setRange(1, 9999)
+            sp.setRange(lo, hi)
             sp.setDecimals(1)
             sp.setSymbolVisible(False)
-            defaults = {"x": 100.0, "y": 75.0, "z": 186.0}
-            sp.setValue(defaults[axis])
-            self._config_spins[axis] = sp
-            grid.addWidget(sp, 0, i * 2 + 1)
+            sp.setValue(default)
+            self._config_spins[key] = sp
+            grid.addWidget(sp, row, col + 1)
         layout.addLayout(grid)
 
         apply_btn = PushButton("应用配置")
@@ -382,9 +386,15 @@ class ControlPanel(QWidget):
         self.scan_stop.emit()
 
     def _on_apply_config(self) -> None:
+        y_min = self._config_spins["ymin"].value()
+        y_max = self._config_spins["ymax"].value()
+        if y_min >= y_max:
+            notify_warning(self, "平台配置错误", "Y下限必须小于Y上限")
+            return
         cfg = PlatformConfig(
             x_mm=self._config_spins["x"].value(),
-            y_mm=self._config_spins["y"].value(),
+            y_min_mm=y_min,
+            y_max_mm=y_max,
             z_mm=self._config_spins["z"].value(),
         )
         self.config_apply.emit(cfg)

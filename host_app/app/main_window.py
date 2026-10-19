@@ -348,6 +348,7 @@ class MainWindow(FluentWindow):
             self._control_panel.set_scanning(True)
             cmd = CommandBuilder.scan(cfg)
             self._comm.send(cmd)
+            self._analysis_panel.set_follow_latest(True)
             self._status_widget.show_message(
                 f"扫描已启动: X={cfg.x0_mm:.0f}-{cfg.x1_mm:.0f} Y={cfg.y0_mm:.0f}-{cfg.y1_mm:.0f}mm"
             )
@@ -358,6 +359,7 @@ class MainWindow(FluentWindow):
             # 只有断开连接才能解开(没有 SCAN,DONE 超时兜底)。
             self._data_store.stop_scan()
             self._control_panel.set_scanning(False)
+            self._analysis_panel.set_follow_latest(False)
             notify_error(self, "扫描启动失败", str(e))
 
     def _on_stop_scan(self) -> None:
@@ -368,6 +370,7 @@ class MainWindow(FluentWindow):
                 pass
         self._data_store.stop_scan()
         self._control_panel.set_scanning(False)
+        self._analysis_panel.set_follow_latest(False)
         self._status_widget.show_message("扫描已终止")
 
     def _on_apply_config(self, cfg: PlatformConfig) -> None:
@@ -376,7 +379,7 @@ class MainWindow(FluentWindow):
             try:
                 self._comm.send(CommandBuilder.config(cfg))
                 self._status_widget.show_message(
-                    f"平台配置已应用: X={cfg.x_mm} Y={cfg.y_mm} Z={cfg.z_mm}", 3000
+                    f"平台配置已应用: X={cfg.x_mm} Y={cfg.y_min_mm:.0f}~{cfg.y_max_mm:.0f} Z={cfg.z_mm}", 3000
                 )
             except CommunicationError as e:
                 notify_error(self, "配置失败", str(e))
@@ -394,6 +397,8 @@ class MainWindow(FluentWindow):
             )
             self._refresh_heatmap()
             self._refresh_analysis()
+            # 先做最后一次刷新(仍跟随 → 跳到最终最新切片),再恢复手动浏览
+            self._analysis_panel.set_follow_latest(False)
             return
 
         parsed = DataParser.parse_line(line)

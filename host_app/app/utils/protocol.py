@@ -48,9 +48,10 @@ class OverflowWarning:
 
 @dataclass
 class PlatformConfig:
-    x_mm: float = 100.0   # X: 行程(0 ~ x)
-    y_mm: float = 75.0    # Y: ±半程(-y ~ +y,归零后零点居中)
-    z_mm: float = 186.0   # Z: 行程(顶部止点=0,向下为负)
+    x_mm: float = 100.0      # X: 行程(0 ~ x)
+    y_min_mm: float = -20.0  # Y: 负端软限位
+    y_max_mm: float = 130.0  # Y: 正端软限位(归零堵转点)
+    z_mm: float = 186.0      # Z: 行程(顶部止点=0,向下为负)
 
 
 @dataclass
@@ -59,7 +60,7 @@ class ScanConfig:
     x0_mm: float = 0.0
     x1_mm: float = 100.0
     y0_mm: float = 0.0
-    y1_mm: float = 100.0
+    y1_mm: float = 130.0
     z_mm: float = 0.0
     res_x_mm: float = 0.1
     res_y_mm: float = 0.1
@@ -117,7 +118,8 @@ class CommandBuilder:
         return (
             '{"cmd":"config",'
             f'"x":{_format_float(platform.x_mm)},'
-            f'"y":{_format_float(platform.y_mm)},'
+            f'"ymin":{_format_float(platform.y_min_mm)},'
+            f'"ymax":{_format_float(platform.y_max_mm)},'
             f'"z":{_format_float(platform.z_mm)}'
             "}"
         )
@@ -217,5 +219,11 @@ if __name__ == "__main__":
 
     d = DataParser.parse_line("B=ERRGs F=0 W=8 T=9s BX=ERRGs")
     assert isinstance(d, IdleData) and _m.isnan(d.field_gs) and _m.isnan(d.bx_gs), d
+
+    # 平台配置:Y 为非对称区间,命令用 ymin/ymax
+    cfg = PlatformConfig()
+    assert cfg.y_min_mm == -20.0 and cfg.y_max_mm == 130.0, cfg
+    assert CommandBuilder.config(cfg) == '{"cmd":"config","x":100,"ymin":-20,"ymax":130,"z":186}'
+    assert ScanConfig().y1_mm == 130.0
 
     print("protocol self-check OK")

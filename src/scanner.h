@@ -85,7 +85,7 @@ public:
     float getProgress() const;
 
     // 运行时配置（可通过命令动态修改）
-    void setPlatformSize(float x, float y, float z);
+    void setPlatformSize(float x, float yMin, float yMax, float z);
     void setResolution(float mm);
     void setSpeed(float mmPerSec);
 
@@ -126,7 +126,7 @@ private:
     float _fastSpm() const { return _scanAlongY ? _stepsPerMmY : _stepsPerMmX; }  // 快轴脉冲/mm
 
     // 平台参数
-    float _platformX, _platformY, _platformZ;
+    float _platformX, _platformYMin, _platformYMax, _platformZ;
     float _resolution;
     float _speed;           // 扫描移动速度（mm/s），同时也是返回速度
     float _liftMm;          // 扫描起始 Z 对刀后的提离距离(mm,命令 "z" 参数)
@@ -178,7 +178,7 @@ private:
     long _totalPoints;
 
     // 坐标系统
-    // 归零(home)以堵转搜索定义物理零点:X∈[0,平台X]、Y∈[±半程](0 居中)、
+    // 归零(home)以堵转搜索定义物理零点:X∈[0,平台X]、Y∈[Y下限,Y上限](正止点=+Y上限,归零后退回0)、
     // Z∈[-平台Z,0](顶部止点=0,向下为负);扫描时 Z 对刀提离后把扫描面定义为 Z=0
     float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
 
