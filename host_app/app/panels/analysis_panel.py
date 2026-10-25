@@ -3,7 +3,7 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QSplitter, QSizePolicy,
+    QLabel, QSplitter,
 )
 from PyQt6.QtCore import Qt
 
@@ -94,13 +94,13 @@ class AnalysisPanel(QWidget):
             val_b.setAlignment(Qt.AlignmentFlag.AlignRight)
             val_x = QLabel("—")
             val_x.setAlignment(Qt.AlignmentFlag.AlignRight)
-            # 数值位数会变（-123.456 / —）：固定宽度并忽略 sizeHint，
-            # 避免每 3s 更新统计时整块指标卡重排。
+            # 数值位数会变（-123.456 / —）：固定宽度，避免每 3s 更新统计时
+            # 整块指标卡重排。不能用 Ignored 策略代替——那会把 sizeHint 宽度
+            # 归零，QGridLayout 据此把数值列压到几像素，标签再按最小宽度溢出
+            # 单元格，右对齐的数字被卡片裁掉（表现为 BZ/BX 两列无显示）。
             min_w = val_b.fontMetrics().horizontalAdvance("-000000.000") + 6
             for val in (val_b, val_x):
-                val.setMinimumWidth(min_w)
-                val.setSizePolicy(
-                    QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                val.setFixedWidth(min_w)
             grid.addWidget(val_b, r, 1)
             grid.addWidget(val_x, r, 2)
             labels[name] = (val_b, val_x)
