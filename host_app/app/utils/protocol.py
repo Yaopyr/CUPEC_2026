@@ -66,6 +66,7 @@ class ScanConfig:
     res_y_mm: float = 0.1
     speed_mmps: float = 10.0
     dir: str = "x"  # 扫描方向："x"=沿X轴（默认），"y"=沿Y轴
+    repeat: int = 1  # 扫描次数：同一组参数连续扫描的轮数（不在下发命令中，仅上位机使用）
 
 
 class CommandBuilder:
@@ -196,6 +197,11 @@ class DataParser:
     def is_scan_done(line: str) -> bool:
         return line.strip() == "SCAN,DONE"
 
+    @staticmethod
+    def is_home_done(line: str) -> bool:
+        """归零完成行。旧固件仅从串口输出,新固件同时经 WiFi 输出。"""
+        return line.strip().startswith("HOME,DONE")
+
 
 if __name__ == "__main__":
     # 自检:新旧两种行格式的解析(新固件带 BX / 旧固件无 BX)
@@ -225,5 +231,11 @@ if __name__ == "__main__":
     assert cfg.y_min_mm == -20.0 and cfg.y_max_mm == 130.0, cfg
     assert CommandBuilder.config(cfg) == '{"cmd":"config","x":150,"ymin":-20,"ymax":130,"z":100}'
     assert ScanConfig().y1_mm == 130.0
+    assert ScanConfig().repeat == 1
+
+    # 归零完成行(上位机多次扫描的握手信号)
+    assert DataParser.is_home_done("HOME,DONE X=0 Y=0 Z=0")
+    assert DataParser.is_home_done("  HOME,DONE X=0 Y=0 Z=0\r\n")
+    assert not DataParser.is_home_done("SCAN,DONE")
 
     print("protocol self-check OK")

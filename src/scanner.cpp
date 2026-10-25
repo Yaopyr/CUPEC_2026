@@ -103,8 +103,8 @@ void Scanner::update()
             }
             else
             {
-                Serial.println("ERROR: Z 轴对刀失败:搜索行程内未检测到样品接触,扫描中止(可点归零把 Z 抬回顶部)");
-                Serial0.println("ERROR: Z 轴对刀失败:搜索行程内未检测到样品接触,扫描中止(可点归零把 Z 抬回顶部)");
+                // 经输出缓冲上报:WiFi 客户端也要能收到扫描中止原因(上位机多次扫描据此中止)
+                _pushOutput("ERROR: Z 轴对刀失败:搜索行程内未检测到样品接触,扫描中止(可点归零把 Z 抬回顶部)");
                 _x->stop(); _x->disable();
                 _y->stop(); _y->disable();
                 _pointScan = false;
@@ -359,8 +359,9 @@ void Scanner::update()
         if (!_y->isMoving())
         {
             _phase = PHASE_IDLE;
-            Serial.println("HOME,DONE X=0 Y=0 Z=0");
-            Serial0.println("HOME,DONE X=0 Y=0 Z=0");
+            // 经输出缓冲上报:Serial + Serial0 + WiFi 三通道都能收到。
+            // 上位机多次扫描靠该行判断"归零结束、可以开始下一轮扫描"。
+            _pushOutput("HOME,DONE X=0 Y=0 Z=0");
         }
         break;
 
@@ -532,8 +533,7 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     // 归零进行中拒绝扫描:两套状态机会互相踩踏并发出假坐标
     if (_isHoming())
     {
-        Serial.println("ERROR: 归零进行中,扫描命令已忽略(可先发 stop)");
-        Serial0.println("ERROR: 归零进行中,扫描命令已忽略(可先发 stop)");
+        _pushOutput("ERROR: 归零进行中,扫描命令已忽略(可先发 stop)");
         return;
     }
 
@@ -628,10 +628,11 @@ void Scanner::_cmdHome(float speedMmps)
     // 并行归零下更要等其余轴搜完(12~21s)才报"未检测到堵转"——先查后动,失败原因一目了然
     if (!_x->isOnline() || !_y->isOnline() || !_z->isOnline())
     {
-        Serial.printf("ERROR: 归零中止:%s%s%s轴电机离线 — 等待自动重探测(每5s)或检查接线后再试\n",
-                      _x->isOnline() ? "" : "X ", _y->isOnline() ? "" : "Y ", _z->isOnline() ? "" : "Z ");
-        Serial0.printf("ERROR: 归零中止:%s%s%s轴电机离线 — 等待自动重探测(每5s)或检查接线后再试\n",
-                       _x->isOnline() ? "" : "X ", _y->isOnline() ? "" : "Y ", _z->isOnline() ? "" : "Z ");
+        char errBuf[192];
+        snprintf(errBuf, sizeof(errBuf),
+                 "ERROR: 归零中止:%s%s%s轴电机离线 — 等待自动重探测(每5s)或检查接线后再试",
+                 _x->isOnline() ? "" : "X ", _y->isOnline() ? "" : "Y ", _z->isOnline() ? "" : "Z ");
+        _pushOutput(String(errBuf));
         return;
     }
 
@@ -670,8 +671,11 @@ void Scanner::_homeFail(char axis)
     _phase = PHASE_IDLE;
     _pointScan = false;
     _lineScanActive = false;
-    Serial.printf("ERROR: %c 轴归零失败:搜索行程内未检测到堵转,检查机械/相电流阈值(MOTOR_STALL_CURRENT_MA)/电机在线\n", axis);
-    Serial0.printf("ERROR: %c 轴归零失败:搜索行程内未检测到堵转,检查机械/相电流阈值(MOTOR_STALL_CURRENT_MA)/电机在线\n", axis);
+    char errBuf[192];
+    snprintf(errBuf, sizeof(errBuf),
+             "ERROR: %c 轴归零失败:搜索行程内未检测到堵转,检查机械/相电流阈值(MOTOR_STALL_CURRENT_MA)/电机在线",
+             axis);
+    _pushOutput(String(errBuf));
 }
 
 void Scanner::_cmdMove(const String& cmd)

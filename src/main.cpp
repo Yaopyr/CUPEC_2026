@@ -294,6 +294,12 @@ void loop()
         Serial.println(data);
 #if SERIAL0_SCAN_DATA
         Serial0.println(data);
+#else
+        // SERIAL0_SCAN_DATA=0 时 UART0 不承担扫描数据流，但 HOME,DONE / ERROR
+        // 这类控制行仍必须下发（旧固件是直接 Serial0.println 的，改走输出缓冲后
+        // 不能因该开关丢掉归零完成信号，否则串口上位机无法继续下一轮扫描）
+        if (!data.startsWith("SCAN,"))
+            Serial0.println(data);
 #endif
         wifiServer.send(data.c_str());
     }

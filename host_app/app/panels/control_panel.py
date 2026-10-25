@@ -228,13 +228,14 @@ class ControlPanel(QWidget):
         grid = QGridLayout()
         grid.setSpacing(3)
 
-        def _add_spin(label, key, default, vmin, vmax, row, col, is_int=False):
+        def _add_spin(label, key, default, vmin, vmax, row, col,
+                      is_int=False, step=None):
             lb = QLabel(label)
             grid.addWidget(lb, row, col)
             sp = DoubleSpinBox()
             sp.setRange(vmin, vmax)
             sp.setDecimals(0 if is_int else 1)
-            sp.setSingleStep(100 if is_int else 0.1)
+            sp.setSingleStep(step if step is not None else (100 if is_int else 0.1))
             sp.setValue(default)
             sp.setSymbolVisible(False)
             self._scan_spins[key] = sp
@@ -251,6 +252,11 @@ class ControlPanel(QWidget):
         _add_spin("速度(mm/s)",  "speed", 10.0, 0.5, 100.0,  2, 2)
         self._scan_spins["speed"].setDecimals(1)
         self._scan_spins["speed"].setSingleStep(1.0)
+        _add_spin("扫描次数",    "repeat",  1.0,  1.0,  20.0,  2, 4,
+                  is_int=True, step=1.0)
+        self._scan_spins["repeat"].setSuffix(" 次")
+        self._scan_spins["repeat"].setToolTip(
+            "同一组参数连续扫描的次数。从第 2 次起，每次扫描前自动归零后再开始。")
         layout.addLayout(grid)
 
         btn_row = QHBoxLayout()
@@ -300,6 +306,8 @@ class ControlPanel(QWidget):
         card, layout = create_card_section("数据导出")
 
         export_btn = PushButton("导出CSV")
+        export_btn.setToolTip(
+            "多次扫描时每轮导出为独立文件，文件名末尾追加 _1次、_2次…")
         export_btn.clicked.connect(self._on_export)
         layout.addWidget(export_btn)
 
@@ -379,6 +387,7 @@ class ControlPanel(QWidget):
             res_y_mm=self._scan_spins["resy"].value(),
             speed_mmps=self._scan_spins["speed"].value(),
             dir="y" if along_y else "x",
+            repeat=int(self._scan_spins["repeat"].value()),
         )
         self.scan_start.emit(cfg)
 
@@ -425,6 +434,13 @@ class ControlPanel(QWidget):
     def set_scanning(self, scanning: bool) -> None:
         self._start_scan_btn.setEnabled(not scanning)
         self._stop_scan_btn.setEnabled(scanning)
+        # 扫描期间锁定次数控件：本轮批次的参数在启动时已经取走
+        self._scan_spins["repeat"].setEnabled(not scanning)
+
+    @property
+    def home_speed(self) -> float:
+        """电机控制卡片里的归零速度，多次扫描自动归零时沿用该值。"""
+        return self._home_speed.value()
 
     def set_defect_checked(self, checked: bool) -> None:
         """回写暗伤模式勾选状态(不触发 toggled 信号),用于未连接时回弹"""

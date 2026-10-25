@@ -127,7 +127,12 @@ class DataStore(QObject):
         self._platform_config = config
 
     def get_heatmap_data(self, field: str = FIELD_B) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        points = self._scan_points
+        return self._build_heatmap_data(self._scan_points, field)
+
+    @staticmethod
+    def _build_heatmap_data(
+        points: list[ScanPoint], field: str
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if not points:
             return np.array([]), np.array([]), np.array([])
 
@@ -269,7 +274,35 @@ class DataStore(QObject):
         # 复用校正缓存(数据未变时不再重复拟合)
         corrected = self.get_corrected_heatmap_data(field)[2]
         metrics = self._baseline_quality.get(field) or {}
+        self._log_correction(field, grid_raw, corrected, metrics)
+        return self._map_corrected_to_points(
+            self._scan_points, x, y, corrected, field)
 
+    def get_corrected_point_values_for(
+        self, points: list[ScanPoint], field: str = FIELD_B
+    ) -> list[float]:
+        """对任意一组扫描点计算基线校正值（多次扫描按轮导出用）。
+
+        与 get_corrected_point_values 的区别：不读写当前扫描的校正缓存/质量指标，
+        始终按传入的这一组点独立拟合并映射。
+        """
+        if not points:
+            return []
+
+        x, y, grid_raw = self._build_heatmap_data(points, field)
+        if grid_raw.size == 0:
+            return [getattr(p, field) for p in points]
+
+        corrected, _baseline, metrics = (
+            self._baseline_corrector.correct_grid_2d_with_metrics(x, y, grid_raw)
+        )
+        self._log_correction(field, grid_raw, corrected, metrics)
+        return self._map_corrected_to_points(points, x, y, corrected, field)
+
+    @staticmethod
+    def _log_correction(
+        field: str, grid_raw: np.ndarray, corrected: np.ndarray, metrics: dict
+    ) -> None:
         # 诊断：对比原始值与校正值
         raw_vals = grid_raw[~np.isnan(grid_raw)]
         corr_vals = corrected[~np.isnan(grid_raw)]
@@ -282,12 +315,20 @@ class DataStore(QObject):
                 f"max_diff={max_diff:.4f}"
             )
 
+    @staticmethod
+    def _map_corrected_to_points(
+        points: list[ScanPoint],
+        x: np.ndarray,
+        y: np.ndarray,
+        corrected: np.ndarray,
+        field: str,
+    ) -> list[float]:
         x_to_idx = {float(xv): i for i, xv in enumerate(x)}
         y_to_idx = {float(yv): i for i, yv in enumerate(y)}
 
         result: list[float] = []
         miss_count = 0
-        for p in self._scan_points:
+        for p in points:
             raw = getattr(p, field)
             col = x_to_idx.get(float(p.x))
             row = y_to_idx.get(float(p.y))
@@ -300,7 +341,7 @@ class DataStore(QObject):
 
         if miss_count > 0:
             logger.warning(
-                f"CSV导出[{field}]: {miss_count}/{len(self._scan_points)} "
+                f"CSV导出[{field}]: {miss_count}/{len(points)} "
                 f"个点无法映射到校正网格"
             )
 
