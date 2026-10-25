@@ -1,5 +1,6 @@
 from typing import Optional
 import csv
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from app.panels.ai_chat import FloatingAssistant
 from app.widgets import create_card_section
 from app.utils.protocol import (
     DataParser, CommandBuilder, ScanConfig, ScanPoint, PlatformConfig,
-    IdleData, FirmwareMessage, OverflowWarning,
+    IdleData, FirmwareMessage, OverflowWarning, MAX_SCAN_POINTS, scan_estimate,
 )
 from app.utils.logger import logger
 
@@ -205,8 +206,25 @@ class MainWindow(FluentWindow):
     TITLE = "CUPEC 2026 — 磁场测量控制台"
     MAX_TREND_POINTS = 200
 
+    # 扫描中实时刷新节奏。刷新已改成增量/O(网格)，代价主要在重绘：
+    # 250ms 让低速率线扫（约 10 点/秒）也能连续出图。
+    LIVE_REFRESH_MS = 250
+    FIRST_REFRESH_MS = 120
+    ANALYSIS_REFRESH_S = 1.0
+
+    # 归零等待的用途：下一轮扫描前 / 整批最后一次扫描结束后
+    _HOME_PRE_RUN = "pre_run"
+    _HOME_POST_BATCH = "post_batch"
+
     def __init__(self) -> None:
         super().__init__()
+        # Mica/亚克力会让整窗在每次热力图重绘时重新合成，测量时优先流畅：
+        # qfluentwidgets 的 FluentWindow 默认开启 Mica（Win11），这里显式关掉。
+        self.setMicaEffectEnabled(False)
+        # AcrylicWindow 构造时还调了 DwmEnableBlurBehindWindow(TRUE)，
+        # setMicaEffectEnabled(False) 只清 accent policy、不会撤销模糊。
+        # 留着会让 DWM 对整窗做逐帧模糊合成，窗口频繁重绘时明显掉帧。
+        self.windowEffect.disableBlurBehindWindow(self.winId())
         self._comm: Optional[BaseComm] = None
         self._data_store = DataStore(self)
 
@@ -228,12 +246,28 @@ class MainWindow(FluentWindow):
         self._batch_total: int = 0
         self._batch_index: int = 0
         self._batch_runs: list[list[ScanPoint]] = []
-        self._awaiting_home: bool = False
+        # None = 未等待归零；_HOME_PRE_RUN = 下一轮扫描前；_HOME_POST_BATCH = 整批结束后
+        self._home_purpose: Optional[str] = None
         self._home_done_timer = QTimer(self)
         self._home_done_timer.setSingleShot(True)
         self._home_done_timer.timeout.connect(self._on_home_wait_timeout)
+        # 扫描中热力图/统计刷新节流：早期每 20 点全量重建 4~6 次，长扫描会 O(n²) 卡死
+        self._live_refresh_timer = QTimer(self)
+        self._live_refresh_timer.setSingleShot(True)
+        self._live_refresh_timer.timeout.connect(self._refresh_live_views)
+        self._last_analysis_refresh: float = 0.0
+        self._last_status_refresh: float = 0.0
+        # 本轮扫描是否已经出过图：首帧用更短延时，避免开始扫描后长时间空白
+        self._live_refresh_count: int = 0
+        # 下发扫描命令的时刻：首点日志用来区分“固件对刀慢”与“界面出图慢”
+        self._scan_cmd_time: float = 0.0
 
         logger.info("Application started")
+
+    def refreshBackgroundBlurEffect(self) -> None:
+        """最大化时基类会重开 blur-behind；保持关闭，避免 DWM 逐帧模糊。"""
+        super().refreshBackgroundBlurEffect()
+        self.windowEffect.disableBlurBehindWindow(self.winId())
 
     def switchTo(self, interface: QWidget) -> None:
         """切到测量控制页时禁用过渡动画——5 个 pyqtgraph 场景（热力图1 + 截面2 + 趋势2）每帧重绘导致抽动。"""
@@ -347,6 +381,20 @@ class MainWindow(FluentWindow):
         if not self._comm or not self._comm.is_connected:
             notify_warning(self, "未连接", "请先连接设备")
             return
+        # 扫描/归零进行中：停止按钮走完整收尾；归零/移动直接拒绝，
+        # 否则固件会打断扫描且不再发 SCAN,DONE，界面会永久卡在“扫描中”。
+        active = (self._batch_cfg is not None or self._data_store.is_scanning
+                  or self._home_purpose is not None)
+        text = cmd.strip()
+        if active:
+            if text == CommandBuilder.stop():
+                self._on_stop_scan()
+                return
+            if text.startswith('{"cmd":"home"') or text.startswith('{"cmd":"move"'):
+                notify_warning(
+                    self, "扫描/归零进行中",
+                    "请先点击“终止扫描”，再进行归零或手动移动。")
+                return
         try:
             self._comm.send(cmd)
             self._status_widget.show_message(f"已发送: {cmd}", 2000)
@@ -361,6 +409,40 @@ class MainWindow(FluentWindow):
             notify_warning(self, "扫描进行中", "请先终止当前扫描")
             return
 
+        # 启动前预检：默认参数曾是 150×130@0.1mm ≈ 195 万点，跑到 10 万点后
+        # 会静默丢数据；这里直接拦截，并在长耗时前给出确认。
+        points, seconds = scan_estimate(cfg)
+        repeat = max(1, int(cfg.repeat))
+        total_seconds = seconds * repeat
+        if points > MAX_SCAN_POINTS:
+            QMessageBox.warning(
+                self, "扫描点数过多",
+                f"当前参数约 {points:,} 个点，超过上位机上限 "
+                f"{MAX_SCAN_POINTS:,} 点。\n\n"
+                "继续扫描会在达到上限后丢失数据。请降低分辨率、缩小扫描范围，"
+                "或改用线扫描。")
+            return
+        if repeat > 1 and cfg.z_mm < 1.0:
+            QMessageBox.warning(
+                self, "提离高度不足",
+                "多次扫描会在每轮前自动归零，而当前提离 z < 1mm，"
+                "归零时 X/Y 会水平拖动仍接触样品的探针。\n\n"
+                "请把提离设为 ≥1mm，或把扫描次数改为 1。")
+            return
+        if total_seconds >= 3 * 3600:
+            hours = total_seconds / 3600.0
+            answer = QMessageBox.question(
+                self, "扫描耗时较长",
+                f"预计 {points:,} 点 × {repeat} 轮，约 {hours:.1f} 小时。\n"
+                "是否继续？\n\n"
+                "提示：点扫描每点驻留 200ms，通常比线扫描慢很多；"
+                "测数据急可先用线扫描或降低分辨率。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
         self._batch_cfg = cfg
         self._batch_total = max(1, int(cfg.repeat))
         self._batch_index = 0
@@ -371,13 +453,31 @@ class MainWindow(FluentWindow):
         if self._batch_total > 1:
             self._status_widget.show_message(
                 f"多次扫描启动 — 共 {self._batch_total} 次，"
-                f"第 2 次起自动归零"
+                f"第 2 次起扫描前自动归零，整批结束后也会归零"
             )
             notify_warning(
                 self, "多次扫描",
-                "第 2 次起每次扫描前会自动归零，"
-                "请确认探针归零路径上不会与样品/夹具干涉",
+                "第 2 次起每次扫描前及整批最后一次扫描结束后会自动归零。\n"
+                "归零是三轴同时堵转搜索，X/Y 会水平移动；请确认提离高度 z 足够，"
+                "探针归零路径上不会与样品/夹具干涉（z=0 时探针仍接触样品，归零可能拖拽）。",
             )
+        else:
+            if cfg.z_mm < 1.0:
+                self._status_widget.show_message(
+                    "扫描启动 — 提离 <1mm，结束后不自动归零（请手动归零）")
+                notify_warning(
+                    self, "提离高度不足",
+                    "当前提离 z < 1mm，扫描结束后将跳过自动归零，"
+                    "避免归零时 X/Y 拖动仍接触样品的探针。\n"
+                    "扫描完成后请先抬高 Z，再手动点“归零”。")
+            else:
+                self._status_widget.show_message("扫描启动 — 完成后将自动归零")
+                notify_warning(
+                    self, "自动归零",
+                    "扫描完成后会自动归零。归零是三轴同时堵转搜索，X/Y 会水平移动；"
+                    "请确认提离高度 z 足够，探针归零路径上不会与样品/夹具干涉"
+                    "（z=0 时探针仍接触样品，归零可能拖拽）。",
+                )
         self._begin_next_run()
 
     def _begin_next_run(self) -> None:
@@ -395,7 +495,7 @@ class MainWindow(FluentWindow):
             return
 
         # 重新扫描前归零：固件归零成功后会输出 HOME,DONE（新固件经 WiFi 也能收到）
-        self._awaiting_home = True
+        self._home_purpose = self._HOME_PRE_RUN
         self._status_widget.show_message(
             f"第 {self._batch_index}/{self._batch_total} 次扫描前归零，"
             f"等待 HOME,DONE..."
@@ -419,7 +519,18 @@ class MainWindow(FluentWindow):
             return
 
         try:
+            self._live_refresh_timer.stop()
+            self._last_analysis_refresh = 0.0
+            self._last_status_refresh = 0.0
+            self._live_refresh_count = 0
             self._data_store.start_scan()
+            # 扫描范围已知：热力图/截面横轴都固定，数据填充时不再缩放/重排。
+            self._heatmap_panel.set_scan_extent(
+                cfg.x0_mm, cfg.x1_mm, cfg.y0_mm, cfg.y1_mm,
+                cfg.res_x_mm, cfg.res_y_mm)
+            self._analysis_panel.set_scan_extent(
+                cfg.x0_mm, cfg.x1_mm, cfg.y0_mm, cfg.y1_mm)
+            self._scan_cmd_time = time.monotonic()
             self._comm.send(CommandBuilder.scan(cfg))
             self._analysis_panel.set_follow_latest(True)
             if self._batch_total > 1:
@@ -433,6 +544,9 @@ class MainWindow(FluentWindow):
                     f"扫描已启动: X={cfg.x0_mm:.0f}-{cfg.x1_mm:.0f} "
                     f"Y={cfg.y0_mm:.0f}-{cfg.y1_mm:.0f}mm"
                 )
+            # 固件要先 X/Y 到原点再 Z 对刀，首点可能几秒后才来；明确提示，
+            # 避免这段物理准备时间被当成“界面卡住不出图”。
+            msg += " — 正在对刀/准备，收到首个点后开始绘图"
             self._status_widget.show_message(msg)
             logger.info(
                 f"Scan run {self._batch_index}/{self._batch_total} started: {cfg}"
@@ -455,22 +569,93 @@ class MainWindow(FluentWindow):
         return max(60_000, est_ms)
 
     def _on_home_done(self) -> None:
-        if not self._awaiting_home:
+        if self._home_purpose is None:
             self._status_widget.show_message("归零完成", 3000)
             return
+
+        purpose = self._home_purpose
         self._home_done_timer.stop()
-        self._awaiting_home = False
-        logger.info(f"Home done, starting scan run {self._batch_index}/{self._batch_total}")
-        self._start_current_run()
+        self._home_purpose = None
+
+        if purpose == self._HOME_PRE_RUN:
+            logger.info(f"Home done, starting scan run {self._batch_index}/{self._batch_total}")
+            self._start_current_run()
+        else:  # _HOME_POST_BATCH
+            logger.info("Post-batch home done")
+            self._finalize_post_batch_home(True)
 
     def _on_home_wait_timeout(self) -> None:
-        if not self._awaiting_home:
+        if self._home_purpose is None:
             return
-        self._awaiting_home = False
-        self._abort_batch(
-            "等待归零完成超时，多次扫描已中止。"
-            "WiFi 连接需固件支持向网络上报 HOME,DONE。"
-        )
+
+        if self._home_purpose == self._HOME_PRE_RUN:
+            self._home_purpose = None
+            self._abort_batch(
+                "等待归零完成超时，多次扫描已中止。"
+                "WiFi 连接需固件支持向网络上报 HOME,DONE。"
+            )
+        else:  # _HOME_POST_BATCH
+            self._finalize_post_batch_home(
+                False, "等待 HOME,DONE 超时（扫描数据已保存）")
+
+    def _send_post_batch_home(self) -> None:
+        """整批最后一次扫描结束后自动归零。数据已归档，归零失败不影响导出。"""
+        if not self._comm or not self._comm.is_connected:
+            self._finalize_post_batch_home(False, "连接已断开，自动归零未执行")
+            return
+        # 提离不足时探针仍贴着样品，三轴同时归零会水平拖动探针；直接跳过
+        lift = self._batch_cfg.z_mm if self._batch_cfg is not None else 0.0
+        if lift < 1.0:
+            logger.info(f"Skip auto-home: lift z={lift:.1f}mm < 1mm")
+            self._finalize_post_batch_home(
+                False, f"提离 z={lift:.1f}mm < 1mm", skipped=True)
+            return
+
+        self._home_purpose = self._HOME_POST_BATCH
+        self._home_done_timer.start(self._home_wait_timeout_ms())
+        try:
+            self._comm.send(CommandBuilder.home(speed=self._control_panel.home_speed))
+            logger.info(
+                f"Auto-home after final run {self._batch_index}/{self._batch_total} "
+                f"(speed={self._control_panel.home_speed} mm/s)"
+            )
+        except CommunicationError as e:
+            self._finalize_post_batch_home(False, f"归零命令发送失败: {e}")
+
+    def _finalize_post_batch_home(self, ok: bool, reason: str = "",
+                                  skipped: bool = False) -> None:
+        """统一收尾“批次结束后自动归零”：成功/超时/ERROR/断线都走这里。"""
+        self._home_done_timer.stop()
+        self._live_refresh_timer.stop()
+        self._home_purpose = None
+
+        total = self._batch_total
+        total_points = sum(len(r) for r in self._batch_runs)
+        final_points = len(self._batch_runs[-1]) if self._batch_runs else 0
+
+        self._batch_cfg = None
+        self._batch_total = 0
+        self._batch_index = 0
+        self._control_panel.set_scanning(False)
+        self._analysis_panel.set_follow_latest(False)
+
+        if ok:
+            if total > 1:
+                msg = f"{total} 次扫描全部完成 — 共 {total_points} 个数据点（已归零）"
+            else:
+                msg = f"扫描完成 — 共 {final_points} 个数据点（已归零）"
+            self._status_widget.show_message(msg, 5000)
+            logger.info(
+                f"Scan batch completed with auto-home: "
+                f"{total} run(s), {total_points} points")
+        else:
+            action = "自动归零已跳过" if skipped else "自动归零失败"
+            msg = (f"扫描完成（{final_points} 点，数据已保存），"
+                   f"{action}: {reason} — 请手动归零")
+            self._status_widget.show_message(msg, 0)
+            (logger.info if skipped else logger.warning)(
+                f"Auto-home {'skipped' if skipped else 'failed'} after scan batch: {reason}")
+            notify_warning(self, action, msg)
 
     def _archive_current_run(self) -> None:
         """中止/停止时把当前未完成的这一轮也保留下来，便于导出已采数据。"""
@@ -480,7 +665,8 @@ class MainWindow(FluentWindow):
     def _abort_batch(self, message: str) -> None:
         was_active = self._batch_cfg is not None
         self._home_done_timer.stop()
-        self._awaiting_home = False
+        self._live_refresh_timer.stop()
+        self._home_purpose = None
         self._archive_current_run()
         self._batch_cfg = None
         self._batch_total = 0
@@ -494,8 +680,10 @@ class MainWindow(FluentWindow):
             notify_error(self, "扫描中止", message)
 
     def _on_stop_scan(self) -> None:
+        was_post_home = self._home_purpose == self._HOME_POST_BATCH
         self._home_done_timer.stop()
-        self._awaiting_home = False
+        self._live_refresh_timer.stop()
+        self._home_purpose = None
         if self._comm:
             try:
                 self._comm.send(CommandBuilder.stop())
@@ -508,7 +696,10 @@ class MainWindow(FluentWindow):
         self._data_store.stop_scan()
         self._control_panel.set_scanning(False)
         self._analysis_panel.set_follow_latest(False)
-        self._status_widget.show_message("扫描已终止")
+        if was_post_home:
+            self._status_widget.show_message("自动归零已终止（扫描数据已保留）")
+        else:
+            self._status_widget.show_message("扫描已终止")
         logger.info("Scan stopped by user")
 
     def _on_apply_config(self, cfg: PlatformConfig) -> None:
@@ -525,7 +716,10 @@ class MainWindow(FluentWindow):
             self._status_widget.show_message("未连接设备，配置仅保存在本地", 3000)
 
     def _on_data_received(self, line: str) -> None:
-        logger.debug(f"RX: {line}")
+        # 扫描中每行写一次 DEBUG 日志会同步落盘，是实测卡顿的来源之一；
+        # 空闲时保留原始行便于排查，扫描数据本身已进 DataStore/CSV。
+        if not self._data_store.is_scanning:
+            logger.debug(f"RX: {line}")
 
         if DataParser.is_home_done(line):
             self._on_home_done()
@@ -547,8 +741,13 @@ class MainWindow(FluentWindow):
             logger.warning(f"FW {parsed.level}: {parsed.text}")
             # 固件扫描/归零失败时只报 ERROR、不一定发 SCAN,DONE；批量流程必须
             # 据此中止，否则会一直停在"扫描中"等待下一轮。
-            if self._batch_cfg is not None and parsed.level == "ERROR":
-                self._abort_batch(f"固件报错，扫描中止: {parsed.text}")
+            if parsed.level == "ERROR":
+                if self._home_purpose == self._HOME_POST_BATCH:
+                    # 批次数据已经归档；归零失败只告警，不能把已采数据也当成失败
+                    self._finalize_post_batch_home(
+                        False, f"固件报错: {parsed.text}")
+                elif self._batch_cfg is not None:
+                    self._abort_batch(f"固件报错，扫描中止: {parsed.text}")
             return
 
         if isinstance(parsed, OverflowWarning):
@@ -561,20 +760,38 @@ class MainWindow(FluentWindow):
         if isinstance(parsed, IdleData):
             self._data_store.update_idle_data(parsed)
         else:
+            if self._data_store.scan_count == 0 and self._scan_cmd_time:
+                elapsed_ms = (time.monotonic() - self._scan_cmd_time) * 1000.0
+                logger.info(
+                    f"First scan point after {elapsed_ms:.0f} ms "
+                    f"(固件对刀/准备 + 串口延迟)")
+                self._scan_cmd_time = 0.0
             self._data_store.add_scan_point(parsed)
 
     def _finish_scan_run(self) -> None:
         """一轮扫描收到 SCAN,DONE：归档本轮数据并决定继续下一轮还是收尾。"""
+        # 自动归零期间可能收到重复/迟到的 SCAN,DONE：本轮已 complete，不能再归档一次
+        if self._batch_cfg is not None and not self._data_store.is_scanning:
+            logger.warning("Ignoring duplicate/late SCAN,DONE while post-home is pending")
+            return
+
+        self._live_refresh_timer.stop()
         self._data_store.complete_scan()
-        self._refresh_heatmap()
-        self._refresh_analysis()
+        # 全量刷新由 DataStore.scan_completed 信号触发（_on_scan_completed），
+        # 这里不再重复刷新，避免结束帧把热力图/基线拟合同一帧算两遍。
+        if self._data_store.truncated:
+            notify_warning(
+                self, "本轮数据被截断",
+                f"本轮点数超过上位机上限 {MAX_SCAN_POINTS:,}，"
+                "超出部分未保存。请降低分辨率或缩小扫描区域后重测。")
 
         if self._batch_cfg is None:
             # 批量流程已经中止（例如用户终止后迟到的 DONE）：只做界面收尾
             self._control_panel.set_scanning(False)
             self._analysis_panel.set_follow_latest(False)
+            suffix = "（数据被截断）" if self._data_store.truncated else ""
             self._status_widget.show_message(
-                f"扫描完成 — 共 {self._data_store.scan_count} 个数据点", 5000
+                f"扫描完成 — 共 {self._data_store.scan_count} 个数据点{suffix}", 5000
             )
             return
 
@@ -594,50 +811,87 @@ class MainWindow(FluentWindow):
             self._begin_next_run()
             return
 
-        total_points = sum(len(r) for r in self._batch_runs)
-        self._batch_cfg = None
-        self._batch_total = 0
-        self._batch_index = 0
-        self._control_panel.set_scanning(False)
-        # 先做最后一次刷新(仍跟随 → 跳到最终最新切片),再恢复手动浏览
-        self._analysis_panel.set_follow_latest(False)
+        # 最后一行：先保持批量状态和“扫描中”UI（开始按钮禁用），
+        # 自动归零完成（HOME,DONE）或失败后再由 _finalize_post_batch_home 统一收尾。
         if total > 1:
-            msg = f"{total} 次扫描全部完成 — 共 {total_points} 个数据点"
+            msg = f"第 {idx}/{total} 次扫描完成（{points} 点），正在归零..."
         else:
-            msg = f"扫描完成 — 共 {points} 个数据点"
-        self._status_widget.show_message(msg, 5000)
-        logger.info(f"Scan batch completed: {total} run(s), {total_points} points")
+            msg = f"扫描完成（{points} 点），正在归零..."
+        if self._data_store.truncated:
+            msg = msg.replace("正在归零...", "数据被截断，正在归零...")
+        self._status_widget.show_message(msg, 0)
+        logger.info(
+            f"Final scan run {idx}/{total} completed ({points} points); auto-home starting")
+        self._send_post_batch_home()
 
     def _on_scan_point_added(self, point) -> None:
         total = self._data_store.scan_count
-        if total % 20 == 0:
-            self._refresh_heatmap()
-            self._refresh_analysis()
-            if self._batch_cfg is not None and self._batch_total > 1:
-                msg = (f"第 {self._batch_index}/{self._batch_total} 次扫描中... "
-                       f"{total} 点")
-            else:
-                msg = f"扫描中... {total} 点"
-            self._status_widget.show_message(msg)
+        # 每个点都检查定时器（isActive 时不动，避免连续点把单次定时器一直往后推）。
+        # 早期实现要凑够 50 点才启动：10 点/秒的线扫要 5 秒才出第一张图。
+        if not self._live_refresh_timer.isActive():
+            delay = (self.FIRST_REFRESH_MS if self._live_refresh_count == 0
+                     else self.LIVE_REFRESH_MS)
+            self._live_refresh_timer.start(delay)
+        # 状态栏最多 2 次/秒：高数据率下逐点刷新 QLabel 也会造成重绘抖动
+        now = time.monotonic()
+        if now - self._last_status_refresh < 0.5:
+            return
+        self._last_status_refresh = now
+        if self._batch_cfg is not None and self._batch_total > 1:
+            msg = (f"第 {self._batch_index}/{self._batch_total} 次扫描中... "
+                   f"{total} 点")
+        else:
+            msg = f"扫描中... {total} 点"
+        self._status_widget.show_message(msg)
 
-    def _refresh_heatmap(self) -> None:
-        if self._data_store.baseline_enabled:
+    def _refresh_live_views(self) -> None:
+        """节流后的实时刷新：热力图 250ms，分析面板 1s（扫描中不跑基线拟合）。"""
+        if not self._data_store.is_scanning:
+            return
+        t0 = time.perf_counter()
+        self._refresh_heatmap(live=True)
+        self._live_refresh_count += 1
+        heat_ms = (time.perf_counter() - t0) * 1000.0
+        now = time.monotonic()
+        if now - self._last_analysis_refresh >= self.ANALYSIS_REFRESH_S:
+            self._last_analysis_refresh = now
+            # 热力图(2 窗格)与截面/趋势(4 图)同帧刷新会叠成一次明显卡顿；
+            # 推迟一帧让两次重绘落在不同的渲染周期。
+            QTimer.singleShot(16, self._refresh_analysis_live)
+        # 只在明显超时的时候留一行日志，便于现场判断卡顿来自绘制还是数据侧
+        if heat_ms >= 100.0:
+            logger.warning(f"Live heatmap refresh slow: {heat_ms:.0f} ms")
+
+    def _refresh_analysis_live(self) -> None:
+        if not self._data_store.is_scanning:
+            return
+        t0 = time.perf_counter()
+        self._refresh_analysis(live=True)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if elapsed_ms >= 100.0:
+            logger.warning(f"Live analysis refresh slow: {elapsed_ms:.0f} ms")
+
+    def _refresh_heatmap(self, live: bool = False) -> None:
+        use_baseline = self._data_store.baseline_enabled and not live
+        if use_baseline:
             x, y, grid_b = self._data_store.get_corrected_heatmap_data(FIELD_B)
             _, _, grid_bx = self._data_store.get_corrected_heatmap_data(FIELD_BX)
         else:
-            x, y, grid_b = self._data_store.get_heatmap_data(FIELD_B)
-            _, _, grid_bx = self._data_store.get_heatmap_data(FIELD_BX)
+            x, y, grid_b, grid_bx = self._data_store.get_heatmap_data_pair()
         if grid_b.size > 0:
-            # 基线关闭时不显示上次拟合残留的 R²
+            # 基线关闭/扫描中不显示上次拟合残留的 R²
             quality_b = (self._data_store.baseline_quality_for(FIELD_B)
-                         if self._data_store.baseline_enabled else None)
+                         if use_baseline else None)
             quality_bx = (self._data_store.baseline_quality_for(FIELD_BX)
-                          if self._data_store.baseline_enabled else None)
+                          if use_baseline else None)
+            # 扫描结束后强制对齐一次色条刻度（扫描中为省重绘会允许 1% 偏差）
             self._heatmap_panel.update_heatmaps(
-                x, y, grid_b, grid_bx, quality_b, quality_bx)
+                x, y, grid_b, grid_bx, quality_b, quality_bx,
+                force_levels=not live)
 
-    def _refresh_analysis(self) -> None:
-        if self._data_store.baseline_enabled:
+    def _refresh_analysis(self, live: bool = False) -> None:
+        use_baseline = self._data_store.baseline_enabled and not live
+        if use_baseline:
             stats_b = self._data_store.get_corrected_statistics(FIELD_B)
             stats_bx = self._data_store.get_corrected_statistics(FIELD_BX)
         else:
@@ -645,10 +899,9 @@ class MainWindow(FluentWindow):
             stats_bx = self._data_store.get_statistics(FIELD_BX)
         self._analysis_panel.update_stats(stats_b, stats_bx)
 
-        x, y, grid_raw_b = self._data_store.get_heatmap_data(FIELD_B)
-        _, _, grid_raw_bx = self._data_store.get_heatmap_data(FIELD_BX)
+        x, y, grid_raw_b, grid_raw_bx = self._data_store.get_heatmap_data_pair()
         if grid_raw_b.size > 0:
-            if self._data_store.baseline_enabled:
+            if use_baseline:
                 _, _, corr_b = self._data_store.get_corrected_heatmap_data(FIELD_B)
                 _, _, corr_bx = self._data_store.get_corrected_heatmap_data(FIELD_BX)
                 self._analysis_panel.update_scan_data(
@@ -659,9 +912,9 @@ class MainWindow(FluentWindow):
                 self._analysis_panel.update_scan_data(x, y, grid_raw_b, grid_raw_bx)
 
         recent = self._data_store.scan_points[-self.MAX_TREND_POINTS:]
-        bs = [p.b for p in recent]
-        bxs = [p.bx for p in recent]
-        if bs:
+        if recent:
+            bs = [p.b for p in recent]
+            bxs = [p.bx for p in recent]
             self._analysis_panel.update_trend(bs, bxs)
 
     def _on_scan_completed(self) -> None:
@@ -670,8 +923,12 @@ class MainWindow(FluentWindow):
 
     def _on_baseline_toggled(self, enabled: bool) -> None:
         self._data_store.baseline_enabled = enabled
-        self._refresh_heatmap()
-        self._refresh_analysis()
+        scanning = self._data_store.is_scanning
+        self._refresh_heatmap(live=scanning)
+        self._refresh_analysis(live=scanning)
+        if enabled and scanning:
+            self._status_widget.show_message(
+                "扫描中先显示原始数据，扫描结束后自动应用基线校正", 3000)
         logger.info(f"Baseline correction {'enabled' if enabled else 'disabled'} "
                     f"(order={self._data_store.baseline_order}, "
                     f"robust={self._data_store.baseline_robust})")
@@ -679,15 +936,17 @@ class MainWindow(FluentWindow):
     def _on_robust_toggled(self, enabled: bool) -> None:
         self._data_store.baseline_robust = enabled
         if self._data_store.baseline_enabled:
-            self._refresh_heatmap()
-            self._refresh_analysis()
+            scanning = self._data_store.is_scanning
+            self._refresh_heatmap(live=scanning)
+            self._refresh_analysis(live=scanning)
         logger.info(f"Robust fitting {'enabled' if enabled else 'disabled'}")
 
     def _on_order_changed(self, order: int) -> None:
         self._data_store.baseline_order = order
         if self._data_store.baseline_enabled:
-            self._refresh_heatmap()
-            self._refresh_analysis()
+            scanning = self._data_store.is_scanning
+            self._refresh_heatmap(live=scanning)
+            self._refresh_analysis(live=scanning)
         logger.info(f"Baseline order changed to {order}")
 
     def _on_idle_data(self, data: IdleData) -> None:
@@ -708,7 +967,10 @@ class MainWindow(FluentWindow):
             self._status_widget.show_message("设备已断开", 3000)
             # 归零等待期间 data_store.is_scanning 为 False,但批量流程仍在推进,
             # 因此同时检查 _batch_cfg，避免断线后界面卡在"扫描中"。
-            if self._batch_cfg is not None or self._data_store.is_scanning:
+            if self._home_purpose == self._HOME_POST_BATCH:
+                # 扫描数据已归档，只是归零中断；保留数据并恢复 UI
+                self._finalize_post_batch_home(False, "连接断开，自动归零中断")
+            elif self._batch_cfg is not None or self._data_store.is_scanning:
                 self._on_stop_scan()
                 logger.warning("Auto-stopped scan due to disconnect")
 

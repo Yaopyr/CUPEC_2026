@@ -34,8 +34,8 @@
 
 ```cpp
 #define ADC_USED_ADDR     0x48    // 双传感器:0x48 两路差分(旧 0x49/VOUT3 弃用)
-#define SENSOR_CH_B       0       // 通道0:AIN0/1(VOUT1)=主 BZ
-#define SENSOR_CH_BX      1       // 通道1:AIN2/3(VOUT2)=新 BX
+#define SENSOR_CH_B       0       // 逻辑角色0=BZ(法向),物理接 VOUT2/AIN2+AIN3
+#define SENSOR_CH_BX      1       // 逻辑角色1=BX(切向),物理接 VOUT1/AIN0+AIN1
 #define ADC_GAIN          GAIN_FOUR
 #define ADC_FSR_VOLTAGE   1.024f
 #define ADC_MAX_RAW       32767
@@ -47,6 +47,8 @@
 | `ADC_GAIN` | GAIN_FOUR | 可编程增益放大器设置（见下表） |
 | `ADC_FSR_VOLTAGE` | 1.024f | **必须与 GAIN 匹配**的满量程电压（V） |
 | `ADC_MAX_RAW` | 32767 | 16 位有符号最大正数值，始终不变 |
+
+> ⚠ `SENSOR_CH_B` / `SENSOR_CH_BX` 是逻辑角色 ID（用于数组下标和灵敏度选择），不是 ADS1115 的 AIN 编号。现场实测 VOUT1(AIN0/1) 接 BX、VOUT2(AIN2/3) 接 BZ；物理读取映射只写在 `sensor.cpp::readRawDifferentialVoltage()`。
 
 ### 增益选项
 
@@ -314,8 +316,8 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
 #define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
-#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行间返回目标顶过零点的余量(mm):够不到才会持续顶住,电流才涨得起来
-#define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 行间返回重锚判定容差(mm):命中点离零点超该值判为途中卡阻
+#define MOTOR_RETURN_MARGIN_MM      2.0f  // 反向行终点(快轴 0 点)越过零点的搜索余量(mm)
+#define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 命中点离零点的最大重锚容差(mm)
 ```
 
 | 宏 | 值 | 单位 | 说明 |
@@ -324,11 +326,13 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | mA | Z 对刀（接触样品）专用阈值，经 `searchTo` 按次传入；对刀接触电流通常低于顶端点电流，故单列标定 |
 | `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 搜索期间 0x27 轮询间隔 |
 | `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 连续超阈次数确认，抗单次电流尖峰 |
-| `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 起步加速段忽略窗，避免启动冲击电流误判 |
+| `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 起步加速段忽略窗，避免启动冲击电流误判（终端 0 点短搜索也沿用：宁可多顶住约 0.4s，也不误判） |
 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 0x27 连读失败上限，超过即中止搜索（拒绝盲推） |
 | `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 170 / Y 170 / Z 120 mm） |
-| `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 行间返回目标顶过零点的余量：让驱动器"够不到目标"从而持续顶住、相电流才涨得起来（与归零的 `MOTOR_HOME_MARGIN_MM` 同一原理，实测顶住时 1393~1779 mA ≫ 阈值 800 mA）。⚠ 去掉余量＝判据失效：目标正好是归零压到的那个深度时，驱动器顶到位就停，电流涨不上阈值，判不出堵转，只能等 2×预估时长+2s 超时（实测卡 20 余秒） |
-| `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 行间返回重锚容差：返回搜索命中堵转点后，只有命中点离零点 ≤ 该值才把该处重锚为 0（否则只告警，防零点静默错位）。须大于顶入深度的逐行离散（10 mm/s 下约 0.6 mm），否则每行都不重锚 |
+| `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 反向行终点（快轴 0 点）越过零点的搜索余量：让驱动器够不到目标、持续顶住，相电流才涨得起来 |
+| `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 终端搜索命中点离零点的最大重锚容差；超过判为途中卡阻，中止扫描（避免把错误位置当 0 点继续采集） |
+
+> 蛇形往返扫描的反向行终点会回到快轴 0 点。若该点位于 X 负止点（沿 X 扫且 `x0≈0`，即归零压入点），普通 `moveTo(0)` 会因驱动器顶住止点、到位标志不来而卡到超时；因此终点改用 `searchTo(-MOTOR_RETURN_MARGIN_MM)` 并在命中后重锚 0。线扫在搜索期间额外按 `MOTOR_POS_POLL_MS` 轮询 0x32 位置，追赶采样继续工作。沿 Y 扫描或 `x0>0` 时快轴 0 点不在止点，仍用普通 `moveTo`。
 
 ### 9.2 启动与诊断参数
 

@@ -37,9 +37,11 @@ void Sensor::begin()
 
     // 两通道各热身读一次(切换 mux 后首帧最不稳定,丢弃),同时确认连接正常。
     // 顺手把码值记进 _lastRaw:饱和告警要用"另一路"的最新读数分流"芯片级/输入级"故障,
-    // 不记的话首次告警可能打出未采样的初值 0(看起来像正常读数,会误判)
-    _lastRaw[0] = _ads->readADC_Differential_0_1();
-    _lastRaw[1] = _ads->readADC_Differential_2_3();
+    // 不记的话首次告警可能打出未采样的初值 0(看起来像正常读数,会误判)。
+    // ⚠ _lastRaw 的下标是逻辑角色(0=BZ, 1=BX),不是 AIN 编号:
+    //    现场实测 VOUT1(AIN0/1) 接的是 BX(切向),VOUT2(AIN2/3) 接的是 BZ(法向)。
+    _lastRaw[0] = _ads->readADC_Differential_2_3();  // 逻辑 BZ = VOUT2
+    _lastRaw[1] = _ads->readADC_Differential_0_1();  // 逻辑 BX = VOUT1
     _initialized = true;
     _lastRetryMs = 0;
 }
@@ -49,13 +51,18 @@ float Sensor::readRawDifferentialVoltage(uint8_t ch)
     // 未初始化或掉线→返回NAN，避免静默输出0 Gs误导用户
     if (!_initialized) return NAN;
 
-    // 通道归一化:非法 ch 按通道0处理(与旧行为一致),同时保证下面数组索引不越界
+    // 角色归一化:非法 ch 按 BZ 角色处理(与旧行为一致),同时保证下面数组索引不越界。
+    // idx 是逻辑角色索引(0=BZ, 1=BX),不是 ADS1115 的 AIN 通道号。
     const uint8_t idx = (ch == SENSOR_CH_BX) ? 1u : 0u;
 
-    // 两个 TMR 共用 0x48,靠 mux 切换轮流读取:
-    //   通道0 = AIN0/AIN1 = VOUT1(主 BZ);通道1 = AIN2/AIN3 = VOUT2(新 BX)
-    int16_t raw = idx ? _ads->readADC_Differential_2_3()
-                      : _ads->readADC_Differential_0_1();
+    // 两个 TMR 共用 0x48,靠 mux 切换轮流读取。
+    // 现场实测接线与早期标注相反:
+    //   逻辑 BZ(法向) = VOUT2 = AIN2/AIN3 → 差分 2_3
+    //   逻辑 BX(切向) = VOUT1 = AIN0/AIN1 → 差分 0_1
+    // 下游(灵敏度选择/饱和告警/_lastRaw)全部按逻辑角色索引,所以只交换这里的读取,
+    // 不要把 SENSOR_CH_B/_BX 的数值对调 —— 那只会对调角色 ID,物理读取反而不变。
+    int16_t raw = idx ? _ads->readADC_Differential_0_1()
+                      : _ads->readADC_Differential_2_3();
 
     // 每次读出处无条件记录(含饱和值):"另一路"的读数必须是最新的,才能作为故障分流判据
     _lastRaw[idx] = raw;
@@ -108,7 +115,9 @@ float Sensor::readMagneticField(uint8_t ch)
     if (isnan(diffVoltage)) return NAN;  // 传播错误状态
 
     // 零磁场时VOUT≈VREF，差分电压接近零
-    // 差分电压(mV) / 灵敏度(mV/Gs) = 磁场(Gs);两通道灵敏度独立标定
+    // 差分电压(mV) / 灵敏度(mV/Gs) = 磁场(Gs);两通道灵敏度独立标定。
+    // 灵敏度按逻辑角色选取:交换物理读取后,B 对应 VOUT2 探头、BX 对应 VOUT1 探头,
+    // 若两颗探头分别标定过,标定值要跟着各自物理探头走(不能只按旧的角色名沿用)。
     float sens = (ch == SENSOR_CH_BX) ? TMR_SENSITIVITY_BX : TMR_SENSITIVITY_B;
     float fieldGs = (diffVoltage * 1000.0f) / sens;
 

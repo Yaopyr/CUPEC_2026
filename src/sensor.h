@@ -21,7 +21,8 @@ private:
     unsigned long _lastProbeMs = 0;   // 上次 I2C 探测时间戳（millis），1s 节流
     unsigned long _lastRetryMs = 0;   // 上次重连尝试时间戳（millis），5s 节流
 
-    // 饱和告警节流 + 诊断（索引 0=主 BZ, 1=新 BX, 与 SENSOR_CH_B/_BX 对应）
+    // 饱和告警节流 + 诊断（索引 0=主 BZ, 1=新 BX, 是逻辑角色索引,不是 AIN 编号;
+    // 物理映射见 sensor.cpp: VOUT1=BX, VOUT2=BZ）
     int16_t _lastRaw[2] = {0, 0};              // 每路最近一次原始码值(含饱和值),供"另一路"判读
     bool _satWarned[2] = {false, false};       // 该路是否已打过"首次告警"长文案
     unsigned long _lastSatWarnMs[2] = {0, 0};  // 该路上次饱和告警时间戳(millis)

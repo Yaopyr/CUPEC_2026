@@ -256,11 +256,19 @@ def _json_list(values: np.ndarray) -> list:
 
 # ── 数据摘要构建 ────────────────────────────────────────
 
-def build_grid_digest(x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> dict:
-    """网格数据的结构化统计摘要（目标 ≤ 5KB）。"""
+def build_grid_digest(x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> Optional[dict]:
+    """网格数据的结构化统计摘要（目标 ≤ 5KB）。
+
+    退化网格（单行/单列或整幅 NaN）返回 None：np.gradient 要求每轴至少
+    2 个元素，np.nanargmax 在全 NaN 时会抛 ValueError；异常若穿透 Qt 槽
+    会直接终止进程。
+    """
     grid = np.asarray(grid, dtype=np.float64)
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
+    if (grid.ndim != 2 or grid.size == 0 or min(grid.shape) < 2
+            or x.size == 0 or y.size == 0 or not np.isfinite(grid).any()):
+        return None
     ny, nx = grid.shape
 
     stats = _column_stats(grid.ravel())
@@ -380,9 +388,13 @@ def build_csv_digest(columns: dict, file_path: str) -> dict:
 
 
 def build_live_digest(data_store) -> Optional[dict]:
-    """实时扫描数据（DataStore）→ 统计摘要；无数据返回 None。"""
+    """实时扫描数据（DataStore）→ 统计摘要；无数据/退化网格返回 None。"""
     x, y, grid = data_store.get_heatmap_data()
     if grid.size == 0:
+        return None
+    field = build_grid_digest(x, y, grid)
+    if field is None:
+        # 单行/单列扫描或整幅 NaN，摘要无意义
         return None
 
     digest = {
@@ -391,7 +403,7 @@ def build_live_digest(data_store) -> Optional[dict]:
         "points": data_store.scan_count,
         "z_height": _r4(data_store.platform_config.z_mm),
         "baseline_enabled": bool(data_store.baseline_enabled),
-        "field": build_grid_digest(x, y, grid),
+        "field": field,
     }
 
     if data_store.baseline_quality is not None:

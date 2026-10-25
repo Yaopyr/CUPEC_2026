@@ -62,8 +62,8 @@ flowchart LR
 ```
 ESP32-S3-WROOM-1-N16R8
 ├── I2C1 (Wire1): GPIO9=SDA, GPIO10=SCL ─── ADS1115 (0x48, 双通道)
-│   ├── AIN0-AIN1 差分输入 ─── TMR265x#1 VOUT1-VREF1 (主 BZ)
-│   └── AIN2-AIN3 差分输入 ─── TMR265x#2 VOUT2-VREF2 (新 BX)
+│   ├── AIN0-AIN1 差分输入 ─── TMR265x#1 VOUT1-VREF1 (BX 切向)
+│   └── AIN2-AIN3 差分输入 ─── TMR265x#2 VOUT2-VREF2 (BZ 法向)
 ├── I2C0 (Wire):  GPIO14=SDA, GPIO13=SCL ── SSD1306 OLED (0x3C)
 ├── GPIO4  (INPUT_PULLUP) ─── SW1 降噪切换按钮 (按下→GND)
 ├── UART1 (Serial1): GPIO11=TX, GPIO12=RX ─── ZDT 闭环电机总线(地址1=X, 2=Y, 3=Z)
@@ -229,12 +229,13 @@ loop() 单次迭代
 ### 5.1 数据流
 
 ```
-TMR265x#1(BZ)            ADS1115                    Sensor                   Filter
+TMR265x(BZ)              ADS1115                    Sensor                   Filter
 ┌──────────┐            ┌──────────┐              ┌──────────┐             ┌──────────┐
-│ VOUT1    ├──AIN0──────►│ PGA=4x (GAIN_FOUR) │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►rawB/(filtered)
-│ VREF1    ├──AIN1──────►│ ±1.024V            │   raw       │ raw→mag  │  各通道   │ 均值×2   │
+│ VOUT2    ├──AIN2──────►│ PGA=4x (GAIN_FOUR) │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►rawB/(filtered)
+│ VREF2    ├──AIN3──────►│ ±1.024V            │   raw       │ raw→mag  │  各通道   │ 均值×2   │
 └──────────┘  差分      └──────────┘              └──────────┘             └──────────┘
-TMR265x#2(BX) 同构: VOUT2/VREF2 → AIN2/AIN3。两通道同拍交替读取,各配一个 Filter 实例,输出 B 与 BX
+TMR265x(BX) 同构: VOUT1/VREF1 → AIN0/AIN1。两通道同拍交替读取,各配一个 Filter 实例,输出 BZ 与 BX。
+⚠ 代码里的 SENSOR_CH_B/_BX 是逻辑角色 ID，不是 AIN 编号；物理映射只在 sensor.cpp 中。
 ```
 
 ### 5.2 关键公式
@@ -413,11 +414,11 @@ processIncomingCommand(cmd)
 |------|---------------------|---------------------|
 | 快速轴移动方式 | 步进→停止→采集→步进 | 连续移动→定时采集 |
 | 数据采集时机 | 每个点停留 200ms 后 | 位置追赶采样——每经过一个网格点采样一次 |
-| 快速轴返回方式 | FAST_RETURN 以扫描速度跑回零点（不采样） | FAST_RETURN 以扫描速度跑回零点（不采样） |
+| 行间换向方式 | 行末翻转方向，下一行反向扫描（回程同样采样） | 行末翻转方向，下一行反向扫描（回程同样采样） |
 | 采样密度 | 由 resolution 决定 | 由 resolution + 速度决定 |
 | 适用场景 | 精确磁场分布测量 | 快速大面积巡扫 |
 
-### 8.3 扫描状态机（12 扫描阶段 + 2 归零阶段）
+### 8.3 扫描状态机（10 扫描阶段 + 2 归零阶段）
 
 ```
                           ┌──────────────────────────────────────────┐
@@ -444,23 +445,15 @@ processIncomingCommand(cmd)
                               └──────────┘
                                     │
                                     ▼  (线扫与点扫统一)
-                              ┌──────────────┐
-                              │PHASE_FAST_   │  快速轴以扫描速度跑回零点
-                              │RETURN        │  (期间不采集)
-                              └──────────────┘
-                                    │ 快速轴回零到位
-                                    ▼
-                              ┌──────────────┐
-                              │PHASE_FAST_   │  150ms等待机械振荡衰减
-                              │RETURN_SETTLE │
-                              └──────────────┘
+                              【行末翻转扫描方向】
+                              下一行反向扫描（回程同样采样）
                                     │
                          ┌─────────┴─────────┐
                     scan_line            scan_point
                          │                   │
                          ▼                   ▼
                    PHASE_LINE_FAST      PHASE_MOVE_FAST
-                   (正向扫新行)         (正向点扫新行)
+                   (反向/正向扫新行)     (反向/正向点扫新行)
                          │                   │
                          │    ┌──────────────┘
                          │    │
@@ -510,7 +503,7 @@ processIncomingCommand(cmd)
 - **软件零点**：`home` 命令做物理寻端（Z 正向 / X 负向 / Y 正向搜索至堵转）后定义：
   X∈[0,平台X]、Y∈[Y下限,Y上限]（正止点=+Y上限）、Z∈[-平台Z,0]（顶部=0，向下为负）；上电时 `0A 6D` 清零使上电位置暂为 0，归零后才与机械端点对齐
 - **位置追踪**：`_currentPos`（脉冲）←→ `_stepsToMm()` (毫米)；运动中由位置寄存器 0x32 轮询实时刷新
-- **扫描零点**：扫描起始 X/Y 到原点、Z 对刀提离后把该处定义为 (0,0,0)；绝对零点由 `home` 的三轴堵转寻端定义。行间返回用堵转搜索收尾：目标越过零点 `MOTOR_RETURN_MARGIN_MM`（驱动器"够不到目标"才会持续顶住、相电流才涨得起来，与归零同一判据）——顶住止点（命中）时把该处重锚为 0（逐行消漂），零点在自由空间（未命中）则顶过后退回零点、不重锚；命中点离零点超过 `MOTOR_RETURN_ANCHOR_TOL_MM` 判为途中卡阻，只告警不重锚
+- **扫描零点**：扫描起始 X/Y 到原点、Z 对刀提离后把该处定义为 (0,0,0)；绝对零点由 `home` 的三轴堵转寻端定义。蛇形往返扫描的快速轴用闭环 0x32 位置反馈换向；反向行终点若落在 X 负止点（沿 X 扫且 `x0≈0`），用 `searchTo(-MOTOR_RETURN_MARGIN_MM)` 短搜索收尾，命中后重锚 0，线扫在搜索期间额外轮询 0x32 继续采样。整批最后一次扫描结束后由上位机自动执行 `home` 重建绝对零点。往返换向会在每行起步处引入丝杆齿隙偏移，若热力图出现行间错位需做反向间隙补偿
 - **纯软件限位**：无物理限位开关，`move` 按上述坐标系钳位（X [0,平台X]、Y [Y下限,Y上限]、Z [-平台Z,0]）
 
 ---
@@ -622,8 +615,8 @@ SCAN,DONE
 | `home` | speed(可选) | 物理寻端归零（三轴同时）：X 负向 / Y 正向 / Z 正向搜索堵转端点，定义软件零点；speed 覆盖缺省搜索速度(10mm/s) |
 | `stop` | — | 立即停止所有电机并释放使能 |
 | `move` | x, y, z, speed | 相对位移（mm），speed 可选 |
-| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向回零点扫 |
-| `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向回零线扫 |
+| `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 蛇形往返点扫（回程也采样） |
+| `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 蛇形往返线扫（回程也采样） |
 | `config` | x, y, z | 运行时修改平台尺寸限位 |
 | `wifi` | ssid, password | 运行时修改 WiFi 凭据 |
 | `defect` | enable (0/1) | 切换暗伤模式（滤波窗口 8↔3） |
@@ -678,9 +671,8 @@ _parseStr(json, key)
            └─ 非最后行:
                ├─ STEP_SLOW → 慢速轴前进一步
                ├─ SETTLE → 等待 150ms (慢速轴机械稳定)
-               ├─ FAST_RETURN → 快速轴以扫描速度跑回零点
-               │                (不采集数据)
-               └─ MOVE_FAST → 开始新一行
+               ├─ 行末已翻转方向 → 下一行反向扫描（回程同样采样）
+               └─ MOVE_FAST → 移动到新一行首点（total 或 0）
 ```
 
 ### 12.2 线扫完整时序
@@ -695,13 +687,12 @@ _parseStr(json, key)
 帧M:   LINE_FAST → 快速轴连续移动到 totalFastSteps
        ├─ 位置追赶采样: _emitData() (每经过一个网格点采样一次)
        ...
-帧M:  LINE_FAST完成 (快速轴到达终点)
+帧M:  LINE_FAST完成 (快速轴到达本行终点)
        ├─ _emitData() → 最后一次采样
        ├─ STEP_SLOW → 慢速轴前进一步
        ├─ SETTLE → 等待 150ms
-       ├─ FAST_RETURN → 快速轴以扫描速度跑回零点（不采样）
-       ├─ FAST_RETURN_SETTLE → 等待 150ms 机械稳定
-       └─ LINE_FAST → 下一行从零点正向扫描
+       ├─ 行末已翻转方向
+       └─ LINE_FAST → 下一行沿相反方向扫描（回程同样采样）
        ...
 最后一行完成 → COMPLETE
 ```

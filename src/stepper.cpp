@@ -149,6 +149,7 @@ Stepper::Stepper(uint8_t addr, char axisName)
     , _lastSearchMa(-1)
     , _lastCurrentPollMs(0)
     , _searchAnnounce(true)
+    , _searchPollPos(false)
 {
 }
 
@@ -779,11 +780,13 @@ void Stepper::moveTo(long targetPulses)
 }
 
 // 搜索移动:与 moveTo 同一套守卫与启动流程,区别在运动期间 update() 以相电流阈值判堵转。
-// announce=false 静默命中/未命中明文行(批量搜索场景避免逐行刷屏;当前调用方均用默认 true)
-void Stepper::searchTo(long targetPulses, bool announce, int stallMa)
+// announce=false 静默命中/未命中明文行(批量搜索场景避免逐行刷屏;扫描终端搜索只播报首行)
+void Stepper::searchTo(long targetPulses, bool announce, int stallMa,
+                       bool pollPositionDuringSearch)
 {
     _searchAnnounce = announce;
     _searchStallMa = stallMa;
+    _searchPollPos = pollPositionDuringSearch;
     _searching = true;
     _searchHit = false;
     _overCurrentCount = 0;
@@ -961,7 +964,7 @@ void Stepper::_finishArrive()
         _currentPos = _targetPos;  // 读不到则信任软件目标
     }
     _moving = false;
-    if (_searching) { _searching = false; _searchHit = false; }  // 到达而非堵转 → 搜索未命中
+    if (_searching) { _searching = false; _searchPollPos = false; _searchHit = false; }  // 到达而非堵转 → 搜索未命中
 }
 
 // 堵转/保护:解除后重发一次;无重试次数则停止并报警(视为到达以免状态机死等)
@@ -988,6 +991,7 @@ void Stepper::_handleProtect()
 void Stepper::_finishSearch(bool hit)
 {
     _searching = false;
+    _searchPollPos = false;
     _searchHit = hit;
     stop();
 
@@ -1020,6 +1024,26 @@ void Stepper::_updateSearch(unsigned long now)
     const unsigned long overdueSt  = now - _lastStatusPollMs;
     const bool curDue = overdueCur >= MOTOR_SEARCH_CURRENT_POLL_MS;
     const bool stDue  = overdueSt  >= MOTOR_STATUS_POLL_MS;
+
+    // 可选位置轮询(反向行扫到零点时,线扫追赶采样需要实时坐标)。
+    // 三路按“超期/周期”比例选最该服务的一路,每次仍只做一次总线事务。
+    if (_searchPollPos)
+    {
+        const unsigned long overduePos = now - _lastPosPollMs;
+        if (overduePos >= MOTOR_POS_POLL_MS)
+        {
+            const unsigned long scoreSt  = overdueSt / MOTOR_STATUS_POLL_MS;
+            const unsigned long scoreCur = overdueCur / MOTOR_SEARCH_CURRENT_POLL_MS;
+            const unsigned long scorePos = overduePos / MOTOR_POS_POLL_MS;
+            if (scorePos >= scoreSt && scorePos >= scoreCur)
+            {
+                _lastPosPollMs = now;
+                int32_t p;
+                if (_readPositionPulses(p)) _currentPos = _driverToSoft(p);
+                return;
+            }
+        }
+    }
 
     if (stDue && (!curDue || overdueSt * MOTOR_SEARCH_CURRENT_POLL_MS > overdueCur * MOTOR_STATUS_POLL_MS))
     {

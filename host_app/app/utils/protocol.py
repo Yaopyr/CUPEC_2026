@@ -61,12 +61,41 @@ class ScanConfig:
     x1_mm: float = 150.0
     y0_mm: float = 0.0
     y1_mm: float = 130.0
-    z_mm: float = 0.0
-    res_x_mm: float = 0.1
-    res_y_mm: float = 0.1
+    z_mm: float = 1.0        # 提离：对刀接触样品后正向退回的距离(mm)
+    res_x_mm: float = 1.0    # 默认 1mm，与固件默认一致；0.1mm 全平台约 195 万点，会超上限
+    res_y_mm: float = 1.0
     speed_mmps: float = 10.0
     dir: str = "x"  # 扫描方向："x"=沿X轴（默认），"y"=沿Y轴
     repeat: int = 1  # 扫描次数：同一组参数连续扫描的轮数（不在下发命令中，仅上位机使用）
+
+
+# 上位机内存/刷新能力的硬上限。超过该值不再启动扫描（避免跑到一半静默丢数据）。
+# 200k 点约占几十 MB 内存，且刷新已做节流；更大规模请降低分辨率或缩小扫描区域。
+MAX_SCAN_POINTS = 200_000
+
+
+def scan_estimate(cfg: ScanConfig) -> tuple[int, float]:
+    """估算扫描点数与耗时（秒）。仅用于启动前提示/拦截，偏保守。
+
+    固件现在为单向采样：每行只在前向 0→终点 采样，行末返回 0 的整段不采样，
+    所以耗时 = 前向扫描 + 返回行程（返回不产生数据点）。点数仍按前向网格点计。
+    """
+    nx = int(max(0.0, cfg.x1_mm - cfg.x0_mm) / max(cfg.res_x_mm, 1e-6)) + 1
+    ny = int(max(0.0, cfg.y1_mm - cfg.y0_mm) / max(cfg.res_y_mm, 1e-6)) + 1
+    points = max(1, nx * ny)
+    speed = max(cfg.speed_mmps, 1e-3)
+    if cfg.dir == "y":
+        length, rows, step = max(0.0, cfg.y1_mm - cfg.y0_mm), nx, cfg.res_y_mm
+    else:
+        length, rows, step = max(0.0, cfg.x1_mm - cfg.x0_mm), ny, cfg.res_x_mm
+    if cfg.cmd == "scan_point":
+        # 前向：每点驻留 0.2s + 移动 + 到位判定；返回：每行一次整行行程
+        seconds = (points * (0.2 + max(step, 0.01) / speed + 0.45)
+                   + rows * (length / speed + 0.4))
+    else:
+        # 线扫：前向 + 返回各走一趟，再加每行慢轴步进/稳定开销
+        seconds = 2.0 * length * rows / speed + rows * 0.6 + 30.0
+    return int(points), float(seconds)
 
 
 class CommandBuilder:

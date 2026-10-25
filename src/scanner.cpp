@@ -2,8 +2,13 @@
 // 核心状态机驱动三轴自动扫描平台，支持点扫描和线扫描两种模式
 //
 // 关键设计：
-//   1. 快速轴回零单向扫描 — 每行从零点正向扫描，行间快速返回不采样，消除蛇形锯齿；
-//      快速轴由命令参数 "dir" 选择（"x"=X轴/"y"=Y轴），状态机按角色（快/慢轴）运转
+//   1. 单向采样 — 每行快速轴只在前向 0→终点 时采样/发射 SCAN 数据；行末
+//      慢轴进给，快速轴返回 0 的整段不采样、不计数（回程不产生数据点）。
+//      这样每个网格行都来自同一方向，避免回程反向间隙/齿隙污染同一行。
+//      返回 0 时若落在 X 负止点(x0≈0)，用一次越过零点的短堵转搜索收尾并
+//      重锚 0(普通 moveTo(0) 会顶住止点卡死)；批次结束后的物理归零由上位机
+//      统一执行。快速轴由命令参数 "dir" 选择（"x"=X轴/"y"=Y轴），状态机按
+//      角色（快/慢轴）运转
 //   2. 线扫描位置追赶采样 — 用纯软件计数器 _nextLineSample 决定采样时机，
 //      不依赖电机位置反馈或定时器，确保每个网格点都有数据且坐标精确
 //   3. 环形输出缓冲 — 解耦采样线程和发送线程，避免串口阻塞导致丢步
@@ -28,6 +33,12 @@ Scanner::Scanner()
     , _scanAlongY(false)
     , _pointScan(false)
     , _lineScanActive(false)
+    , _fastReversed(false)
+    , _fastZeroAtStop(false)
+    , _terminalZeroPoint(false)
+    , _terminalZeroFallback(false)
+    , _returnResolved(false)
+    , _returnHitLogged(false)
     , _totalFastSteps(0)
     , _totalSlowSteps(0)
     , _fastStepSize(1)
@@ -38,8 +49,6 @@ Scanner::Scanner()
     , _totalLines(0)
     , _dwellStartMs(0)
     , _settleStartMs(0)
-    , _returnCorrected(false)
-    , _returnHitLogged(false)
     , _lastFieldValue(NAN)
     , _lastFieldValueBx(NAN)
     , _lastFieldUpdateMs(0)
@@ -167,14 +176,13 @@ void Scanner::update()
                 float avgFieldBx = (_dwellSampleCountBx > 0)
                     ? _dwellFieldSumBx / (float)_dwellSampleCountBx
                     : _lastFieldValueBx;
+                // 单向采样：每个驻留点都按网格位置发射（点扫 _emitData 会对齐到网格）
                 _emitData(false, 0, avgField, avgFieldBx);
 
-                _targetFastStep += _fastStepSize;
-
-                // 快速轴回零单向扫描：始终正向移动
-                if (_targetFastStep > _totalFastSteps)
+                // 固定正向推进：0 → total；越界即本行结束
+                const long nextTarget = _targetFastStep + _fastStepSize;
+                if (nextTarget > _totalFastSteps)
                 {
-                    _phase = PHASE_STEP_SLOW;
                     _currentLine++;
                     if (_currentLine >= _totalLines)
                     {
@@ -182,12 +190,19 @@ void Scanner::update()
                     }
                     else
                     {
-                        _targetSlowStep += _slowStepSize;
+                        // 行末：慢轴进给 + 快轴返回 0（返回段不采样）；下一行从 0 开始
+                        _targetFastStep = 0;
+                        if (_currentLine == _totalLines - 1)
+                            _targetSlowStep = _totalSlowSteps;
+                        else
+                            _targetSlowStep += _slowStepSize;
                         _slow()->moveTo(_targetSlowStep);
+                        _startRowReturn();
                     }
                 }
                 else
                 {
+                    _targetFastStep = nextTarget;
                     _phase = PHASE_MOVE_FAST;
                     _fast()->moveTo(_targetFastStep);
                 }
@@ -196,93 +211,50 @@ void Scanner::update()
         break;
 
     case PHASE_STEP_SLOW:
-        if (!_slow()->isMoving())
+        // 行末慢轴进给与快轴返回并行；这里等两者都停稳（返回搜索未命中时还会
+        // 额外发一个退回 0 的 moveTo），避免没停稳就进入下一行采样
+        if (!_slow()->isMoving() && !_fast()->isMoving())
         {
             _settleStartMs = millis();
             _phase = PHASE_SETTLE;
         }
         break;
 
-    case PHASE_SETTLE:
-        // 慢速轴走完后等150ms让快速轴电机机械振荡衰减再反转，避免三声连续冲击
-        if (millis() - _settleStartMs >= SETTLE_MS)
-        {
-            // 线扫描与点扫描统一：快速轴以扫描速度单程跑回零点，下一行重新正向扫描
-            // (单向扫描消除蛇形锯齿,返回期间不采集数据)。
-            // 判到位用堵转搜索(与归零同一判据):零点就是归零时"顶住止点"的位置(见 PHASE_HOME_ALL),
-            // 纯 moveTo 要驱动器精确到达该压入点并回报到位标志,而顶住时误差永不清零、到位标志不来
-            // —— 只能等 2×预估时长+2s 超时(实测卡 20 余秒)。
-            // ⚠ 目标必须越过零点 MOTOR_RETURN_MARGIN_MM:驱动器够不到目标才会持续顶住,相电流才涨得起来
-            //   (归零靠 MOTOR_HOME_MARGIN_MM 同理,实测顶住时 1393~1779mA≫800mA);只顶到零点时顶到位就停,
-            //   电流涨不到阈值,判不出堵转。
-            // announce=首行播报:命中/未命中明细是阈值标定与现场排查的唯一正反馈,首行打一次,之后静默不刷屏
-            _fast()->setSpeed(_speed);
-            _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()), !_returnHitLogged);
-            _returnHitLogged = true;
-            _returnCorrected = false;
-            _phase = PHASE_FAST_RETURN;
-        }
-        break;
-
-    // PHASE_FAST_RETURN: 等待快速轴跑回零点(期间不采集数据)。三种结局:
-    //   未命中(零点不在止点上,如扫描起点停在行程中间)= 搜索顶过了 2mm → 退回零点再收尾
-    //   命中(顶住止点)→ 该处就是零点,重锚(逐行消除累积漂移)
-    //   其余(途中卡阻 / 相电流读失败中止 / 超时兜底)→ 位置对不上就只告警,绝不静默改零点
-    // 到位后先等机械稳定再反转方向,避免未停稳就开始正转记录数据
     case PHASE_FAST_RETURN:
+        // 快轴从 total 回 0（不采样）。X 的 0 点压在负止点时，searchTo 收尾，
+        // 命中且离零点足够近则重锚 0；未命中且越过零点则退回 0；命中过远判卡阻。
         if (!_fast()->isMoving())
         {
-            if (!_fast()->searchHit() && !_returnCorrected && _fast()->getPosition() <= 0)
+            if (_fastZeroAtStop && !_returnResolved)
             {
-                // 未命中 + 位置已越过零点 = 零点在自由空间(搜索真的走到了越过零点的目标):
-                // 退回零点。自由空间里纯 moveTo 必到位,不会卡。
-                // (位置没越过零点的未命中是中止/超时兜底,不在这里修正 —— 落到下面告警,别白跑一趟顶压)
-                _fast()->setSpeed(_speed);
-                _fast()->moveTo(0);
-                _returnCorrected = true;
+                _returnResolved = true;
+                _resolveTerminalZero(true);
+                if (_phase == PHASE_IDLE) break;   // 途中卡阻，扫描已中止
+                if (_fast()->isMoving()) break;    // 退回 0 的修正移动进行中
             }
-            else
-            {
-                long off = _fast()->getPosition();
-                if (off < 0) off = -off;
-                if (off <= _mmToSteps(MOTOR_RETURN_ANCHOR_TOL_MM, _fastSpm()))
-                {
-                    // 只有"顶住止点命中"才重锚:自由空间到点没有绝对物理基准,重锚会把驱动器
-                    // 每次到位的残余误差逐行累加(零点静默走位)
-                    if (_fast()->searchHit()) _fast()->setPosition(0);
-                }
-                else
-                {
-                    // 命中点离零点过远=返回途中卡阻;未命中却停在远处=相电流读失败中止/超时兜底。
-                    // 两种情况都不能静默改零点(后果链见 PHASE_HOME_ALL 注释),只告警
-                    Serial.printf("WARNING: 快速轴返回未到零点(距%.2fmm,命中=%d),未重锚 — 本行起点可疑,建议停止后重新归零\n",
-                                  _stepsToMm(off, _fastSpm()), _fast()->searchHit() ? 1 : 0);
-                    Serial0.printf("WARNING: 快速轴返回未到零点(距%.2fmm,命中=%d),未重锚\n",
-                                   _stepsToMm(off, _fastSpm()), _fast()->searchHit() ? 1 : 0);
-                }
-                _settleStartMs = millis();
-                _phase = PHASE_FAST_RETURN_SETTLE;
-            }
+            _phase = PHASE_STEP_SLOW;
         }
         break;
 
-    case PHASE_FAST_RETURN_SETTLE:
-        // 快速轴归零后等待机械振荡衰减再正转，避免带着残余动量开始扫描
+    case PHASE_SETTLE:
+        // 慢速轴/返回走完后等 150ms 让机械振荡衰减，下一行固定从 0 正向扫描。
+        // 返回段不采样，这里不再做“行末翻转方向”。
         if (millis() - _settleStartMs >= SETTLE_MS)
         {
             _fast()->setSpeed(_speed);
             if (_lineScanActive)
             {
-                // 线扫描：返回零点后开始下一行正向扫描
+                // 线扫：快轴已在 0，下一行重新 0→total，计数器从 0 开始
                 _phase = PHASE_LINE_FAST;
-                _fast()->moveTo(_totalFastSteps);
                 _nextLineSample = 0;
+                _fast()->moveTo(_totalFastSteps);
             }
             else
             {
-                // 点扫描：返回零点后进入逐点移动
-                _targetFastStep = 0;
+                // 点扫：快轴已在 0；moveTo(0) 的 delta==0 分支直接置 _moving=false，
+                // 随后 PHASE_MOVE_FAST → PHASE_DWELL，保证每行首点恰好采样一次
                 _phase = PHASE_MOVE_FAST;
+                _targetFastStep = 0;
                 _fast()->moveTo(0);
             }
         }
@@ -290,7 +262,8 @@ void Scanner::update()
 
     case PHASE_LINE_FAST:
         {
-            // 快速轴回零单向扫描：始终正向采集，行间由 PHASE_FAST_RETURN 跑回零点(不采样)
+            // 单向采样：快轴固定 0→total，curFast 递增；行末返回 0 由
+            // PHASE_FAST_RETURN 完成，返回段不进入本分支，也不会发射数据。
             // 基于位置的追赶采样：每帧 while(true) 追赶所有已被电机越过的网格位置，
             // 确保每个 _fastStepSize 网格点都有数据，不依赖定时器也不遗漏
             //
@@ -301,38 +274,44 @@ void Scanner::update()
             if (millis() - _lastFieldUpdateMs <= FIELD_TIMEOUT_MS)
             {
                 long curFast = _fast()->getPosition();
-                while (true)
+                while (curFast >= _nextLineSample)
                 {
-                    if (curFast < _nextLineSample) break;
-
                     // 成对快照:追赶跳点时同一拍的两个通道值一起复用,禁止跨拍拼配
                     _emitData(true, _nextLineSample, _lastFieldValue, _lastFieldValueBx);
                     _nextLineSample += _fastStepSize;
+                    if (_nextLineSample > _totalFastSteps) break;
+                }
+            }
 
-                    if (_nextLineSample > _totalFastSteps)
-                    {
-                        _nextLineSample = _totalFastSteps + 1;
-                        break;
-                    }
+            // 行末补最后一个网格点:位置轮询可能停在端点前,导致端点未发射。
+            // 只在计数器正好停在端点时补一次,不会和追赶循环重复发射。
+            const unsigned long endpointFreshMs = FIELD_TIMEOUT_MS + MOTOR_SETTLE_MS + 100;
+            if (!_fast()->isMoving() && millis() - _lastFieldUpdateMs <= endpointFreshMs)
+            {
+                if (_nextLineSample == _totalFastSteps)
+                {
+                    _emitData(true, _totalFastSteps, _lastFieldValue, _lastFieldValueBx);
+                    _nextLineSample = _totalFastSteps + _fastStepSize;
                 }
             }
 
             if (!_fast()->isMoving())
             {
-                _phase = PHASE_STEP_SLOW;
                 _currentLine++;
                 if (_currentLine >= _totalLines)
                 {
                     _completeScan();
+                    break;
                 }
+                // 行末：下一行固定从 0 开始采样；慢轴进给与快轴返回 0 并行，
+                // 返回段不采样（由 _startRowReturn 进入 PHASE_FAST_RETURN）。
+                _nextLineSample = 0;
+                if (_currentLine == _totalLines - 1)
+                    _targetSlowStep = _totalSlowSteps;
                 else
-                {
-                    if (_currentLine == _totalLines - 1)
-                        _targetSlowStep = _totalSlowSteps;
-                    else
-                        _targetSlowStep += _slowStepSize;
-                    _slow()->moveTo(_targetSlowStep);
-                }
+                    _targetSlowStep += _slowStepSize;
+                _slow()->moveTo(_targetSlowStep);
+                _startRowReturn();
             }
         }
         break;
@@ -432,18 +411,15 @@ float Scanner::getProgress() const
     if (_totalPoints <= 0) return 0.0f;
     if (_fastStepSize <= 0 || _slowStepSize <= 0) return 0.0f;
 
-    // 点扫行内进度用目标网格位置;线扫用追赶采样计数器(_nextLineSample 递增即已采点数)
+    // 点扫行内进度用目标网格位置;线扫用追赶采样计数器。
+    // 反向行计数从 total 递减到 0，换算成"本行已采点数"要用 total - counter。
     long perLine = (_totalFastSteps / _fastStepSize) + 1;
-    long inLine;
-    if (_lineScanActive)
-    {
-        inLine = _nextLineSample / _fastStepSize;
-        if (inLine > perLine) inLine = perLine;
-    }
-    else
-    {
-        inLine = (_targetFastStep >= 0 ? _targetFastStep : 0) / _fastStepSize;
-    }
+    const long counter = _lineScanActive ? _nextLineSample : _targetFastStep;
+    long inLine = _fastReversed
+        ? (_totalFastSteps - counter) / _fastStepSize
+        : (counter / _fastStepSize);
+    if (inLine < 0) inLine = 0;
+    if (inLine > perLine) inLine = perLine;
 
     long completedPoints = _currentLine * perLine + inLine;
     if (completedPoints > _totalPoints) completedPoints = _totalPoints;
@@ -588,13 +564,22 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     _targetFastStep = 0;
     _targetSlowStep = 0;
     _currentLine = 0;
+    _fastReversed = false;  // 单向采样：每行固定 0→终点，返回 0 不采样
+    // 快轴 0 点是否落在 X 负止点(归零压入点):沿 X 扫、x0≈0,且扫描起点前
+    // X 本身就在 0 附近(扫描原点是"当前坐标 + x0",不是绝对坐标)。
+    // 沿 Y 扫时快轴 0 点是 y0,不在 Y 正止点(+130)上,普通 moveTo 不会顶住。
+    // 容差 8 脉冲≈0.01mm,容忍归零后 1~2 脉冲的坐标残差。
+    _fastZeroAtStop = (!_scanAlongY && x0 <= 0.01f &&
+                       _x->getPosition() >= -8 && _x->getPosition() <= 8);
+    _terminalZeroPoint = false;
+    _terminalZeroFallback = false;
+    _returnResolved = false;
+    _returnHitLogged = false;
     _pointScan = !isLineScan;
     _lineScanActive = isLineScan;
     // 溢出计数属于本轮扫描:上一轮若被 stop 打断(_cmdStop 不走 _completeScan)会残留 ≥1,
     // 不清零则本轮"首次溢出"判不成立、告警被静默吞掉
     _overflowCount = 0;
-    // 同理:"首行返回播报"也属于本轮扫描,不清零则第二轮扫描的返回明细一行都不打
-    _returnHitLogged = false;
 
     _liftMm = pz;  // 提离距离:Z 对刀接触样品后正向退回该距离
 
@@ -873,7 +858,9 @@ void Scanner::_completeScan()
 {
     if (_x) { _x->disable(); }
     if (_y) _y->disable();
-    // Z 轴全局锁定，扫描完成后保持使能
+    // Z 轴全局锁定，扫描完成后保持使能。
+    // 扫描结束后的物理归零由上位机在整批最后一次 SCAN,DONE 后发送 home 执行,
+    // 固件这里不自动归零(直接串口发 scan_* 的用法不应被强制移动)。
     _phase = PHASE_COMPLETE;
     _pointScan = false;
     _lineScanActive = false;
@@ -888,6 +875,103 @@ void Scanner::_completeScan()
     }
 
     _pushOutput("SCAN,DONE");
+}
+
+// 行末返回：调用方已把慢轴 moveTo 到下一行；这里把快轴从 total 送回 0。
+// 返回段全程不采样、不计数（不产生 SCAN 数据点）。X 的 0 点压在负止点时
+// 用越过零点的短堵转搜索收尾，避免 moveTo(0) 顶住止点后到位标志不来。
+void Scanner::_startRowReturn()
+{
+    _fastReversed = false;
+    _terminalZeroPoint = false;
+    _terminalZeroFallback = false;
+    _returnResolved = false;
+    _fast()->setSpeed(_speed);
+    if (_fastZeroAtStop)
+    {
+        _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()),
+                          !_returnHitLogged, MOTOR_STALL_CURRENT_MA, false);
+        _returnHitLogged = true;
+    }
+    else
+    {
+        _fast()->moveTo(0);
+    }
+    _phase = PHASE_FAST_RETURN;
+}
+
+// 返回段终端收尾（快轴 0 点）。
+// 命中止点且离零点在容差内 → 把该处重锚为 0(逐行消除零点漂移);
+// 未命中且越过零点 → 零点在自由空间,(可选)退回 0,由 PHASE_STEP_SLOW 等它停稳;
+// 命中点离零点过远 → 判为途中卡阻,中止扫描(绝不静默改零点)。
+void Scanner::_resolveTerminalZero(bool allowFallbackMove)
+{
+    if (!_fastZeroAtStop) return;
+
+    const long pos = _fast()->getPosition();
+    const long off = (pos < 0) ? -pos : pos;
+
+    if (_fast()->searchHit())
+    {
+        if (off <= _mmToSteps(MOTOR_RETURN_ANCHOR_TOL_MM, _fastSpm()))
+        {
+            _fast()->setPosition(0);
+            _terminalZeroFallback = false;
+        }
+        else
+        {
+            // 命中点离零点过远 = 途中卡阻。继续扫描会把错误位置当 0 点,
+            // 后续所有行坐标整体错位;直接中止,让上位机保留已完成数据并提示重新归零。
+            char err[160];
+            snprintf(err, sizeof(err),
+                     "快速轴返回 0 时搜索命中点距零点 %.2fmm,疑似途中卡阻",
+                     _stepsToMm(off, _fastSpm()));
+            _abortScan(String(err));
+        }
+    }
+    else if (allowFallbackMove && !_terminalZeroFallback)
+    {
+        if (pos < 0)
+        {
+            // 未命中 + 已越过零点 = 零点在自由空间:退回 0。自由空间里 moveTo 必到位。
+            _terminalZeroFallback = true;
+            _fast()->setSpeed(_speed);
+            _fast()->moveTo(0);
+        }
+        else
+        {
+            // 未命中却没越过零点:返回段没有完成（超时/相电流读失败/卡阻）。
+            // 从错误位置开始下一行会让整行坐标偏移，直接中止并保留已采数据。
+            char err[160];
+            snprintf(err, sizeof(err),
+                     "快速轴返回 0 未完成:搜索未命中且停在距零点 %.2fmm,疑似超时/卡阻",
+                     _stepsToMm(pos, _fastSpm()));
+            _abortScan(String(err));
+        }
+    }
+}
+
+// 扫描中止(异常收尾):X/Y 停车并释放,Z 保持使能锁定;ERROR 经环形缓冲
+// 下发到 Serial/Serial0/WiFi,上位机会据此中止批量流程并保留已归档数据。
+void Scanner::_abortScan(const String& reason)
+{
+    // 中止时环形缓冲可能已被扫描数据填满。若照常 _pushOutput,ERROR 会被静默丢弃,
+    // 上位机没有单次扫描的 DONE 超时,界面会永久停在"扫描中"。
+    // 这里丢弃未发送的扫描数据,确保 ERROR 一定能入队(中止场景下数据完整性让位于可恢复性)。
+    if (_outputCount >= _bufSize)
+    {
+        _outputHead = _outputTail = 0;
+        _outputCount = 0;
+    }
+    _pushOutput("ERROR: " + reason + " — 扫描中止,建议停止后重新归零");
+    _x->stop(); _x->disable();
+    _y->stop(); _y->disable();
+    _pointScan = false;
+    _lineScanActive = false;
+    _terminalZeroPoint = false;
+    _terminalZeroFallback = false;
+    _returnResolved = false;
+    _phase = PHASE_IDLE;
 }
 
 long Scanner::_mmToSteps(float mm, float spm)

@@ -66,10 +66,15 @@ public:
     // 搜索移动:朝 targetPulses 方向持续运动,期间以相电流(0x27)阈值判堵转,命中即停。
     // 归零寻端/扫描对刀用。结果用 searchHit() 取:true=堵转命中;
     // false=到达搜索终点(未命中)/被停止/故障(未使能、离线、命令被拒)。
-    // announce=false 静默命中/未命中明文行(批量搜索场景避免逐行刷屏;当前调用方均用默认 true)
+    // announce=false 静默命中/未命中明文行(批量搜索场景避免逐行刷屏;扫描终端搜索只播报首行)
     // stallMa=本次搜索的堵转相电流阈值(mA),默认归零/返回的通用阈值;
     // 扫描对刀接触样品力度不同,传 MOTOR_PROBE_STALL_CURRENT_MA
-    void searchTo(long targetPulses, bool announce = true, int stallMa = MOTOR_STALL_CURRENT_MA);
+    // pollPositionDuringSearch=true:搜索期间按 MOTOR_POS_POLL_MS 额外轮询 0x32 位置。
+    // 蛇形扫描的“反向行一直搜到零点”靠它实时刷新坐标,线扫追赶采样才能正常工作;
+    // 归零/对刀不需要,保持 false 以免多占总线时间。
+    void searchTo(long targetPulses, bool announce = true,
+                  int stallMa = MOTOR_STALL_CURRENT_MA,
+                  bool pollPositionDuringSearch = false);
     bool searchHit() const { return _searchHit; }
 
     bool isMoving() const;
@@ -112,6 +117,7 @@ private:
     int     _currentErrCount;      // 0x27 连续读失败计数(达上限中止搜索)
     int     _lastSearchMa;         // 最近一次读到的相电流(mA,-1=未读到)
     int     _searchStallMa;        // 本次搜索的堵转阈值(mA),searchTo 入参,默认通用阈值
+    bool    _searchPollPos;        // 搜索期间是否额外轮询 0x32 位置(反向行采样需要)
     unsigned long _lastCurrentPollMs;
     bool    _searchAnnounce;       // 搜索收尾打印明文行(false=静默)
 

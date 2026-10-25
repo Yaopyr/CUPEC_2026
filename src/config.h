@@ -11,13 +11,20 @@
 #define I2C_OLED_SCL      GPIO_NUM_13
 
 // ==================== ADS1115（双传感器:两通道共用 0x48） ====================
-// 0x48 (ADDR→GND) 两路差分通道接双传感器探头:
-//   通道0 AIN0/AIN1 = VOUT1 接口 = 主传感器(BZ,法向) —— 沿用原"B"的全部上游/下游
-//   通道1 AIN2/AIN3 = VOUT2 接口 = 新传感器(BX,切向) —— 上位机新栏显示
+// 0x48 (ADDR→GND) 两路差分通道接双传感器探头。现场实测接线:
+//   通道0 AIN0/AIN1 = VOUT1 接口 = BX(切向) —— 逻辑 BX 角色
+//   通道1 AIN2/AIN3 = VOUT2 接口 = BZ(法向) —— 逻辑 BZ 角色,沿用原"B"的全部上游/下游
 // 原 0x49 (ADDR→VCC,VOUT3) 通道弃用:双探头不接它,代码不再读取
+//
+// ⚠ SENSOR_CH_B / SENSOR_CH_BX 是**逻辑角色 ID**,不是 ADS1115 的 AIN 通道号:
+//    它们用于 _lastRaw[]/_satWarned[] 数组下标和灵敏度选择;物理 AIN 映射只写在
+//    sensor.cpp::readRawDifferentialVoltage()。不要交换这两个数值来"纠正接线"——
+//    那只会对调角色 ID,物理读取不变。
 #define ADC_USED_ADDR     0x48
-#define SENSOR_CH_B       0       // 通道0:AIN0/1(VOUT1)=主 BZ
-#define SENSOR_CH_BX      1       // 通道1:AIN2/3(VOUT2)=新 BX
+#define SENSOR_CH_B       0       // 逻辑角色 0:BZ(法向),物理接 VOUT2/AIN2+AIN3
+#define SENSOR_CH_BX      1       // 逻辑角色 1:BX(切向),物理接 VOUT1/AIN0+AIN1
+static_assert(SENSOR_CH_B == 0 && SENSOR_CH_BX == 1,
+              "SENSOR_CH_* 是数组下标(0/1),不能改成 AIN 编号");
 #define ADC_GAIN          GAIN_FOUR              // 取值来自 Adafruit_ADS1X15 枚举
 #define ADC_FSR_VOLTAGE   1.024f   // GAIN_FOUR 对应满量程 ±1.024V
 #define ADC_MAX_RAW       32767   // 16位有符号ADC正最大值，负满量程为-32768；电压转换用2^15=32768作除数
@@ -34,7 +41,9 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // 有效灵敏度 = 传感器固有灵敏度(mV/V/Gs) × 供电电压(V) = 3.3 mV/V/Gs × 3.3V = 10.89 mV/Gs
 // 不同型号：TMR2652D ~3.3, TMR2651D ~1.5
 // 两颗实物灵敏度有百分之几的散布,直接影响 B/BX 合成矢量的角度——分通道各留标定旋钮,
-// 标定法:同一匀强磁场(如亥姆霍兹)下比较两通道读数,按比例修正对应常量(同类器件同初值)
+// 标定法:同一匀强磁场(如亥姆霍兹)下比较两通道读数,按比例修正对应常量(同类器件同初值)。
+// ⚠ 旋钮按逻辑角色命名:当前 B 角色接 VOUT2 探头、BX 角色接 VOUT1 探头。
+//   若两颗探头分别标定过且两值不同,换线/换角色时必须让数值跟随物理探头,不能只按旧角色名沿用。
 #define TMR_SENSITIVITY_B   10.89f
 #define TMR_SENSITIVITY_BX  10.89f
 
@@ -115,14 +124,15 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
 #define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
-#define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 行间返回重锚判定容差(mm):堵转搜索命中点离零点超过该值,
-                                          // 判为"返回途中卡阻"而非止点 → 不重锚并告警(防零点静默错位)。
-                                          // 须大于顶入深度的逐行离散(10mm/s 下约 0.6mm),否则每行都不重锚
-#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行间返回目标顶过零点的余量(mm):让驱动器"够不到目标"从而持续顶住,
-                                          // 相电流才涨得起来 → 判堵转(与归零同一判据,原理同 MOTOR_HOME_MARGIN_MM;
-                                          // 实测顶住时 1393~1779mA≫阈值 800mA)。
-                                          // ⚠ 去掉余量=判据失效:目标是"归零压到的那个深度"时驱动器顶到位就停,
-                                          // 电流涨不上阈值,判不出堵转 → 只能等 2×预估时长+2s 超时(实测卡 20 余秒)
+// ---- 蛇形往返：反向行终点(快轴 0 点)接近 X 负止点时的终端搜索 ----
+// X 归零把堵转压入点定义为 0;若反向行用普通 moveTo(0) 收尾,驱动器顶住止点后
+// 误差不清零、到位标志不来,会卡到超时(旧单向扫描实测 20 余秒,见 ec84cf7)。
+// 因此终点改用“越过零点”的堵转搜索,命中即停并重新锚定 0;线扫在搜索过程中
+// 依靠额外的 0x32 位置轮询继续采样。
+#define MOTOR_RETURN_MARGIN_MM      2.0f  // 搜索目标越过零点的余量(mm):驱动器够不到目标才会持续顶住,
+                                          // 相电流才涨得起来(与归零的 MOTOR_HOME_MARGIN_MM 同一原理)
+#define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 命中点离零点的最大重锚容差(mm):超过判为途中卡阻,
+                                          // 中止扫描(避免把错误位置当 0 点继续采集)
 #define MOTOR_SETTLE_MS           150     // 急停/换向后等机械停稳再读位置(ms),test1 REVERSE_SETTLE_MS 同款
 #define MOTOR_BOOT_DELAY_MS       2000    // 上电后等驱动器就绪的延时:不留的话首轮在线检测必然全部超时
 #define MOTOR_RECHECK_MS          5000    // 离线轴重探测间隔(每次只轮转探测一个轴)

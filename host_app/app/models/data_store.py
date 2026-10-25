@@ -1,9 +1,10 @@
 from typing import Optional
+import math
 import numpy as np
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from app.utils.protocol import ScanPoint, IdleData, PlatformConfig
+from app.utils.protocol import ScanPoint, IdleData, PlatformConfig, MAX_SCAN_POINTS as _MAX_SCAN_POINTS
 from app.utils.logger import logger
 from app.models.baseline import BaselineCorrector
 
@@ -20,13 +21,14 @@ class DataStore(QObject):
     scan_completed = pyqtSignal()
     idle_data_updated = pyqtSignal(IdleData)
 
-    MAX_SCAN_POINTS = 100000
+    MAX_SCAN_POINTS = _MAX_SCAN_POINTS
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self._scan_points: list[ScanPoint] = []
         self._idle_data: Optional[IdleData] = None
         self._is_scanning: bool = False
+        self._truncated: bool = False
         self._platform_config = PlatformConfig()
         self._scan_count: int = 0
         self._baseline_corrector = BaselineCorrector(order=3)
@@ -35,10 +37,19 @@ class DataStore(QObject):
         # 校正结果缓存:按字段存 {field: (version, (x,y,corrected))},数据/参数不变时复用
         self._data_version: int = 0
         self._corrected_cache: dict[str, tuple[int, tuple]] = {}
+        # 扫描中的增量网格/统计缓存：每个点到来时 O(1) 累加，刷新时只做一次
+        # O(网格) 的除法。原实现每 800ms 对全部点重做 unique+bincount，20 万点时
+        # 单次约 50ms，扫描中会周期性卡顿。
+        self._reset_live_cache()
 
     @property
     def is_scanning(self) -> bool:
         return self._is_scanning
+
+    @property
+    def truncated(self) -> bool:
+        """本轮扫描是否因超过 MAX_SCAN_POINTS 被截断。"""
+        return self._truncated
 
     @property
     def scan_points(self) -> list[ScanPoint]:
@@ -92,8 +103,10 @@ class DataStore(QObject):
 
     def start_scan(self) -> None:
         self._scan_points.clear()
+        self._reset_live_cache()
         self._scan_count = 0
         self._is_scanning = True
+        self._truncated = False
         self._data_version += 1
         self._baseline_quality.clear()  # 清除上次拟合残留的 R² 标注(两字段)
         self.scan_cleared.emit()
@@ -101,14 +114,103 @@ class DataStore(QObject):
 
     def add_scan_point(self, point: ScanPoint) -> None:
         if len(self._scan_points) >= self.MAX_SCAN_POINTS:
-            logger.warning(f"Reached max scan points ({self.MAX_SCAN_POINTS}), dropping point")
+            # 只告警一次：早期实现每个丢弃点都同步写日志，长扫描会把 GUI 线程拖死
+            if not self._truncated:
+                self._truncated = True
+                logger.warning(
+                    f"Reached max scan points ({self.MAX_SCAN_POINTS}); "
+                    "后续数据将被丢弃（请降低分辨率或缩小扫描区域）")
             return
         self._scan_points.append(point)
+        self._accumulate_point(point)
         self._scan_count += 1
         self._data_version += 1
         self.scan_data_added.emit(point)
-        if self._scan_count % 50 == 0:
+        if self._scan_count % 500 == 0:
             logger.debug(f"Scan progress: {self._scan_count} points")
+
+    # ── 扫描中的增量缓存 ──
+
+    def _reset_live_cache(self) -> None:
+        self._live_point_count: int = 0
+        self._grid_xs = np.empty(0, dtype=np.float64)
+        self._grid_ys = np.empty(0, dtype=np.float64)
+        # 每个网格单元分别累计 B/BX 的有限值之和与个数（两通道 NaN 位置可能不同）
+        self._grid_sum_b = np.zeros((0, 0), dtype=np.float64)
+        self._grid_sum_bx = np.zeros((0, 0), dtype=np.float64)
+        self._grid_cnt_b = np.zeros((0, 0), dtype=np.int64)
+        self._grid_cnt_bx = np.zeros((0, 0), dtype=np.int64)
+        # 只保存有限值，统计时不再逐点做 getattr（Python 循环在 20 万点时约 25ms）
+        self._vals_b: list[float] = []
+        self._vals_bx: list[float] = []
+        self._grid_cache_version = -1
+        self._grid_cache: Optional[tuple] = None
+
+    def _accumulate_point(self, point: ScanPoint) -> None:
+        """把一个点并入增量网格（同一坐标取均值，与 _build_heatmap_pair 一致）。"""
+        self._live_point_count += 1
+        b, bx = point.b, point.bx
+        if math.isfinite(b):
+            self._vals_b.append(float(b))
+        if math.isfinite(bx):
+            self._vals_bx.append(float(bx))
+        x, y = point.x, point.y
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return  # 与整体重建一致：坐标无效的点不进入网格
+        col = self._axis_index(1, float(x))
+        row = self._axis_index(0, float(y))
+        if math.isfinite(b):
+            self._grid_sum_b[row, col] += b
+            self._grid_cnt_b[row, col] += 1
+        if math.isfinite(bx):
+            self._grid_sum_bx[row, col] += bx
+            self._grid_cnt_bx[row, col] += 1
+
+    def _axis_index(self, axis: int, value: float) -> int:
+        """返回坐标在网格轴上的下标；新坐标则插入行/列（正常扫描只在首行出现）。"""
+        if axis == 1:
+            coords = self._grid_xs
+            idx = int(np.searchsorted(coords, value))
+            if idx < coords.size and coords[idx] == value:
+                return idx
+            self._grid_xs = np.insert(coords, idx, value)
+            self._grid_sum_b = np.insert(self._grid_sum_b, idx, 0.0, axis=1)
+            self._grid_sum_bx = np.insert(self._grid_sum_bx, idx, 0.0, axis=1)
+            self._grid_cnt_b = np.insert(self._grid_cnt_b, idx, 0, axis=1)
+            self._grid_cnt_bx = np.insert(self._grid_cnt_bx, idx, 0, axis=1)
+        else:
+            coords = self._grid_ys
+            idx = int(np.searchsorted(coords, value))
+            if idx < coords.size and coords[idx] == value:
+                return idx
+            self._grid_ys = np.insert(coords, idx, value)
+            self._grid_sum_b = np.insert(self._grid_sum_b, idx, 0.0, axis=0)
+            self._grid_sum_bx = np.insert(self._grid_sum_bx, idx, 0.0, axis=0)
+            self._grid_cnt_b = np.insert(self._grid_cnt_b, idx, 0, axis=0)
+            self._grid_cnt_bx = np.insert(self._grid_cnt_bx, idx, 0, axis=0)
+        return idx
+
+    def _rebuild_live_cache(self) -> None:
+        """兜底：缓存与 _scan_points 不一致时（外部直接改动列表）整体重建。"""
+        points = self._scan_points
+        self._reset_live_cache()
+        for p in points:
+            self._accumulate_point(p)
+
+    def _materialize_grids(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        empty = (np.array([]), np.array([]), np.array([]), np.array([]))
+        if self._grid_xs.size == 0 or self._grid_ys.size == 0:
+            return empty
+
+        def _mean(sums: np.ndarray, counts: np.ndarray) -> np.ndarray:
+            grid = np.full(counts.shape, np.nan, dtype=np.float64)
+            nz = counts > 0
+            grid[nz] = sums[nz] / counts[nz]
+            return grid
+
+        return (self._grid_xs, self._grid_ys,
+                _mean(self._grid_sum_b, self._grid_cnt_b),
+                _mean(self._grid_sum_bx, self._grid_cnt_bx))
 
     def complete_scan(self) -> None:
         self._is_scanning = False
@@ -127,42 +229,73 @@ class DataStore(QObject):
         self._platform_config = config
 
     def get_heatmap_data(self, field: str = FIELD_B) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        return self._build_heatmap_data(self._scan_points, field)
+        x, y, grid_b, grid_bx = self.get_heatmap_data_pair()
+        return x, y, (grid_b if field == FIELD_B else grid_bx)
+
+    def get_heatmap_data_pair(
+        self,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """返回 BZ/BX 两张网格。
+
+        扫描中数据由 add_scan_point 增量累加；这里只把累加结果换算成均值网格
+        （O(网格) 而非 O(点数)），并按 _data_version 缓存，热力图/统计/分析页
+        同一拍重复取数不再重复计算。
+        """
+        if not self._scan_points:
+            return np.array([]), np.array([]), np.array([]), np.array([])
+        # 外部若绕过 add_scan_point 改了列表（测试/导入），回退到整体重建
+        if self._live_point_count != len(self._scan_points):
+            self._rebuild_live_cache()
+        if self._grid_cache is None or self._grid_cache_version != self._data_version:
+            self._grid_cache = self._materialize_grids()
+            self._grid_cache_version = self._data_version
+        return self._grid_cache
+
+    @staticmethod
+    def _build_heatmap_pair(
+        points: list[ScanPoint],
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        empty = (np.array([]), np.array([]), np.array([]), np.array([]))
+        if not points:
+            return empty
+
+        n = len(points)
+        xs = np.fromiter((p.x for p in points), dtype=np.float64, count=n)
+        ys = np.fromiter((p.y for p in points), dtype=np.float64, count=n)
+        bs = np.fromiter((p.b for p in points), dtype=np.float64, count=n)
+        bxs = np.fromiter((p.bx for p in points), dtype=np.float64, count=n)
+
+        finite_xy = np.isfinite(xs) & np.isfinite(ys)
+        if not finite_xy.any():
+            return empty
+        x_unique, x_idx = np.unique(xs[finite_xy], return_inverse=True)
+        y_unique, y_idx = np.unique(ys[finite_xy], return_inverse=True)
+        nx, ny = x_unique.size, y_unique.size
+        if nx == 0 or ny == 0:
+            return empty
+
+        # 同一 (x,y) 多点的均值：bincount 求和/计数，O(n)，无 Python 循环
+        flat = y_idx.astype(np.int64) * nx + x_idx.astype(np.int64)
+        n_cells = nx * ny
+
+        def _grid(values: np.ndarray) -> np.ndarray:
+            v = values[finite_xy]
+            ok = np.isfinite(v)
+            sums = np.bincount(flat[ok], weights=v[ok], minlength=n_cells)
+            counts = np.bincount(flat[ok], minlength=n_cells)
+            grid = np.full(n_cells, np.nan)
+            nz = counts > 0
+            grid[nz] = sums[nz] / counts[nz]
+            return grid.reshape(ny, nx)
+
+        return x_unique, y_unique, _grid(bs), _grid(bxs)
 
     @staticmethod
     def _build_heatmap_data(
         points: list[ScanPoint], field: str
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        if not points:
-            return np.array([]), np.array([]), np.array([])
-
-        xs = np.array([p.x for p in points])
-        ys = np.array([p.y for p in points])
-        vs = np.array([getattr(p, field) for p in points])
-
-        x_unique = np.unique(xs)
-        y_unique = np.unique(ys)
-        nx, ny = len(x_unique), len(y_unique)
-
-        # 使用累加器+计数器处理重复坐标（同一网格单元多个扫描点取均值）
-        grid_sum = np.zeros((ny, nx))
-        grid_count = np.zeros((ny, nx), dtype=np.int32)
-        x_to_idx = {x: i for i, x in enumerate(x_unique)}
-        y_to_idx = {y: i for i, y in enumerate(y_unique)}
-
-        for x, y, v in zip(xs, ys, vs):
-            col = x_to_idx.get(x)
-            row = y_to_idx.get(y)
-            if col is not None and row is not None:
-                if not np.isnan(v):
-                    grid_sum[row, col] += v
-                    grid_count[row, col] += 1
-
-        grid = np.full((ny, nx), np.nan)
-        mask = grid_count > 0
-        grid[mask] = grid_sum[mask] / grid_count[mask]
-
-        return x_unique, y_unique, grid
+        x, y, grid_b, grid_bx = DataStore._build_heatmap_pair(points)
+        return x, y, (grid_b if field == FIELD_B else grid_bx)
 
     def get_statistics(self, field: str = FIELD_B) -> dict:
         empty = {
@@ -173,11 +306,21 @@ class DataStore(QObject):
         }
         if not self._scan_points:
             return empty
-        vs = np.array([getattr(p, field) for p in self._scan_points])
-        finite = vs[~np.isnan(vs)]
-        if finite.size == 0:
+        if self._live_point_count != len(self._scan_points):
+            self._rebuild_live_cache()
+        if field == FIELD_B:
+            values = self._vals_b
+        elif field == FIELD_BX:
+            values = self._vals_bx
+        else:
+            values = [v for v in (getattr(p, field) for p in self._scan_points)
+                      if math.isfinite(v)]
+        # 扫描中每 3s 取一次统计：逐点 getattr 的 Python 循环在 20 万点时约 25ms，
+        # 改成对已过滤的浮点列表做 C 层 fromiter。
+        if not values:
             # 该通道整列无效(BX 未接/旧固件):返回 None 而非触发全 nan 警告
             return empty
+        finite = np.fromiter(values, dtype=np.float64, count=len(values))
         return {
             "count": int(finite.size),
             "min": float(np.nanmin(finite)),
@@ -349,7 +492,9 @@ class DataStore(QObject):
 
     def clear(self) -> None:
         self._scan_points.clear()
+        self._reset_live_cache()
         self._scan_count = 0
         self._is_scanning = False
+        self._truncated = False
         self._data_version += 1
         self.scan_cleared.emit()

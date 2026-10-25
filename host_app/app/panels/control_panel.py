@@ -14,7 +14,9 @@ from qfluentwidgets import (
 
 from app.notifications import notify_warning
 from app.widgets import create_card_section
-from app.utils.protocol import CommandBuilder, ScanConfig, PlatformConfig
+from app.utils.protocol import (
+    CommandBuilder, ScanConfig, PlatformConfig, MAX_SCAN_POINTS, scan_estimate,
+)
 
 
 class ControlPanel(QWidget):
@@ -244,11 +246,15 @@ class ControlPanel(QWidget):
         self._scan_spins = {}
         _add_spin("X起点(mm)",    "x0",   0.0,   0.0,  999.0,  0, 0)
         _add_spin("X终点(mm)",    "x1", 150.0,   0.1, 999.0,  0, 2)
-        _add_spin("X分辨率(mm)",  "resx",  0.1,  0.1,  10.0,  0, 4)
+        _add_spin("X分辨率(mm)",  "resx",  1.0,  0.1,  10.0,  0, 4)
         _add_spin("Y起点(mm)",    "y0",   0.0, -999.0,  999.0,  1, 0)
-        _add_spin("Y终点(mm)",    "y1", 130.0, -999.0,  999.0,  1, 2)
-        _add_spin("Y分辨率(mm)",  "resy",  0.1,  0.1,  10.0,  1, 4)
-        _add_spin("提离(mm)",      "z",     0.0,  0.0,  999.0,  2, 0)
+        # Y 的 +130 就是归零堵转点；默认留 1mm 余量，避免最后一行/正向行顶住止点
+        _add_spin("Y终点(mm)",    "y1", 129.0, -999.0,  999.0,  1, 2)
+        self._scan_spins["y1"].setToolTip(
+            "Y 正向 +130mm 是归零堵转点。默认 129mm 留 1mm 余量，"
+            "避免扫描终点顶住止点导致堵转保护/报错；需要满量程可手动改回 130。")
+        _add_spin("Y分辨率(mm)",  "resy",  1.0,  0.1,  10.0,  1, 4)
+        _add_spin("提离(mm)",      "z",     1.0,  0.0,  999.0,  2, 0)
         _add_spin("速度(mm/s)",  "speed", 10.0, 0.5, 100.0,  2, 2)
         self._scan_spins["speed"].setDecimals(1)
         self._scan_spins["speed"].setSingleStep(1.0)
@@ -256,8 +262,21 @@ class ControlPanel(QWidget):
                   is_int=True, step=1.0)
         self._scan_spins["repeat"].setSuffix(" 次")
         self._scan_spins["repeat"].setToolTip(
-            "同一组参数连续扫描的次数。从第 2 次起，每次扫描前自动归零后再开始。")
+            "同一组参数连续扫描的次数。从第 2 次起，每次扫描前自动归零；"
+            "整批最后一次扫描结束后也会自动归零。")
         layout.addLayout(grid)
+
+        # 点数/耗时预估：默认参数曾是 150×130@0.1mm = 195 万点，
+        # 会在跑到 10 万点后静默丢数据，必须在启动前就让用户看到。
+        self._scan_estimate = QLabel("")
+        self._scan_estimate.setWordWrap(True)
+        layout.addWidget(self._scan_estimate)
+        for _sp in self._scan_spins.values():
+            _sp.valueChanged.connect(self._update_scan_estimate)
+        for _rb in (self._point_radio, self._line_radio,
+                    self._dir_x_radio, self._dir_y_radio):
+            _rb.toggled.connect(self._update_scan_estimate)
+        self._update_scan_estimate()
 
         btn_row = QHBoxLayout()
         self._start_scan_btn = PrimaryPushButton("开始扫描")
@@ -351,12 +370,50 @@ class ControlPanel(QWidget):
         args["speed"] = self._move_speed.value()
         self.command_send.emit(CommandBuilder.move(**args))
 
+    def _current_scan_config(self) -> ScanConfig:
+        """从界面读取当前扫描参数（不做合法性校验，供预估/下发共用）。"""
+        return ScanConfig(
+            cmd="scan_point" if self._point_radio.isChecked() else "scan_line",
+            x0_mm=self._scan_spins["x0"].value(),
+            x1_mm=self._scan_spins["x1"].value(),
+            y0_mm=self._scan_spins["y0"].value(),
+            y1_mm=self._scan_spins["y1"].value(),
+            z_mm=self._scan_spins["z"].value(),
+            res_x_mm=self._scan_spins["resx"].value(),
+            res_y_mm=self._scan_spins["resy"].value(),
+            speed_mmps=self._scan_spins["speed"].value(),
+            dir="y" if self._dir_y_radio.isChecked() else "x",
+            repeat=int(self._scan_spins["repeat"].value()),
+        )
+
+    def _update_scan_estimate(self) -> None:
+        try:
+            cfg = self._current_scan_config()
+            points, seconds = scan_estimate(cfg)
+        except Exception:
+            return
+        minutes = max(seconds, 0.0) / 60.0
+        if minutes < 60:
+            time_text = f"约 {minutes:.0f} 分钟"
+        elif minutes < 2880:
+            time_text = f"约 {minutes / 60:.1f} 小时"
+        else:
+            time_text = f"约 {minutes / 1440:.1f} 天"
+        text = f"预计 {points:,} 点，{time_text}（单轮）"
+        if cfg.repeat > 1:
+            text += f"，共 {cfg.repeat} 轮"
+        over = points > MAX_SCAN_POINTS
+        if over:
+            text += f"\n⚠ 超过上位机上限 {MAX_SCAN_POINTS:,} 点，开始扫描会被拦截"
+        self._scan_estimate.setText(text)
+        self._scan_estimate.setStyleSheet(
+            "color: #C62828;" if over else "color: #666666;")
+
     def _on_start_scan(self) -> None:
         x0 = self._scan_spins["x0"].value()
         x1 = self._scan_spins["x1"].value()
         y0 = self._scan_spins["y0"].value()
         y1 = self._scan_spins["y1"].value()
-
         along_y = self._dir_y_radio.isChecked()
 
         errors = []

@@ -421,8 +421,12 @@ class FloatingAssistant(QWidget):
             )
         else:
             digest = ai_manager.build_live_digest(self._data_store)
-        if digest is None:
-            notify_warning(self, "无数据", "请先在数据分析页面导入 CSV，或完成一次扫描")
+        if digest is None or digest.get("field") is None:
+            notify_warning(
+                self, "无有效数据",
+                "当前数据无法构成二维网格（单行/单列扫描或整列为 NaN）。"
+                "请完成一次至少两行的扫描，或检查传感器是否有有效读数。",
+            )
             return
 
         cfg = ai_manager.load_config()

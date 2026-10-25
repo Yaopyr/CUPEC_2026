@@ -487,10 +487,12 @@ class DataAnalysisInterface(QWidget):
         """读取 CSV 到 _csv_columns 并重建工作列;读失败时保持原状态。"""
         try:
             rows = []
-            with open(path, "r", encoding="utf-8") as f:
+            # utf-8-sig:Excel 另存的“CSV UTF-8”带 BOM，普通 utf-8 会把 \ufeff
+            # 留在第一个表头里，导致 X 列找不到、基线校正静默跳过。
+            with open(path, "r", encoding="utf-8-sig") as f:
                 reader = csv.reader(f)
                 headers = next(reader)
-                headers = [h.strip() for h in headers]
+                headers = [h.lstrip("\ufeff").strip() for h in headers]
                 for row in reader:
                     rows.append([v.strip() for v in row])
             logger.info(f"CSV loaded: {path} ({len(rows)} rows, {len(headers)} cols)")
@@ -524,6 +526,9 @@ class DataAnalysisInterface(QWidget):
 
         self._rebuild_columns()
         self._populate_column_selectors(list(self._columns.keys()))
+        # 下拉框重建时 blockSignals 吞掉了 currentTextChanged，必须显式刷新统计卡，
+        # 否则卡片仍显示上一个文件的数字。
+        self._update_stats_card()
 
         # 更新侧边栏文件信息
         self._sidebar.update_file_info(path, len(rows), len(headers))
@@ -828,8 +833,19 @@ class DataAnalysisInterface(QWidget):
 
         ny, nx = grid.shape
         nan_mask = np.isnan(grid)
+        # 整列 NaN(BX 未接/全程饱和)或单列/inf 时 vmin/vmax 可能是 nan/inf,
+        # ColorBarItem(values=(nan/inf,...)) 会抛 ValueError;Qt 槽内未捕获异常
+        # 会直接终止进程。这里先判有效值并显示空状态。
+        valid_values = grid[np.isfinite(grid)]
+        if valid_values.size == 0:
+            self._clear_layout(chart_layout)
+            hint = QLabel("该通道无有效数据（整列为 NaN 或坐标无法构成网格）")
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chart_layout.addWidget(hint)
+            logger.info(f"2D heatmap[{pane}]: 无有限值,显示空状态")
+            return
         grid_clean = np.where(nan_mask, 0.0, grid)
-        vmin, vmax = float(np.nanmin(grid)), float(np.nanmax(grid))
+        vmin, vmax = float(valid_values.min()), float(valid_values.max())
         if vmax - vmin < 1e-9:
             vmax = vmin + 1.0
 
@@ -989,7 +1005,15 @@ class DataAnalysisInterface(QWidget):
 
         z_nan = np.isnan(z_grid)
         z_clean = np.where(z_nan, 0.0, z_grid)
-        z_min, z_max = float(np.nanmin(z_grid)), float(np.nanmax(z_grid))
+        z_valid = z_grid[np.isfinite(z_grid)]
+        if z_valid.size == 0:
+            self._clear_layout(chart_layout)
+            hint = QLabel("该通道无有效数据（Z 列整列为 NaN）")
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chart_layout.addWidget(hint)
+            logger.info(f"3D surface[{pane}]: 无有限值,显示空状态")
+            return
+        z_min, z_max = float(z_valid.min()), float(z_valid.max())
 
         # 重定心：表面 XY 居中于世界原点（底面贴 z=0），场景绕主体中心对称
         x0, y0, z0 = float(x_axis[0]), float(y_axis[0]), z_min
