@@ -72,9 +72,13 @@ public:
     // pollPositionDuringSearch=true:搜索期间按 MOTOR_POS_POLL_MS 额外轮询 0x32 位置。
     // 蛇形扫描的“反向行一直搜到零点”靠它实时刷新坐标,线扫追赶采样才能正常工作;
     // 归零/对刀不需要,保持 false 以免多占总线时间。
+    // detectEncoderFreeze=true:同时按 MOTOR_SEARCH_ENCODER_POLL_MS 轮询 0x36,
+    // 判定窗口内编码器无位移也计为堵转命中——相电流升不到阈值的机械止点用它兜底。
+    // 归零三轴启用;扫描对刀不启用。
     void searchTo(long targetPulses, bool announce = true,
                   int stallMa = MOTOR_STALL_CURRENT_MA,
-                  bool pollPositionDuringSearch = false);
+                  bool pollPositionDuringSearch = false,
+                  bool detectEncoderFreeze = false);
     bool searchHit() const { return _searchHit; }
 
     bool isMoving() const;
@@ -116,10 +120,20 @@ private:
     int     _overCurrentCount;     // 连续超阈值计数(达 MOTOR_SEARCH_STALL_SAMPLES 判堵转)
     int     _currentErrCount;      // 0x27 连续读失败计数(达上限中止搜索)
     int     _lastSearchMa;         // 最近一次读到的相电流(mA,-1=未读到)
+    int     _maxSearchMa;          // 本次搜索读到的相电流峰值(mA,-1=未读到),供阈值标定
     int     _searchStallMa;        // 本次搜索的堵转阈值(mA),searchTo 入参,默认通用阈值
     bool    _searchPollPos;        // 搜索期间是否额外轮询 0x32 位置(反向行采样需要)
     unsigned long _lastCurrentPollMs;
     bool    _searchAnnounce;       // 搜索收尾打印明文行(false=静默)
+
+    // 编码器无位移兜底(相电流阈值够不到时)
+    bool    _searchFreezeDetect;   // 本次搜索是否启用 0x36 冻结判定
+    bool    _searchHitByEncoder;   // 命中由冻结判定触发(仅用于日志区分)
+    bool    _encRefValid;          // 已建立判定窗口基准
+    int32_t _encRefRaw;            // 窗口起点的 0x36 原始值
+    unsigned long _encRefMs;       // 窗口起点时间
+    unsigned long _lastEncPollMs;
+    int     _encErrCount;          // 0x36 连续读失败计数(达上限关闭兜底)
 
     // ---- 坐标换算 ----
     int32_t _softToDriver(long s) const;
@@ -149,6 +163,7 @@ private:
     void    _finishArrive();               // 到位:读 0x32 校验误差并更新位置
     void    _finishSearch(bool hit);       // 搜索收尾:停 + 重同步 + 保护锁存才清 + 明文打印
     void    _updateSearch(unsigned long now); // 搜索轮询:相电流判定优先,0x3A 兜底
+    void    _pollEncoderFreeze(unsigned long now); // 0x36 无位移判定(相电流阈值够不到时兜底)
     void    _handleProtect();              // 堵转/保护:解除并重发,无重试次数则停
     uint32_t _estMoveDurationMs(uint32_t pulses, uint16_t rpm) const;
     uint16_t _speedToRpm() const;

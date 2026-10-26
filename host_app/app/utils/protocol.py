@@ -49,8 +49,8 @@ class OverflowWarning:
 @dataclass
 class PlatformConfig:
     x_mm: float = 150.0      # X: 行程(0 ~ x)
-    y_min_mm: float = -20.0  # Y: 负端软限位
-    y_max_mm: float = 130.0  # Y: 正端软限位(归零堵转点)
+    y_min_mm: float = 0.0    # Y: 负端软限位(=归零堵转点)
+    y_max_mm: float = 150.0  # Y: 正端软限位
     z_mm: float = 100.0      # Z: 行程(顶部止点=0,向下为负)
 
 
@@ -60,7 +60,7 @@ class ScanConfig:
     x0_mm: float = 0.0
     x1_mm: float = 150.0
     y0_mm: float = 0.0
-    y1_mm: float = 130.0
+    y1_mm: float = 149.0
     z_mm: float = 1.0        # 提离：对刀接触样品后正向退回的距离(mm)
     res_x_mm: float = 1.0    # 默认 1mm，与固件默认一致；0.1mm 全平台约 195 万点，会超上限
     res_y_mm: float = 1.0
@@ -255,11 +255,11 @@ if __name__ == "__main__":
     d = DataParser.parse_line("B=ERRGs F=0 W=8 T=9s BX=ERRGs")
     assert isinstance(d, IdleData) and _m.isnan(d.field_gs) and _m.isnan(d.bx_gs), d
 
-    # 平台配置:Y 为非对称区间,命令用 ymin/ymax
+    # 平台配置:Y 为区间,命令用 ymin/ymax(负止点=归零零点)
     cfg = PlatformConfig()
-    assert cfg.y_min_mm == -20.0 and cfg.y_max_mm == 130.0, cfg
-    assert CommandBuilder.config(cfg) == '{"cmd":"config","x":150,"ymin":-20,"ymax":130,"z":100}'
-    assert ScanConfig().y1_mm == 130.0
+    assert cfg.y_min_mm == 0.0 and cfg.y_max_mm == 150.0, cfg
+    assert CommandBuilder.config(cfg) == '{"cmd":"config","x":150,"ymin":0,"ymax":150,"z":100}'
+    assert ScanConfig().y1_mm == 149.0
     assert ScanConfig().repeat == 1
 
     # 归零完成行(上位机多次扫描的握手信号)

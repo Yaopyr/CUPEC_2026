@@ -137,7 +137,7 @@ class AnalysisPanel(QWidget):
         ctrl.addWidget(QLabel("位置:"))
         self._section_pos = ComboBox()
         # qfluentwidgets 的 ComboBox 基于 QPushButton，sizeHint 随当前文本变化；
-        # 扫描时文本从 "Y=0.0" 变成 "Y=130.0" 会让控件宽度和布局每行抖一次。
+        # 扫描时文本从 "Y=0.0" 变成 "Y=150.0" 会让控件宽度和布局每行抖一次。
         self._section_pos.setFixedWidth(100)
         self._section_pos.currentIndexChanged.connect(self._update_section)
         ctrl.addWidget(self._section_pos)

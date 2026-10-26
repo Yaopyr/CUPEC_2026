@@ -315,6 +315,12 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
 #define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
+// 编码器无位移兜底:归零搜索同时轮询 0x36,判定窗口内原始值几乎不变也判堵转。
+// 只比较变化量,不做单位换算;0x36 连续读失败则自动关闭,退回纯相电流判据
+#define MOTOR_SEARCH_ENCODER_POLL_MS      50
+#define MOTOR_SEARCH_ENCODER_FREEZE_MS   250
+#define MOTOR_SEARCH_ENCODER_FREEZE_DELTA 50
+#define MOTOR_SEARCH_ENCODER_ERR_MAX       3
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
 #define MOTOR_RETURN_MARGIN_MM      2.0f  // 反向行终点(快轴 0 点)越过零点的搜索余量(mm)
 #define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 命中点离零点的最大重锚容差(mm)
@@ -364,11 +370,9 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 // 单程距离(脉冲) = 平台尺寸(mm) × MOTOR_PULSES_PER_MM(800)
 // X: 150 × 800 = 120000脉冲 | Y: 150 × 800 = 120000脉冲(总行程150mm) | Z: 100 × 800 = 80000脉冲
 #define SCAN_PLATFORM_X_MM     150.0f
-#define SCAN_PLATFORM_Y_MIN_MM  -20.0f
-#define SCAN_PLATFORM_Y_MAX_MM  130.0f
+#define SCAN_PLATFORM_Y_MIN_MM   0.0f
+#define SCAN_PLATFORM_Y_MAX_MM  150.0f
 #define SCAN_PLATFORM_Z_MM     100.0f
-// Y 正止点相对零点的偏移:归零时把堵转点定义为 +130mm,再退回 130mm 到 0
-#define Y_HOME_OFFSET_MM        130.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 ```
@@ -376,10 +380,9 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
 | `SCAN_PLATFORM_X_MM` | 150.0 | mm | **X 轴软件限位**：平台 X 方向最大行程，实测后填入（坐标 X ∈ [0, 平台X]） |
-| `SCAN_PLATFORM_Y_MIN_MM` | −20.0 | mm | **Y 轴负端软限位**：坐标 Y ∈ [Y_MIN, Y_MAX]，负端 −20 |
-| `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | mm | **Y 轴正端软限位**：正止点 +130（= 归零堵转点） |
+| `SCAN_PLATFORM_Y_MIN_MM` | 0.0 | mm | **Y 轴负端软限位**：坐标 Y ∈ [Y_MIN, Y_MAX]，负止点 = 归零堵转点 = 0 |
+| `SCAN_PLATFORM_Y_MAX_MM` | 150.0 | mm | **Y 轴正端软限位**：正止点 +150 |
 | `SCAN_PLATFORM_Z_MM` | 100.0 | mm | **Z 轴软件限位**：Z ∈ [−平台Z, 0]，顶部止点为零点、向下为负 |
-| `Y_HOME_OFFSET_MM` | 130.0 | mm | 归零时把 Y 正向堵转点定义为 +130mm，再退回 130mm 到软件零点 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 默认扫描分辨率 |
 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 允许的最大分辨率（防止误设过大值） |
 
@@ -387,8 +390,8 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 系统**不使用物理限位开关**，坐标零点由 `home` 命令的**物理堵转寻端**建立：
 
-1. `home`：X 负向 / Y 正向 / Z 正向**三轴同时**搜索堵转端点（相电流判据，速度缺省 10mm/s，可选 `speed` 参数覆盖）；X/Z 命中点即定义为 0；Y 轴为双向轴，命中点定义为 +130mm，再退回 130mm 到软件零点
-2. 归零后坐标系：X ∈ [0, 平台X]、Y ∈ [Y_MIN, Y_MAX]（零点偏正止点一侧）、Z ∈ [−平台Z, 0]（顶部为零点）
+1. `home`：X 负向 / Y 负向 / Z 正向**三轴同时**搜索堵转端点（相电流判据，速度缺省 10mm/s，可选 `speed` 参数覆盖）；X/Y/Z 命中点均定义为 0（Y 负止点即软件零点，无退回行程）
+2. 归零后坐标系：X ∈ [0, 平台X]、Y ∈ [Y_MIN, Y_MAX]（Y_MIN=0，即负止点）、Z ∈ [−平台Z, 0]（顶部为零点）
 3. 每次移动前计算目标位置 = 当前位置 + 位移量，钳位到上述范围；超出部分截断，电机在边界停止
 
 **优点**：简化硬件，降低成本和故障点
@@ -403,7 +406,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 线扫时间  ≈ 点数 × (移动速度依赖参数)
 ```
 
-例如：X 0~80mm、Y −20~+130mm，1mm 分辨率 → 81 × 151 = 12,231 点，仅驻留就约 40.8 分钟
+例如：X 0~80mm、Y 0~150mm，1mm 分辨率 → 81 × 151 = 12,231 点，仅驻留就约 40.8 分钟
 
 ---
 
@@ -479,7 +482,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 |------|------|
 | 扫描速度（mm/s） | `scan_point`/`scan_line`/`move` 中的 `speed` 参数（单位 mm/s） |
 | 扫描分辨率 | `scan_point`/`scan_line` 中的 `res` 参数 |
-| 平台限位 | `{"cmd":"config","x":...,"y":...,"z":...}` |
+| 平台限位 | `{"cmd":"config","x":...,"ymin":...,"ymax":...,"z":...}`（旧字段 `y` 按 [0, y] 兼容） |
 
 ---
 
@@ -536,12 +539,11 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 启动/诊断 | `MOTOR_SELFTEST` | 0 | — | 诊断 |
 | 启动/诊断 | `MOTOR_BUS_LOOPBACK_TEST` | 0 | — | 诊断 |
 | 平台 | `SCAN_PLATFORM_X_MM` | 150.0 | mm | **必校准** |
-| 平台 | `SCAN_PLATFORM_Y_MIN_MM` | −20.0 | mm | **必校准**（负端） |
-| 平台 | `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | mm | **必校准**（正端=正止点） |
+| 平台 | `SCAN_PLATFORM_Y_MIN_MM` | 0.0 | mm | **必校准**（负端=归零堵转点） |
+| 平台 | `SCAN_PLATFORM_Y_MAX_MM` | 150.0 | mm | **必校准**（正端） |
 | 平台 | `SCAN_PLATFORM_Z_MM` | 100.0 | mm | **必校准** |
 | 平台 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 推荐值 |
 | 平台 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 限制 |
-| 平台 | `Y_HOME_OFFSET_MM` | 130.0 | mm | **必校准** |
 | 定时 | `DISPLAY_REFRESH_MS` | 200 | ms | 推荐值 |
 | 定时 | `DATA_SEND_INTERVAL_MS` | 100 | ms | 性能调优 |
 | 定时 | `MAX_TX_PER_LOOP` | 8 | 条 | 性能调优 |

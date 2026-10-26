@@ -5,7 +5,7 @@
 //   1. 单向采样 — 每行快速轴只在前向 0→终点 时采样/发射 SCAN 数据；行末
 //      慢轴进给，快速轴返回 0 的整段不采样、不计数（回程不产生数据点）。
 //      这样每个网格行都来自同一方向，避免回程反向间隙/齿隙污染同一行。
-//      返回 0 时若落在 X 负止点(x0≈0)，用一次越过零点的短堵转搜索收尾并
+//      返回 0 时若落在快轴负止点(X 扫 x0≈0 / Y 扫 y0≈0)，用一次越过零点的短堵转搜索收尾并
 //      重锚 0(普通 moveTo(0) 会顶住止点卡死)；批次结束后的物理归零由上位机
 //      统一执行。快速轴由命令参数 "dir" 选择（"x"=X轴/"y"=Y轴），状态机按
 //      角色（快/慢轴）运转
@@ -317,26 +317,19 @@ void Scanner::update()
         break;
 
     // ==================== 物理归零(home 命令) ====================
-    // 三轴同时做堵转搜索(总时长=最慢一轴,不再逐轴等待);全部停稳后统一判定与设坐标,
-    // 任一段未命中由 _homeFail 收尾。⚠ 水平移动不再等 Z 先抬顶——归零前须确认探针不会与样品干涉
+    // 三轴同时做堵转搜索(总时长=最慢一轴,不再逐轴等待);X/Y 负向、Z 正向,
+    // 全部停稳后统一判定与设坐标,任一段未命中由 _homeFail 收尾。
+    // ⚠ 水平移动不再等 Z 先抬顶——归零前须确认探针不会与样品干涉
     case PHASE_HOME_ALL:
         if (!_x->isMoving() && !_y->isMoving() && !_z->isMoving())
         {
             if (!_x->searchHit()) { _homeFail('X'); break; }
             if (!_y->searchHit()) { _homeFail('Y'); break; }
             if (!_z->searchHit()) { _homeFail('Z'); break; }
+            // 三轴堵转命中点都定义为 0:Y 负止点即软件零点,无需退回
             _x->setPosition(0);
+            _y->setPosition(0);
             _z->setPosition(0);   // Z 顶止点 = 0
-            // 堵转点定义为 +Y_HOME_OFFSET_MM,再退回该距离到零点
-            _y->setPosition(_mmToSteps(Y_HOME_OFFSET_MM, _stepsPerMmY));
-            _y->moveTo(0);
-            _phase = PHASE_HOME_Y_BACKOFF;
-        }
-        break;
-
-    case PHASE_HOME_Y_BACKOFF:
-        if (!_y->isMoving())
-        {
             _phase = PHASE_IDLE;
             // 经输出缓冲上报:Serial + Serial0 + WiFi 三通道都能收到。
             // 上位机多次扫描靠该行判断"归零结束、可以开始下一轮扫描"。
@@ -400,7 +393,7 @@ bool Scanner::isScanning() const
 
 bool Scanner::_isHoming() const
 {
-    return _phase >= PHASE_HOME_ALL && _phase <= PHASE_HOME_Y_BACKOFF;
+    return _phase == PHASE_HOME_ALL;
 }
 
 float Scanner::getProgress() const
@@ -565,12 +558,16 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     _targetSlowStep = 0;
     _currentLine = 0;
     _fastReversed = false;  // 单向采样：每行固定 0→终点，返回 0 不采样
-    // 快轴 0 点是否落在 X 负止点(归零压入点):沿 X 扫、x0≈0,且扫描起点前
-    // X 本身就在 0 附近(扫描原点是"当前坐标 + x0",不是绝对坐标)。
-    // 沿 Y 扫时快轴 0 点是 y0,不在 Y 正止点(+130)上,普通 moveTo 不会顶住。
+    // 快轴 0 点是否落在归零压入止点上:X/Y 的负止点都是 software 0,
+    // 扫描原点 = "当前坐标 + 偏移",故要求偏移≈0 且该轴当前就在 0 附近。
+    // 沿 X 扫看 x0/X,沿 Y 扫看 y0/Y(两者负止点均为 0,返回时同样会顶住)。
     // 容差 8 脉冲≈0.01mm,容忍归零后 1~2 脉冲的坐标残差。
-    _fastZeroAtStop = (!_scanAlongY && x0 <= 0.01f &&
-                       _x->getPosition() >= -8 && _x->getPosition() <= 8);
+    if (_scanAlongY)
+        _fastZeroAtStop = (y0 <= 0.01f &&
+                           _y->getPosition() >= -8 && _y->getPosition() <= 8);
+    else
+        _fastZeroAtStop = (x0 <= 0.01f &&
+                           _x->getPosition() >= -8 && _x->getPosition() <= 8);
     _terminalZeroPoint = false;
     _terminalZeroFallback = false;
     _returnResolved = false;
@@ -638,13 +635,19 @@ void Scanner::_cmdHome(float speedMmps)
     _y->enable();
     _z->enable();
 
-    // 物理归零:三轴同时开始堵转搜索(总时长=最慢一轴);坐标设定与 Y 退让由状态机在
+    // 物理归零:三轴同时开始堵转搜索(总时长=最慢一轴);坐标设定由状态机在
     // PHASE_HOME_ALL 全部停稳后统一执行
     _phase = PHASE_HOME_ALL;
-    _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX));
-    // Y 行程不对称:取全程(Y_MAX-Y_MIN)+余量,保证从负端(-20)也能一次搜到正止点(+130)
-    _y->searchTo(_y->getPosition() + _mmToSteps((_platformYMax - _platformYMin) + MOTOR_HOME_MARGIN_MM, _stepsPerMmY));
-    _z->searchTo(_z->getPosition() + _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ));
+    // 归零三轴都启用编码器无位移兜底:某些止点相电流升不到阈值时,
+    // 仅靠 0x27 会让电机触底后继续走(见 config.h MOTOR_SEARCH_ENCODER_*)
+    _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX),
+                 true, MOTOR_STALL_CURRENT_MA, false, true);
+    // Y 与 X 同向:直接负向搜索至负止点。取全程(Y_MAX-Y_MIN)+余量,保证从正止点(+150)
+    // 一次就能搜到负止点(0),且不会因目标未越过止点而停在中途
+    _y->searchTo(_y->getPosition() - _mmToSteps((_platformYMax - _platformYMin) + MOTOR_HOME_MARGIN_MM, _stepsPerMmY),
+                 true, MOTOR_STALL_CURRENT_MA, false, true);
+    _z->searchTo(_z->getPosition() + _mmToSteps(_platformZ + MOTOR_HOME_MARGIN_MM, _stepsPerMmZ),
+                 true, MOTOR_STALL_CURRENT_MA, false, true);
 }
 
 // 归零失败收尾:停三轴(X/Y 释放使能,Z 保持锁定) + ERROR(串口监控可见) + 回空闲
@@ -735,7 +738,7 @@ void Scanner::_cmdConfig(const String& cmd)
     static const float MAX_PLATFORM_MM = 9999.0f;
     static const float NOT_SET = -1e9f;
     float px = _parseFloat(cmd, "x", -1);
-    float py = _parseFloat(cmd, "y", NOT_SET);       // 旧字段:对称 ±py,兼容旧上位机
+    float py = _parseFloat(cmd, "y", NOT_SET);       // 旧字段:按 [0, y] 解释,兼容旧上位机
     float pyMin = _parseFloat(cmd, "ymin", NOT_SET); // 新字段:可只发其中一个
     float pyMax = _parseFloat(cmd, "ymax", NOT_SET);
     float pz = _parseFloat(cmd, "z", -1);
@@ -745,16 +748,16 @@ void Scanner::_cmdConfig(const String& cmd)
     // 先应用旧字段,再让 ymin/ymax 覆盖:两者同时出现时以新字段为准
     if (py != NOT_SET && py > 0)
     {
-        float half = (py > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : py;
-        _platformYMin = -half;
-        _platformYMax = half;
+        _platformYMax = (py > MAX_PLATFORM_MM) ? MAX_PLATFORM_MM : py;
+        _platformYMin = 0.0f;
     }
 
     float newMin = (pyMin != NOT_SET) ? pyMin : _platformYMin;
     float newMax = (pyMax != NOT_SET) ? pyMax : _platformYMax;
-    if (newMin < -MAX_PLATFORM_MM) newMin = -MAX_PLATFORM_MM;
+    // Y 负止点就是归零零点,负下限没有行程可走,一律钳到 0
+    if (newMin < 0) newMin = 0;
     if (newMin >  MAX_PLATFORM_MM) newMin =  MAX_PLATFORM_MM;
-    if (newMax < -MAX_PLATFORM_MM) newMax = -MAX_PLATFORM_MM;
+    if (newMax < 0) newMax = 0;
     if (newMax >  MAX_PLATFORM_MM) newMax =  MAX_PLATFORM_MM;
     // 顺序不合理时不改(保留原值),避免把 Y 限位改成反的
     if ((pyMin != NOT_SET || pyMax != NOT_SET) && newMin < newMax)
@@ -878,7 +881,7 @@ void Scanner::_completeScan()
 }
 
 // 行末返回：调用方已把慢轴 moveTo 到下一行；这里把快轴从 total 送回 0。
-// 返回段全程不采样、不计数（不产生 SCAN 数据点）。X 的 0 点压在负止点时
+// 返回段全程不采样、不计数（不产生 SCAN 数据点）。快轴(X/Y)的 0 点压在负止点时
 // 用越过零点的短堵转搜索收尾，避免 moveTo(0) 顶住止点后到位标志不来。
 void Scanner::_startRowReturn()
 {
@@ -890,7 +893,7 @@ void Scanner::_startRowReturn()
     if (_fastZeroAtStop)
     {
         _fast()->searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()),
-                          !_returnHitLogged, MOTOR_STALL_CURRENT_MA, false);
+                          !_returnHitLogged, MOTOR_STALL_CURRENT_MA, false, true);
         _returnHitLogged = true;
     }
     else
