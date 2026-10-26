@@ -123,6 +123,19 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
 #define MOTOR_SEARCH_CURRENT_ERR_MAX   5  // 0x27 连续读失败上限 → 中止搜索(拒绝盲推)
+// ---- 归零搜索的"编码器无位移"兜底 ----
+// 相电流判据依赖驱动器实际把电流推到阈值以上;某些机械止点(或闭环电流上限设得低)触底后
+// 电流升不到 MOTOR_STALL_CURRENT_MA,表现为"触底后电机仍在走"。归零搜索因此同时轮询
+// 0x36 实时位置:一个判定窗口内编码器几乎不动即判堵转。只比较原始值是否变化,
+// 不依赖 0x36 的单位(65536/圈 或 脉冲)——test1 修正 9 的坑是拿它做位置换算,不是判冻结。
+#define MOTOR_SEARCH_ENCODER_POLL_MS      50  // 0x36 轮询间隔(ms)
+#define MOTOR_SEARCH_ENCODER_FREEZE_MS   100  // 判定窗口(ms);编码器判据不受起步电流影响,
+                                              // 不套用 MOTOR_SEARCH_IGNORE_MS,触底后约 100~150ms 停车
+                                              // (原 250ms 实测堵转噪声持续约 0.3s,压到 100ms 减半)
+#define MOTOR_SEARCH_ENCODER_FREEZE_DELTA 15  // 窗口内原始计数变化小于该值 → 判无位移。
+                                              // 最低搜索速度 0.5mm/s、0x36 按脉冲口径时
+                                              // 100ms 仍有约 40 脉冲位移,阈值 15 留 2.6 倍余量
+#define MOTOR_SEARCH_ENCODER_ERR_MAX       3  // 0x36 连续读失败上限 → 关闭兜底(退回电流判据)
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
 // ---- 蛇形往返：反向行终点(快轴 0 点)接近 X 负止点时的终端搜索 ----
 // X 归零把堵转压入点定义为 0;若反向行用普通 moveTo(0) 收尾,驱动器顶住止点后
@@ -171,17 +184,12 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 // X: 150 × 800 = 120000脉冲 | Y: 150 × 800 = 120000脉冲 | Z: 100 × 800 = 80000脉冲
 // 坐标系(归零后生效):X ∈ [0, SCAN_PLATFORM_X_MM]          负止点为零点
 //                     Y ∈ [SCAN_PLATFORM_Y_MIN_MM, SCAN_PLATFORM_Y_MAX_MM]
-//                         正止点(归零堵转点)=+130,负端=-20,总行程150mm
+//                         负止点(归零堵转点)=0,正止点=+150,总行程150mm
 //                     Z ∈ [-SCAN_PLATFORM_Z_MM, 0]          顶部止点为零点,向下为负
 #define SCAN_PLATFORM_X_MM     150.0f
-#define SCAN_PLATFORM_Y_MIN_MM  -20.0f
-#define SCAN_PLATFORM_Y_MAX_MM  130.0f
+#define SCAN_PLATFORM_Y_MIN_MM   0.0f
+#define SCAN_PLATFORM_Y_MAX_MM  150.0f
 #define SCAN_PLATFORM_Z_MM     100.0f
-// Y 正止点相对零点的偏移:归零时把堵转点定义为 +130mm,再退回 130mm 到 0
-#define Y_HOME_OFFSET_MM        130.0f
-// 软限位不得超过物理正止点,否则 move/scan 会命令电机顶住止点
-static_assert(SCAN_PLATFORM_Y_MAX_MM <= Y_HOME_OFFSET_MM,
-              "SCAN_PLATFORM_Y_MAX_MM must not exceed Y_HOME_OFFSET_MM");
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
 

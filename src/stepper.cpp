@@ -147,9 +147,17 @@ Stepper::Stepper(uint8_t addr, char axisName)
     , _overCurrentCount(0)
     , _currentErrCount(0)
     , _lastSearchMa(-1)
+    , _maxSearchMa(-1)
     , _lastCurrentPollMs(0)
     , _searchAnnounce(true)
     , _searchPollPos(false)
+    , _searchFreezeDetect(false)
+    , _searchHitByEncoder(false)
+    , _encRefValid(false)
+    , _encRefRaw(0)
+    , _encRefMs(0)
+    , _lastEncPollMs(0)
+    , _encErrCount(0)
 {
 }
 
@@ -782,17 +790,25 @@ void Stepper::moveTo(long targetPulses)
 // 搜索移动:与 moveTo 同一套守卫与启动流程,区别在运动期间 update() 以相电流阈值判堵转。
 // announce=false 静默命中/未命中明文行(批量搜索场景避免逐行刷屏;扫描终端搜索只播报首行)
 void Stepper::searchTo(long targetPulses, bool announce, int stallMa,
-                       bool pollPositionDuringSearch)
+                       bool pollPositionDuringSearch, bool detectEncoderFreeze)
 {
     _searchAnnounce = announce;
     _searchStallMa = stallMa;
     _searchPollPos = pollPositionDuringSearch;
+    _searchFreezeDetect = detectEncoderFreeze;
+    _searchHitByEncoder = false;
+    _encRefValid = false;
+    _encRefRaw = 0;
+    _encRefMs = 0;
+    _encErrCount = 0;
     _searching = true;
     _searchHit = false;
     _overCurrentCount = 0;
     _currentErrCount = 0;
     _lastSearchMa = -1;
+    _maxSearchMa = -1;
     _lastCurrentPollMs = millis();
+    _lastEncPollMs = millis();
     _beginMove(targetPulses);
 }
 
@@ -992,6 +1008,8 @@ void Stepper::_finishSearch(bool hit)
 {
     _searching = false;
     _searchPollPos = false;
+    _searchFreezeDetect = false;
+    _encRefValid = false;
     _searchHit = hit;
     stop();
 
@@ -1002,18 +1020,25 @@ void Stepper::_finishSearch(bool hit)
     // 明文行可静默(批量搜索逐行打印太吵);错误/告警行不受 announce 影响,另有出处
     if (_searchAnnounce)
     {
-        char cur[16];
+        char cur[16], peak[16];
         if (_lastSearchMa < 0) strcpy(cur, "未知");
         else snprintf(cur, sizeof(cur), "%dmA", _lastSearchMa);
+        if (_maxSearchMa < 0) strcpy(peak, "未知");
+        else snprintf(peak, sizeof(peak), "%dmA", _maxSearchMa);
 
-        Serial.printf("[%c] 搜索%s: 相电流=%s(阈值=%dmA)\n", _axis,
-                      hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, _searchStallMa);
-        Serial0.printf("[%c] 搜索%s: 相电流=%s(阈值=%dmA)\n", _axis,
-                       hit ? "命中(堵转)" : "未命中(到达搜索终点)", cur, _searchStallMa);
+        const char* how = hit
+                              ? (_searchHitByEncoder ? "命中(编码器无位移)"
+                                                     : "命中(堵转)")
+                              : "未命中(到达搜索终点)";
+        Serial.printf("[%c] 搜索%s: 相电流=%s(峰值=%s,阈值=%dmA)\n",
+                      _axis, how, cur, peak, _searchStallMa);
+        Serial0.printf("[%c] 搜索%s: 相电流=%s(峰值=%s,阈值=%dmA)\n",
+                       _axis, how, cur, peak, _searchStallMa);
     }
 }
 
-// 搜索轮询:相电流(0x27)判命中,0x3A 兜底(驱动保护=命中、到达=未命中),两者公平交替。
+// 搜索轮询:相电流(0x27)判命中,0x3A 兜底(驱动保护=命中、到达=未命中),
+// 归零时再加 0x36 编码器冻结兜底(相电流始终升不到阈值的情况);各路按超期比例公平交替。
 // ⚠ 每次事务本身含 ≥20ms 帧间隔(busReadReply 等 gap 判帧),"now - _lastCurrentPollMs >= 20"
 // 几乎恒成立——原实现把电流分支放最前且每次 return,0x3A 兜底被彻底饿死(驱动保护=命中、
 // 到达=未命中两条路径永不执行,搜索未命中只能等运动超时兜底、误报"运动超时")。
@@ -1040,6 +1065,25 @@ void Stepper::_updateSearch(unsigned long now)
                 _lastPosPollMs = now;
                 int32_t p;
                 if (_readPositionPulses(p)) _currentPos = _driverToSoft(p);
+                return;
+            }
+        }
+    }
+
+    // 编码器冻结兜底(归零搜索,与 _searchPollPos 互斥使用)。
+    // 与电流/状态轮询按"超期/周期"比例公平竞争,避免冻结判定把另两路饿死。
+    if (_searchFreezeDetect)
+    {
+        const unsigned long overdueEnc = now - _lastEncPollMs;
+        if (overdueEnc >= MOTOR_SEARCH_ENCODER_POLL_MS)
+        {
+            const unsigned long scoreEnc = overdueEnc / MOTOR_SEARCH_ENCODER_POLL_MS;
+            const bool stWins  = stDue  && overdueSt  / MOTOR_STATUS_POLL_MS > scoreEnc;
+            const bool curWins = curDue && overdueCur / MOTOR_SEARCH_CURRENT_POLL_MS > scoreEnc;
+            if (!stWins && !curWins)
+            {
+                _lastEncPollMs = now;
+                _pollEncoderFreeze(now);
                 return;
             }
         }
@@ -1085,6 +1129,7 @@ void Stepper::_updateSearch(unsigned long now)
         }
         _currentErrCount = 0;
         _lastSearchMa = ma;
+        if (ma > _maxSearchMa) _maxSearchMa = ma;
 
         if (now - _moveStartMs < MOTOR_SEARCH_IGNORE_MS) return;  // 起步加速段不判定
 
@@ -1096,6 +1141,51 @@ void Stepper::_updateSearch(unsigned long now)
         {
             _overCurrentCount = 0;
         }
+    }
+}
+
+// 0x36 实时位置冻结判定:判定窗口内原始计数几乎不变 → 判堵转命中。
+// 只比较变化量,不做单位换算(test1 修正 9 的坑是拿 0x36 做位置基准,不是判冻结)。
+// 读不到 0x36 的驱动器连续失败后自动关闭本兜底,退回纯相电流判据。
+void Stepper::_pollEncoderFreeze(unsigned long now)
+{
+    int32_t raw = _readPosReg(0x36);
+    if (raw == INT32_MIN)
+    {
+        if (++_encErrCount >= MOTOR_SEARCH_ENCODER_ERR_MAX)
+        {
+            _searchFreezeDetect = false;
+            Serial.printf("WARNING: %c 轴 0x36 连续读取失败,关闭编码器冻结兜底,仅用相电流判堵转\n", _axis);
+            Serial0.printf("WARNING: %c 轴 0x36 连续读取失败,关闭编码器冻结兜底,仅用相电流判堵转\n", _axis);
+        }
+        return;
+    }
+    _encErrCount = 0;
+
+    // 不用相电流那套 400ms 起步忽略窗口:编码器判据看的是"有没有位移",
+    // 正常起步/加速期间位移远大于阈值,不会误判;而轴本来就在止点时可提前 ~400ms 停车,
+    // 显著缩短堵转噪声持续时间。100ms 窗口在最低搜索速度 0.5mm/s 下仍有约 40 脉冲位移,余量足够。
+    if (!_encRefValid)
+    {
+        _encRefRaw = raw;
+        _encRefMs = now;
+        _encRefValid = true;
+        return;
+    }
+
+    if (now - _encRefMs < MOTOR_SEARCH_ENCODER_FREEZE_MS) return;
+
+    int64_t delta = (int64_t)raw - (int64_t)_encRefRaw;
+    if (delta < 0) delta = -delta;
+    if (delta < MOTOR_SEARCH_ENCODER_FREEZE_DELTA)
+    {
+        _searchHitByEncoder = true;
+        _finishSearch(true);
+    }
+    else
+    {
+        _encRefRaw = raw;
+        _encRefMs = now;
     }
 }
 

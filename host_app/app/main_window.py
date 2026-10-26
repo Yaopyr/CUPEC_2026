@@ -567,8 +567,8 @@ class MainWindow(FluentWindow):
         margin = 20.0  # 固件 MOTOR_HOME_MARGIN_MM
         y_travel = abs(pc.y_max_mm - pc.y_min_mm) + margin
         search = max(pc.x_mm + margin, y_travel, pc.z_mm + margin)
-        # Y 命中正止点后还要退回软件零点；用全程作保守估计（固件回退距离为 130mm）
-        est_ms = int((search + y_travel) / speed * 1000.0 * 1.5) + 10_000
+        # X/Y/Z 均为一次堵转搜索即完成，无退回行程；search 已含最坏情况（Y 从正止点回负止点）
+        est_ms = int(search / speed * 1000.0 * 1.5) + 10_000
         return max(60_000, est_ms)
 
     def _on_home_done(self) -> None:
