@@ -63,7 +63,7 @@ static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
 
 // ==================== 闭环电机 UART 总线(ZDT_XS) ====================
 // 三轴共用 UART1 总线:ESP32 TX 并接各电机 R/A/H(RX),
-// 各电机 T/B/L(TX) 经肖特基二极管隔离后并接 ESP32 RX(共阴极,4.7kΩ 上拉)
+// 各电机 T/B/L(TX) 接二极管阴极,二极管阳极并接 ESP32 RX(共阳极,4.7kΩ 上拉)
 #define MOTOR_UART_TX       GPIO_NUM_11
 #define MOTOR_UART_RX       GPIO_NUM_12
 #define MOTOR_UART_BAUD     115200

@@ -27,6 +27,7 @@ private:
     bool _satWarned[2] = {false, false};       // 该路是否已打过"首次告警"长文案
     unsigned long _lastSatWarnMs[2] = {0, 0};  // 该路上次饱和告警时间戳(millis)
 
+    bool _readDiff(int16_t& raw, uint16_t mux);  // 带截止时间的差分转换读取
     bool _probeI2C();  // 零长度 I2C 写操作检测设备 ACK 响应
     void _cleanup();   // 释放 _ads/_adcWire 并将指针置空
 };

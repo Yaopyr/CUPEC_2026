@@ -991,8 +991,17 @@ class DataAnalysisInterface(QWidget):
         is_grid = (len(xu) * len(yu) == len(xv) and len(xu) > 1 and len(yu) > 1)
 
         if is_grid:
-            z_grid = zv.reshape(len(yu), len(xu))
-            c_grid = cv.reshape(len(yu), len(xu))
+            # 按坐标填格而不是 reshape:CSV 不保证 y 外层/x 升序,
+            # 沿 Y 轴扫描导出的行序是 x 外层,reshape 会把整幅曲面静默错位。
+            grid_shape = (len(yu), len(xu))
+            z_grid = np.full(grid_shape, np.nan, dtype=np.float64)
+            c_grid = np.full(grid_shape, np.nan, dtype=np.float64)
+            x_pos = {v: i for i, v in enumerate(xu)}
+            y_pos = {v: i for i, v in enumerate(yu)}
+            for x_val, y_val, z_val, c_val in zip(xr, yr, zv, cv):
+                row, col = y_pos[y_val], x_pos[x_val]
+                z_grid[row, col] = z_val
+                c_grid[row, col] = c_val
             x_axis, y_axis = xu, yu
         else:
             n_x = min(100, max(30, int(np.sqrt(len(xv)))))

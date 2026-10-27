@@ -36,12 +36,22 @@ void Sensor::begin()
     _ads->setDataRate(RATE_ADS1115_475SPS);
 
     // 两通道各热身读一次(切换 mux 后首帧最不稳定,丢弃),同时确认连接正常。
+    // 用带截止时间的 _readDiff:库自带的 readADC_Differential_* 在 I2C 断线时
+    // 会在 while(!conversionComplete()) 里永久卡死。
     // 顺手把码值记进 _lastRaw:饱和告警要用"另一路"的最新读数分流"芯片级/输入级"故障,
     // 不记的话首次告警可能打出未采样的初值 0(看起来像正常读数,会误判)。
     // ⚠ _lastRaw 的下标是逻辑角色(0=BZ, 1=BX),不是 AIN 编号:
     //    现场实测 VOUT1(AIN0/1) 接的是 BX(切向),VOUT2(AIN2/3) 接的是 BZ(法向)。
-    _lastRaw[0] = _ads->readADC_Differential_2_3();  // 逻辑 BZ = VOUT2
-    _lastRaw[1] = _ads->readADC_Differential_0_1();  // 逻辑 BX = VOUT1
+    int16_t rawBz, rawBx;
+    if (!_readDiff(rawBz, ADS1X15_REG_CONFIG_MUX_DIFF_2_3) ||   // 逻辑 BZ = VOUT2
+        !_readDiff(rawBx, ADS1X15_REG_CONFIG_MUX_DIFF_0_1))     // 逻辑 BX = VOUT1
+    {
+        _cleanup();
+        _lastRetryMs = millis();
+        return;
+    }
+    _lastRaw[0] = rawBz;
+    _lastRaw[1] = rawBx;
     _initialized = true;
     _lastRetryMs = 0;
 }
@@ -61,8 +71,15 @@ float Sensor::readRawDifferentialVoltage(uint8_t ch)
     //   逻辑 BX(切向) = VOUT1 = AIN0/AIN1 → 差分 0_1
     // 下游(灵敏度选择/饱和告警/_lastRaw)全部按逻辑角色索引,所以只交换这里的读取,
     // 不要把 SENSOR_CH_B/_BX 的数值对调 —— 那只会对调角色 ID,物理读取反而不变。
-    int16_t raw = idx ? _ads->readADC_Differential_0_1()
-                      : _ads->readADC_Differential_2_3();
+    int16_t raw;
+    if (!_readDiff(raw, idx ? ADS1X15_REG_CONFIG_MUX_DIFF_0_1
+                            : ADS1X15_REG_CONFIG_MUX_DIFF_2_3))
+    {
+        // 读取超时:I2C 可能已断。标记未连接,让主循环 1s 探测/5s 重连接手;
+        // 本次返回 NAN,数据行如实输出 ERR/nan,而不是卡死主循环。
+        _initialized = false;
+        return NAN;
+    }
 
     // 每次读出处无条件记录(含饱和值):"另一路"的读数必须是最新的,才能作为故障分流判据
     _lastRaw[idx] = raw;
@@ -107,6 +124,27 @@ float Sensor::readRawDifferentialVoltage(uint8_t ch)
     // 16位有符号ADC, 双极模式有效码值数为 2^15 = 32768
     float voltage = raw * (ADC_FSR_VOLTAGE / 32768.0f);
     return voltage;
+}
+
+// 带截止时间的差分转换读取。
+// 库自带的 readADC_Differential_* 内部是 while (!conversionComplete());
+// I2C 断线时 readRegister 返回的 buffer[0] 仍是寄存器号 0x01(bit15 恒 0),
+// 循环永不退出 —— 主循环会永久卡死,1s 一次的 checkConnection 也没机会跑。
+// 这里改用库的 startADCReading/conversionComplete/getLastConversionResults 自己轮询,
+// 超时返回 false,由上层置 _initialized=false 走进现有重连路径。
+bool Sensor::_readDiff(int16_t& raw, uint16_t mux)
+{
+    if (!_ads) return false;
+
+    _ads->startADCReading(mux, false);
+    const unsigned long start = millis();
+    while (!_ads->conversionComplete())
+    {
+        if (millis() - start >= 10) return false;  // 475SPS 单次转换约 2.1ms,10ms 足够
+        delayMicroseconds(100);
+    }
+    raw = _ads->getLastConversionResults();
+    return true;
 }
 
 float Sensor::readMagneticField(uint8_t ch)
