@@ -248,6 +248,9 @@ class MainWindow(FluentWindow):
         self._batch_total: int = 0
         self._batch_index: int = 0
         self._batch_runs: list[list[ScanPoint]] = []
+        # 自上次成功归零(HOME,DONE)后,固件坐标仍对应平台绝对零点。
+        # 断线/固件 ERROR 后置 False,开始扫描前要求先归零。
+        self._homed: bool = False
         # None = 未等待归零；_HOME_PRE_RUN = 下一轮扫描前；_HOME_POST_BATCH = 整批结束后
         self._home_purpose: Optional[str] = None
         self._home_done_timer = QTimer(self)
@@ -345,8 +348,16 @@ class MainWindow(FluentWindow):
 
     def _on_connect_requested(self, conn_type: str, params: dict) -> None:
         try:
-            if self._comm is not None and self._comm.is_connected:
-                self._comm.disconnect()
+            # 扫描/归零进行中先走完整收尾(会经旧连接发 stop),再切连接:
+            # 直接关串口的话 stop 发不出去,固件会继续跑。
+            if (self._batch_cfg is not None or self._data_store.is_scanning
+                    or self._home_purpose is not None):
+                self._on_stop_scan()
+
+            # 两个通道都断开:只断 self._comm 时,仍在后台重试的另一通道
+            # 可能稍后连上并与新通道同时收数(每行处理两次、CSV 重复)。
+            self._serial_comm.disconnect()
+            self._wifi_comm.disconnect()
 
             if conn_type == "serial":
                 self._comm = self._serial_comm
@@ -407,6 +418,11 @@ class MainWindow(FluentWindow):
     def _on_start_scan(self, cfg: ScanConfig) -> None:
         if not self._comm or not self._comm.is_connected:
             notify_warning(self, "未连接", "请先连接设备")
+            return
+        if not self._homed:
+            notify_warning(
+                self, "请先归零",
+                "开始扫描前需要先执行归零，建立 X/Y/Z 的绝对坐标。")
             return
         if self._batch_cfg is not None:
             notify_warning(self, "扫描进行中", "请先终止当前扫描")
@@ -572,6 +588,7 @@ class MainWindow(FluentWindow):
         return max(60_000, est_ms)
 
     def _on_home_done(self) -> None:
+        self._homed = True
         if self._home_purpose is None:
             self._status_widget.show_message("归零完成", 3000)
             return
@@ -591,6 +608,8 @@ class MainWindow(FluentWindow):
         if self._home_purpose is None:
             return
 
+        # 没等到 HOME,DONE:归零可能未完成(或完成信号丢失),扫描前须重新归零
+        self._homed = False
         if self._home_purpose == self._HOME_PRE_RUN:
             self._home_purpose = None
             self._abort_batch(
@@ -667,6 +686,13 @@ class MainWindow(FluentWindow):
 
     def _abort_batch(self, message: str) -> None:
         was_active = self._batch_cfg is not None
+        # 固件可能仍在推进扫描状态机(stepper 级 ERROR 不会自动停扫描),先发 stop。
+        # 连接已断时 send 会抛 CommunicationError,这里只做 best-effort。
+        if self._comm is not None and self._comm.is_connected:
+            try:
+                self._comm.send(CommandBuilder.stop())
+            except CommunicationError:
+                pass
         self._home_done_timer.stop()
         self._live_refresh_timer.stop()
         self._home_purpose = None
@@ -683,6 +709,10 @@ class MainWindow(FluentWindow):
             notify_error(self, "扫描中止", message)
 
     def _on_stop_scan(self) -> None:
+        # 停止若打断的是归零,固件零点未建立/未完成,下次扫描前要重新归零;
+        # 打断普通扫描则绝对坐标映射仍然有效,不需要重归零。
+        if self._home_purpose is not None:
+            self._homed = False
         was_post_home = self._home_purpose == self._HOME_POST_BATCH
         self._home_done_timer.stop()
         self._live_refresh_timer.stop()
@@ -745,6 +775,8 @@ class MainWindow(FluentWindow):
             # 固件扫描/归零失败时只报 ERROR、不一定发 SCAN,DONE；批量流程必须
             # 据此中止，否则会一直停在"扫描中"等待下一轮。
             if parsed.level == "ERROR":
+                # 固件报错后坐标/机械状态可能已不可信;下次扫描前要求重新归零
+                self._homed = False
                 if self._home_purpose == self._HOME_POST_BATCH:
                     # 批次数据已经归档；归零失败只告警，不能把已采数据也当成失败
                     self._finalize_post_batch_home(
@@ -961,6 +993,8 @@ class MainWindow(FluentWindow):
         )
 
     def _on_connection_changed(self, connected: bool) -> None:
+        # 连接/断线后固件坐标零点不可知,扫描前重新归零
+        self._homed = False
         self._control_panel.set_connection_status(connected)
         if connected:
             self._status_widget.set_connection_text("已连接")

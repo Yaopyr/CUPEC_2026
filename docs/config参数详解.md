@@ -190,7 +190,7 @@
 
 ```cpp
 // 三轴共用 UART1 总线:ESP32 TX 并接各电机 R/A/H(RX),
-// 各电机 T/B/L(TX) 经肖特基二极管隔离后并接 ESP32 RX(共阴极,4.7kΩ 上拉)
+// 各电机 T/B/L(TX) 接二极管阴极,二极管阳极并接 ESP32 RX(共阳极,4.7kΩ 上拉)
 #define MOTOR_UART_TX       GPIO_NUM_11
 #define MOTOR_UART_RX       GPIO_NUM_12
 #define MOTOR_UART_BAUD     115200
@@ -216,7 +216,7 @@
 
 - 三轴电机共用 ESP32-S3 的 **UART1**
 - **发送方向**：ESP32 TX（GPIO11）**并接**三个电机的 R/A/H 引脚（电机 RX），命令按地址分发
-- **接收方向**：各电机的 T/B/L 引脚（电机 TX）各串一个**肖特基二极管**（**阳极在电机 TX 侧，阴极并接**在一起）后接 ESP32 RX（GPIO12），防止多机应答时总线冲突
+- **接收方向**：各电机的 T/B/L 引脚（电机 TX）各串一个**肖特基二极管**（**阴极在电机 TX 侧，阳极并接**在一起，即共阳极）后接 ESP32 RX（GPIO12），防止多机应答时总线冲突
 - GPIO12 需 **4.7kΩ 上拉至 3.3V**（二极管隔离后 RX 空闲电平由上拉维持）
 - 所有电机与 ESP32 **共地**
 
@@ -318,11 +318,11 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 // 编码器无位移兜底:归零搜索同时轮询 0x36,判定窗口内原始值几乎不变也判堵转。
 // 只比较变化量,不做单位换算;0x36 连续读失败则自动关闭,退回纯相电流判据
 #define MOTOR_SEARCH_ENCODER_POLL_MS      50
-#define MOTOR_SEARCH_ENCODER_FREEZE_MS   250
-#define MOTOR_SEARCH_ENCODER_FREEZE_DELTA 50
+#define MOTOR_SEARCH_ENCODER_FREEZE_MS   100
+#define MOTOR_SEARCH_ENCODER_FREEZE_DELTA 15
 #define MOTOR_SEARCH_ENCODER_ERR_MAX       3
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
-#define MOTOR_RETURN_MARGIN_MM      2.0f  // 反向行终点(快轴 0 点)越过零点的搜索余量(mm)
+#define MOTOR_RETURN_MARGIN_MM      2.0f  // 行末返回终点(快轴 0 点)越过零点的搜索余量(mm)
 #define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 命中点离零点的最大重锚容差(mm)
 ```
 
@@ -335,10 +335,10 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 起步加速段忽略窗，避免启动冲击电流误判（终端 0 点短搜索也沿用：宁可多顶住约 0.4s，也不误判） |
 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 0x27 连读失败上限，超过即中止搜索（拒绝盲推） |
 | `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 170 / Y 170 / Z 120 mm） |
-| `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 反向行终点（快轴 0 点）越过零点的搜索余量：让驱动器够不到目标、持续顶住，相电流才涨得起来 |
+| `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 行末返回终点（快轴 0 点）越过零点的搜索余量：让驱动器够不到目标、持续顶住，相电流才涨得起来 |
 | `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 终端搜索命中点离零点的最大重锚容差；超过判为途中卡阻，中止扫描（避免把错误位置当 0 点继续采集） |
 
-> 蛇形往返扫描的反向行终点会回到快轴 0 点。若该点位于 X 负止点（沿 X 扫且 `x0≈0`，即归零压入点），普通 `moveTo(0)` 会因驱动器顶住止点、到位标志不来而卡到超时；因此终点改用 `searchTo(-MOTOR_RETURN_MARGIN_MM)` 并在命中后重锚 0。线扫在搜索期间额外按 `MOTOR_POS_POLL_MS` 轮询 0x32 位置，追赶采样继续工作。沿 Y 扫描或 `x0>0` 时快轴 0 点不在止点，仍用普通 `moveTo`。
+> 单向扫描的行末返回终点会回到快轴 0 点。若该点位于负止点（沿 X 扫且 `x0≈0`，或沿 Y 扫且 `y0≈0`，即归零压入点），普通 `moveTo(0)` 会因驱动器顶住止点、到位标志不来而卡到超时；因此终点改用 `searchTo(-MOTOR_RETURN_MARGIN_MM)` 并在命中后重锚 0。线扫在搜索期间额外按 `MOTOR_POS_POLL_MS` 轮询 0x32 位置，追赶采样继续工作。沿 X 扫描且 `x0>0`、或沿 Y 扫描且 `y0>0` 时快轴 0 点不在止点，仍用普通 `moveTo`。
 
 ### 9.2 启动与诊断参数
 

@@ -18,6 +18,10 @@ class SerialComm(BaseComm):
                          # 固件一次总线事务(最坏 ~150ms 应答窗口)导致的短暂不取数据
     WRITE_ATTEMPTS = 2   # 写超时后重试次数(中间补一个换行终结可能的半行)
     WRITE_RETRY_DELAY_S = 0.3
+    # 只有这些命令写超时后可以安全重发。scan/home/move 是相对/状态型命令:
+    # 超时可能只送出前缀(固件对截断 JSON 很宽容),补换行后已执行一次,
+    # 再重发就会执行两次(移动翻倍 / 启动两次扫描)。
+    IDEMPOTENT_PREFIXES = ('{"cmd":"stop"', '{"cmd":"config"', '{"cmd":"defect"')
     RECONNECT_DELAY_S = 2.0
     MAX_RECONNECT_ATTEMPTS = 5
 
@@ -186,9 +190,12 @@ class SerialComm(BaseComm):
 
     def send(self, data: str) -> None:
         payload = (data + "\n").encode("utf-8")
+        text = data.strip()
+        idempotent = text.startswith(self.IDEMPOTENT_PREFIXES)
+        attempts = self.WRITE_ATTEMPTS if idempotent else 1
         last_err: Optional[Exception] = None
 
-        for attempt in range(self.WRITE_ATTEMPTS):
+        for attempt in range(attempts):
             try:
                 with self._io_lock:
                     if not self._serial or not self._serial.is_open:
@@ -203,11 +210,19 @@ class SerialComm(BaseComm):
                 return
             except serial.SerialTimeoutException as e:
                 last_err = e
-                logger.error(f"Serial send timeout (attempt {attempt + 1}/{self.WRITE_ATTEMPTS}): {e}")
-                # 超时可能只发出去一部分,而固件是按 \n 分行的 —— 残留的半行会和
-                # 下一次命令粘成一条无效行。先补一个换行把半行终结掉再重试。
-                self._flush_partial_line()
-                time.sleep(self.WRITE_RETRY_DELAY_S)
+                logger.error(f"Serial send timeout (attempt {attempt + 1}/{attempts}): {e}")
+                if idempotent:
+                    # 可重复执行的命令:补一个换行终结半行后重试
+                    self._flush_partial_line()
+                    time.sleep(self.WRITE_RETRY_DELAY_S)
+                else:
+                    # 非幂等命令:半行可能已被固件执行,补发 stop 取消它,但不重发原命令
+                    self._send_stop_best_effort()
+                    raise CommunicationError(
+                        "发送超时:命令可能只发送了一部分,已补发停止;"
+                        "请确认设备状态后再重试。"
+                        f"({e})"
+                    )
             except serial.SerialException as e:
                 logger.error(f"Serial send failed: {e}")
                 raise CommunicationError(f"发送失败: {e}")
@@ -218,6 +233,15 @@ class SerialComm(BaseComm):
             "期间不取 USB 数据)——等几秒再点一次即可;若一直如此再查设备是否卡住。"
             f"({last_err})"
         )
+
+    def _send_stop_best_effort(self) -> None:
+        """写超时后终结可能残留的半行,并补发 stop 取消已执行的部分命令。"""
+        try:
+            with self._io_lock:
+                if self._serial and self._serial.is_open:
+                    self._serial.write(b'\n{"cmd":"stop"}\n')
+        except Exception:
+            pass
 
     def _flush_partial_line(self) -> None:
         """吃掉可能残留的半行命令(仅用于写超时之后)"""

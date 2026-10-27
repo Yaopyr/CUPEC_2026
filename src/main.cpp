@@ -232,6 +232,14 @@ void loop()
             if (!s->isOnline())
             {
                 s->recheck();
+                if (s->isOnline())
+                {
+                    // recheck 的 _postOnlineInit 会把该轴坐标零点重写,绝对映射不再可信
+                    scanner.invalidateHoming();
+                    char axis = (k == 0) ? 'X' : (k == 1) ? 'Y' : 'Z';
+                    Serial.printf("WARNING: %c 轴重新上线,坐标零点已重置 — 扫描前请重新归零\n", axis);
+                    Serial0.printf("WARNING: %c 轴重新上线,坐标零点已重置 — 扫描前请重新归零\n", axis);
+                }
                 motorRecheckIdx = (uint8_t)((k + 1) % 3);
                 break;  // 每次只探测一个轴:离线时单次探测要 200ms+,避免连续阻塞主循环
             }
@@ -308,9 +316,10 @@ void loop()
     // 空闲显示和串口发送使用 filteredField（稳定读数）
     if (scanner.isScanning())
     {
-        // 成对注入：任一通道有效即注入（另一通道为 nan 时下游按字段跳过）
-        if (!isnan(rawFieldLatest) || !isnan(rawFieldLatestBx))
-            scanner.setFieldValue(rawFieldLatest, rawFieldLatestBx);
+        // 成对无条件注入(含双 NaN):两路同时失效时也必须把 nan 传给扫描器,
+        // 否则它会继续用掉线前的旧值做点扫平均/线扫回填,产出看似有效的假数据。
+        // 双 NaN 会让对应网格点如实输出 nan(热力图空洞 / CSV nan)。
+        scanner.setFieldValue(rawFieldLatest, rawFieldLatestBx);
         scanner.update();
 
         // 扫描期间用更长的显示周期:一次全屏刷新 1024B@400kHz ≈23ms 阻塞,会把位置轮询挤到后面,

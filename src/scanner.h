@@ -106,6 +106,10 @@ public:
 
     void setWifiReconfigureCb(WifiReconfigureCb cb) { _wifiReconfigureCb = cb; }
 
+    // 电机重新上线会重写该轴坐标零点(_postOnlineInit 把 _coordOffset 清零),
+    // 绝对坐标映射失效。main.cpp 在 recheck() 成功后调用,强制扫描前重新归零。
+    void invalidateHoming() { _homed = false; }
+
     // 环形输出缓冲区接口（由 main.cpp::loop() 消费）
     bool hasOutputData() const;
     String popOutputData();
@@ -185,11 +189,18 @@ private:
     // Z∈[-平台Z,0](顶部止点=0,向下为负);扫描时 Z 对刀提离后把扫描面定义为 Z=0
     float _stepsPerMmX, _stepsPerMmY, _stepsPerMmZ;
 
+    // 绝对坐标:软件坐标 0 对应的平台绝对脉冲坐标。
+    // 归零成功清零;每次扫描到达原点时累加。内部行计数器仍以扫描原点为 0(相对),
+    // 只有 SCAN 输出/手动移动限位/getCurrent* 用这两个偏移换算成平台绝对坐标。
+    long _absOffsetStepsX, _absOffsetStepsY;
+    bool _homed;   // 自上次成功归零后,软件坐标仍对应平台绝对零点
+
     // 命令处理
     void _startPointScan(const String& cmd);
     void _startLineScan(const String& cmd);
     void _startScanCommon(const String& cmd, bool isLineScan);
     void _cmdHome(float speedMmps = MOTOR_HOME_SPEED_MMPS);
+    bool _motorsOnline(const char* action);  // 三轴在线检查,失败经输出缓冲报 ERROR
     bool _isHoming() const;     // 归零阶段(PHASE_HOME_*)
     void _homeFail(char axis);  // 归零失败:停三轴 + ERROR + 回空闲
     void _cmdMove(const String& cmd);
