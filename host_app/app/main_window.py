@@ -26,6 +26,7 @@ from app.panels.control_panel import ControlPanel
 from app.panels.heatmap_panel import HeatmapPanel
 from app.panels.analysis_panel import AnalysisPanel
 from app.panels.data_analysis import DataAnalysisInterface
+from app.panels.fusion_panel import FusionAnalysisInterface
 from app.panels.ai_chat import FloatingAssistant
 from app.widgets import create_card_section
 from app.utils.protocol import (
@@ -232,6 +233,7 @@ class MainWindow(FluentWindow):
         self._heatmap_panel = HeatmapPanel()
         self._analysis_panel = AnalysisPanel()
         self._data_analysis = DataAnalysisInterface()
+        self._fusion = FusionAnalysisInterface(self._data_store)
         self._status_widget = _StatusWidget()
 
         self._setup_ui()
@@ -271,7 +273,7 @@ class MainWindow(FluentWindow):
 
     def switchTo(self, interface: QWidget) -> None:
         """切到测量控制页时禁用过渡动画——5 个 pyqtgraph 场景（热力图1 + 截面2 + 趋势2）每帧重绘导致抽动。"""
-        if interface is self._measurement:
+        if interface in (self._measurement, self._fusion):
             self.stackedWidget.setAnimationEnabled(False)
             self.stackedWidget.setCurrentWidget(interface, popOut=False)
             self.stackedWidget.setAnimationEnabled(True)
@@ -292,6 +294,7 @@ class MainWindow(FluentWindow):
         # 添加导航项 — Windows 11 风格侧边栏
         self.addSubInterface(self._measurement, FIF.IOT, "测量控制")
         self.addSubInterface(self._data_analysis, FIF.DOCUMENT, "数据分析")
+        self.addSubInterface(self._fusion, FIF.MIX_VOLUMES, "融合分析")
         self.addSubInterface(
             self._settings, FIF.SETTING, "设置",
             position=NavigationItemPosition.BOTTOM,
