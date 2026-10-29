@@ -120,7 +120,7 @@ float Sensor::readRawDifferentialVoltage(uint8_t ch)
         return NAN;  // 饱和读数标记为无效，避免线性换算引入更大误差
     }
 
-    // GAIN_FOUR 满量程 ±1.024V（config.h 中 ADC_GAIN 可调，需同步修改 FSR）
+    // GAIN_TWO 满量程 ±2.048V（config.h 中 ADC_GAIN 可调，需同步修改 FSR）
     // 16位有符号ADC, 双极模式有效码值数为 2^15 = 32768
     float voltage = raw * (ADC_FSR_VOLTAGE / 32768.0f);
     return voltage;

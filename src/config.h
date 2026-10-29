@@ -25,12 +25,15 @@
 #define SENSOR_CH_BX      1       // 逻辑角色 1:BX(切向),物理接 VOUT1/AIN0+AIN1
 static_assert(SENSOR_CH_B == 0 && SENSOR_CH_BX == 1,
               "SENSOR_CH_* 是数组下标(0/1),不能改成 AIN 编号");
-#define ADC_GAIN          GAIN_FOUR              // 取值来自 Adafruit_ADS1X15 枚举
-#define ADC_FSR_VOLTAGE   1.024f   // GAIN_FOUR 对应满量程 ±1.024V
+#define ADC_GAIN          GAIN_TWO               // 取值来自 Adafruit_ADS1X15 枚举
+#define ADC_FSR_VOLTAGE   2.048f   // GAIN_TWO 对应满量程 ±2.048V ≈ ±188 Gs（10.89 mV/Gs）
+                                   // 原 GAIN_FOUR(±1.024V≈±94 Gs) 在 BZ 背景约 -23 Gs、伤峰更深时
+                                   // 会顶到负满量程(raw=-32768→NAN)。降一档换取量程翻倍，
+                                   // 分辨率由 31µV/LSB 降到 62.5µV/LSB(≈0.006 Gs/LSB)，仍远小于噪声。
 #define ADC_MAX_RAW       32767   // 16位有符号ADC正最大值，负满量程为-32768；电压转换用2^15=32768作除数
-// 编译期校验 FSR 与 GAIN 匹配（GAIN_FOUR=1 时 FSR≈1.024V）
-static_assert(ADC_FSR_VOLTAGE > 0.5f && ADC_FSR_VOLTAGE < 1.1f,
-              "ADC_FSR_VOLTAGE mismatch — expected ~1.024V for GAIN_FOUR");
+// 编译期校验 FSR 与 GAIN 匹配（GAIN_TWO=2 时 FSR≈2.048V）
+static_assert(ADC_FSR_VOLTAGE > 1.5f && ADC_FSR_VOLTAGE < 2.5f,
+              "ADC_FSR_VOLTAGE mismatch — expected ~2.048V for GAIN_TWO");
 
 // ADS1115 饱和告警节流间隔(ms):同一路首次立即打印(带定位提示),之后最短该间隔一条。
 // 不节流时:两通道 475SPS 交替读 ≈4.8ms/帧 → 单路饱和刷出约 200 条/s(≈9kB/s),
