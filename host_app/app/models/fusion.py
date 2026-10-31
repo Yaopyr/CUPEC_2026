@@ -24,6 +24,7 @@ import numpy as np
 
 from app.models.baseline import BaselineCorrector
 from app.models.fusion_geometry import (
+    DEPTH_CALIBRATED,
     DEPTH_RELATIVE,
     DepthCalibration,
     HotspotGeometry,
@@ -430,8 +431,9 @@ def large_area_warnings(
     geometry: dict[int, HotspotGeometry],
     scan_area_mm2: float,
     ratio_threshold: float = 0.05,
+    baseline_order: int = 3,
 ) -> list[str]:
-    """异常区占扫描面积过大时提示: 3 阶基线可能吸收大范围缺陷。"""
+    """异常区占扫描面积过大时提示: N 阶基线可能吸收大范围缺陷。"""
     if not geometry or not np.isfinite(scan_area_mm2) or scan_area_mm2 <= 0:
         return []
     out: list[str] = []
@@ -441,7 +443,7 @@ def large_area_warnings(
             continue
         out.append(
             f"热点 #{gid} 异常区占扫描面积 {ratio * 100:.1f}%，"
-            "3 阶基线可能吸收大范围缺陷，尺寸/深度仅供参考")
+            f"{int(baseline_order)} 阶基线可能吸收大范围缺陷，尺寸/深度仅供参考")
     return out
 
 
@@ -458,10 +460,17 @@ def _contrib_text(h: Hotspot) -> str:
 
 
 def _depth_size_lines(r: FusionResult) -> list[str]:
-    """结论里的深度/尺寸口径行: 未标定只给相对指数, 标定后才给 mm 估计。"""
+    """结论里的深度/尺寸口径行: 未标定或标定全不适用时只给相对指数。"""
     cal = r.params.depth_calibration
+    n_calibrated = sum(
+        1 for g in r.geometry.values() if g.depth_source == DEPTH_CALIBRATED)
+    n_relative = sum(
+        1 for g in r.geometry.values() if g.depth_source == DEPTH_RELATIVE)
     if cal is None:
         depth = "深度：相对指数（未标定，仅本次扫描内比较）"
+    elif n_calibrated == 0:
+        # 有标定文件但没有任何热点能用(输入不匹配/代理量无效): 不能说成"标定后估计"
+        depth = "深度：标定不适用（按相对指数，仅本次扫描内比较）"
     else:
         parts = [cal.model]
         if cal.fit_r2 is not None and np.isfinite(float(cal.fit_r2)):
@@ -469,7 +478,7 @@ def _depth_size_lines(r: FusionResult) -> list[str]:
         if int(cal.n_samples) > 0:
             parts.append(f"样本 {int(cal.n_samples)}")
         depth = f"深度：标定后估计（{'，'.join(parts)}）"
-        if any(g.depth_source == DEPTH_RELATIVE for g in r.geometry.values()):
+        if n_relative > 0:
             depth += "；部分热点标定不适用"
 
     size = "尺寸：信号等效 L×W（随 k/平滑/分辨率变化）"
@@ -547,7 +556,8 @@ def analyze(g: GridData, p: FusionParams, features: Features | None = None) -> F
         elapsed_s=time.perf_counter() - t0,
     )
     res.geometry = compute_geometry(res, p.depth_calibration)
-    res.warnings.extend(large_area_warnings(res.geometry, _scan_area_mm2(g)))
+    res.warnings.extend(large_area_warnings(
+        res.geometry, _scan_area_mm2(g), baseline_order=p.baseline_order))
     res.conclusion = format_conclusion(res)
     return res
 

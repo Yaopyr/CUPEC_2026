@@ -4,10 +4,12 @@
 不依赖真实扫描 CSV。
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from app.models import fusion
+from app.models import fusion, fusion_geometry
 from app.models.fusion_geometry import DepthCalibration, HotspotGeometry
 from app.utils.csv_io import read_csv_columns
 from app.utils.grid_utils import points_to_grid
@@ -47,6 +49,16 @@ def _fake_geometry(area_ratio: float) -> HotspotGeometry:
         area_ratio=area_ratio, depth_index=1.0, depth_basis="bz",
         peak_proxy_gs=8.0,
     )
+
+
+def _patch_geometry(monkeypatch, mutate):
+    """用"真实计算 + 改写"的包装替换 fusion.compute_geometry, 构造边界场景。"""
+    real = fusion_geometry.compute_geometry
+
+    def fake(result, calibration=None):
+        return mutate(real(result, calibration))
+
+    monkeypatch.setattr(fusion, "compute_geometry", fake)
 
 
 def test_analyze_populates_geometry():
@@ -114,18 +126,46 @@ def test_calibration_changes_depth_source():
     text = "\n".join(r.conclusion)
     assert "标定后估计" in text
     assert "linear" in text and "R²=0.90" in text and "样本 10" in text
+    # 全部热点都套用了标定: 不应出现"标定不适用"
+    assert "标定不适用" not in text
 
 
-def test_calibration_mismatch_marks_partial_relative():
-    # input 与热点深度代理(BZ)不匹配 → 全部退回相对口径, 并在结论里注明
+def test_calibration_all_relative_says_not_applicable():
+    # input 与热点深度代理(BZ)不匹配 → 全部退回相对口径, 结论不能说成"标定后估计"
     cal = DepthCalibration(model="linear", input="mag_peak_gs", a=0.2, b=0.0,
                            fit_r2=0.8, n_samples=8)
     r = _analyze_synthetic(depth_calibration=cal)
     assert r.geometry
     assert all(g.depth_source == "relative" for g in r.geometry.values())
     text = "\n".join(r.conclusion)
+    assert "深度：标定不适用（按相对指数，仅本次扫描内比较）" in text
+    assert "标定后估计" not in text
+    assert "部分热点标定不适用" not in text
+
+
+def test_calibration_mixed_marks_partial_relative(monkeypatch):
+    # 一半热点能套标定、一半不能 → 保留"标定后估计"并注明"部分…不适用"
+    cal = DepthCalibration(
+        model="linear", input="bz_peak_abs_gs", a=0.2, b=0.0,
+        range=(0.0, 50.0), fit_r2=0.9, n_samples=10,
+    )
+
+    def mutate(geo):
+        for key in sorted(geo):
+            if geo[key].depth_source == "calibrated":
+                geo[key] = replace(geo[key], depth_source="relative",
+                                   depth_mm_est=None)
+                break
+        return geo
+
+    _patch_geometry(monkeypatch, mutate)
+    r = _analyze_synthetic(depth_calibration=cal)
+    sources = [g.depth_source for g in r.geometry.values()]
+    assert "calibrated" in sources and "relative" in sources
+    text = "\n".join(r.conclusion)
     assert "标定后估计" in text
     assert "部分热点标定不适用" in text
+    assert "标定不适用（按相对指数" not in text
 
 
 def test_large_area_warning():
@@ -134,6 +174,11 @@ def test_large_area_warning():
     assert warnings
     assert any("基线可能吸收" in w for w in warnings)
     assert any("10.0%" in w for w in warnings)
+    assert any("3 阶基线" in w for w in warnings)
+    # 阶数跟随实际基线阶数
+    ordered = fusion.large_area_warnings(geometry, scan_area_mm2=4800.0,
+                                         baseline_order=2)
+    assert any("2 阶基线可能吸收" in w for w in ordered)
 
     # 面积比小于阈值: 不报警
     small = {1: _fake_geometry(0.01)}
@@ -141,6 +186,24 @@ def test_large_area_warning():
     # 扫描面积缺失/非法: 不报警
     assert fusion.large_area_warnings(geometry, scan_area_mm2=float("nan")) == []
     assert fusion.large_area_warnings({}, scan_area_mm2=4800.0) == []
+
+
+def test_analyze_emits_large_area_warning(monkeypatch):
+    """端到端: analyze 里的警告挂接与结论过滤都必须生效(不只是 helper)。"""
+    def inflate(geo):
+        key = sorted(geo)[0]
+        geo[key] = replace(geo[key], area_ratio=0.1)
+        return geo
+
+    _patch_geometry(monkeypatch, inflate)
+    r = _analyze_synthetic()
+
+    joined = "\n".join(r.warnings)
+    assert any("基线可能吸收" in w for w in r.warnings)
+    assert f"热点 #{sorted(r.geometry)[0]} 异常区占扫描面积 10.0%" in joined
+    assert "3 阶基线可能吸收" in joined
+    # 结论必须把这条警告带出来, 否则用户看不到
+    assert "基线可能吸收" in "\n".join(r.conclusion)
 
 
 def test_conclusion_mentions_relative_depth():
