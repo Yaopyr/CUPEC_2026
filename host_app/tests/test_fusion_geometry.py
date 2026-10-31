@@ -262,3 +262,47 @@ def test_profiles_at_matches_grid_rows():
     score_mut[:] = -1.0
     assert np.allclose(res.features.bz_corr, bz_before)
     assert np.allclose(res.score, score_before)
+
+
+def test_profiles_at_index_axis_differs_from_coord_axis():
+    """非方形 + 非等步长网格: 索引轴和坐标轴不是同一根。
+
+    bz/score 形状是 (len(y), len(x)):
+      - along_x=True（固定 Y）：行索引取自 y，返回坐标是 x；
+      - along_x=False（固定 X）：列索引取自 x，返回坐标是 y。
+    两根轴的长度/步长不同时（x 步长 0.5、y 步长 1.0），混用会越界或取错行列。
+    """
+    x = np.arange(160, dtype=np.float64) * 0.5   # 0..79.5
+    y = np.arange(61, dtype=np.float64) * 1.0    # 0..60
+    cols = np.arange(160, dtype=np.float64)[None, :]
+    rows = np.arange(61, dtype=np.float64)[:, None]
+    bz = rows * 1000.0 + cols                     # 值编码 (行, 列)
+    bx = bz + 0.5
+    score = bz * 2.0
+    grid = grid_from_arrays(x, y, bz, bx, source="non_square")
+    res = SimpleNamespace(
+        grid=grid,
+        features=SimpleNamespace(bz_corr=bz, bx_corr=bx),
+        score=score,
+    )
+
+    # 固定 Y=55 → 行 55；坐标数组必须是 x
+    coord, prof_bz, prof_bx, prof_score = profiles_at(
+        res, along_x=True, fixed_mm=55.0)
+    np.testing.assert_allclose(coord, x)
+    np.testing.assert_allclose(prof_bz, bz[55, :])
+    np.testing.assert_allclose(prof_bx, bx[55, :])
+    np.testing.assert_allclose(prof_score, score[55, :])
+
+    # 固定 X=7.0 → 列 14（0.5 步长）；坐标数组必须是 y
+    coord_y, bz_y, bx_y, score_y = profiles_at(
+        res, along_x=False, fixed_mm=7.0)
+    np.testing.assert_allclose(coord_y, y)
+    np.testing.assert_allclose(bz_y, bz[:, 14])
+    np.testing.assert_allclose(bx_y, bx[:, 14])
+    np.testing.assert_allclose(score_y, score[:, 14])
+
+    # 非有限 fixed：退回索引轴中点（行 30），坐标仍是 x
+    coord_mid, bz_mid, _, _ = profiles_at(res, along_x=True, fixed_mm=float("nan"))
+    np.testing.assert_allclose(coord_mid, x)
+    np.testing.assert_allclose(bz_mid, bz[30, :])

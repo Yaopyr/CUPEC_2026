@@ -471,16 +471,22 @@ def profiles_at(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """按固定 Y(along_x=True)或固定 X 取一条剖面, 返回 (坐标, BZ, BX, score)。
 
+    bz/bx/score 的形状是 (len(y), len(x)), 所以“坐标轴”和“索引轴”不是同一根:
+      - along_x=True：固定 Y → 行索引取自 y, 返回坐标是 x;
+      - along_x=False：固定 X → 列索引取自 x, 返回坐标是 y。
+    两根轴的步长/长度不同时（如 x 步长 0.5、y 步长 1.0）混用会越界或取错行列。
+
     返回副本, 调用方修改绘图数据不会影响融合结果。
     """
     g = result.grid
     f = result.features
     coord = np.asarray(g.x if along_x else g.y, dtype=np.float64)
+    index_axis = np.asarray(g.y if along_x else g.x, dtype=np.float64)
     fixed = _float_or_nan(fixed_mm)
     if math.isfinite(fixed):
-        idx = int(np.argmin(np.abs(coord - fixed)))
+        idx = int(np.argmin(np.abs(index_axis - fixed)))
     else:
-        idx = len(coord) // 2
+        idx = len(index_axis) // 2
     bz = np.asarray(f.bz_corr, dtype=np.float64)
     bx = np.asarray(f.bx_corr, dtype=np.float64)
     score = np.asarray(result.score, dtype=np.float64)

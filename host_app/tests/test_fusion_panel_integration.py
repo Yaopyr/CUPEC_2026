@@ -16,7 +16,6 @@ from PyQt6.QtWidgets import QApplication
 
 from app.models import fusion
 from app.models.data_store import DataStore
-from app.models.fusion_geometry import profiles_at
 from app.panels.fusion_panel import FusionAnalysisInterface
 
 EXPECTED_HEADERS = [
@@ -145,22 +144,42 @@ def test_selected_row_updates_3d(loaded):
     assert loaded._view3d._selected_id == 1
 
 
-def test_section_profile_uses_profiles_at(loaded):
+def test_section_profile_matches_grid_row_or_column(loaded):
+    """剖面曲线必须等于所选热点固定坐标对应的整行/整列（不调用同一个 helper 自证）。"""
     result = loaded._result
     hotspot = loaded._selected_hotspot()
     assert hotspot is not None
-    along_x = loaded._section_dir.currentIndex() == 0
-    fixed = hotspot.y_mm if along_x else hotspot.x_mm
-    coord, bz, bx, score = profiles_at(result, along_x, fixed)
+    g = result.grid
 
-    data_bz = loaded._sec_bz_curve_bz.getData()
-    data_bx = loaded._sec_bz_curve_bx.getData()
-    data_score = loaded._sec_score_curve.getData()
-    np.testing.assert_allclose(data_bz[0], coord)
-    np.testing.assert_allclose(data_bz[1], bz, equal_nan=True)
-    np.testing.assert_allclose(data_bx[1], bx, equal_nan=True)
-    np.testing.assert_allclose(data_score[1], score, equal_nan=True)
-    assert "#" in loaded._section_info.text()
+    def _check(along_x: bool) -> None:
+        if along_x:
+            idx = int(np.argmin(np.abs(g.y - hotspot.y_mm)))
+            coord = g.x
+            exp_bz = result.features.bz_corr[idx, :]
+            exp_bx = result.features.bx_corr[idx, :]
+            exp_score = result.score[idx, :]
+            axis_text = f"Y={g.y[idx]:.1f}mm"
+        else:
+            idx = int(np.argmin(np.abs(g.x - hotspot.x_mm)))
+            coord = g.y
+            exp_bz = result.features.bz_corr[:, idx]
+            exp_bx = result.features.bx_corr[:, idx]
+            exp_score = result.score[:, idx]
+            axis_text = f"X={g.x[idx]:.1f}mm"
+        assert f"选中 #{hotspot.id}" in loaded._section_info.text()
+        assert axis_text in loaded._section_info.text()
+        for curve, expected in (
+            (loaded._sec_bz_curve_bz, exp_bz),
+            (loaded._sec_bz_curve_bx, exp_bx),
+            (loaded._sec_score_curve, exp_score),
+        ):
+            xs, ys = curve.getData()
+            np.testing.assert_allclose(xs, coord)
+            np.testing.assert_allclose(ys, expected, equal_nan=True)
+
+    _check(True)
+    loaded._section_dir.setCurrentIndex(1)
+    _check(False)
 
 
 # ==================== 深度标定 ====================
@@ -204,6 +223,20 @@ def test_clear_calibration_returns_to_relative(loaded, tmp_path):
     assert all(g.depth_source == "relative" for g in result.geometry.values())
     depths = [_cell_text(loaded._table, r, 9) for r in range(loaded._table.rowCount())]
     assert all(d.endswith("%") for d in depths), depths
+
+
+def test_calibration_while_busy_reruns_after_idle(loaded, tmp_path):
+    """分析进行中点标定不能静默丢失：本轮结束（busy 释放）后补跑 Stage B。"""
+    path = tmp_path / "calibration.json"
+    path.write_text(json.dumps(CALIBRATION_JSON), encoding="utf-8")
+    loaded._busy = True
+    assert loaded._view3d.load_calibration(str(path)) is True
+    # 模拟本轮分析结束
+    loaded._busy = False
+    QApplication.processEvents()
+    assert loaded._result.params.depth_calibration is not None
+    assert any(g.depth_source == "calibrated"
+               for g in loaded._result.geometry.values())
 
 
 # ==================== 缺 BX 的降级 ====================

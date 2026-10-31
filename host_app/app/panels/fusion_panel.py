@@ -730,6 +730,14 @@ class FusionAnalysisInterface(QWidget):
         self._depth_cal = calibration
         if self._grid is None:
             return
+        if self._busy:
+            # 正好在分析中：_run_stage_a/_run_stage_b 的 busy 保护会静默跳过，
+            # 本轮结束后再补跑一次，保证标定不会被吞掉。
+            QTimer.singleShot(0, self._rerun_stages)
+            return
+        self._rerun_stages()
+
+    def _rerun_stages(self) -> None:
         if self._features is not None:
             self._run_stage_b()
         else:
@@ -1116,11 +1124,13 @@ class FusionAnalysisInterface(QWidget):
             return
         g = r.grid
         along_x = self._section_dir.currentIndex() == 0
-        # profiles_at(along_x=True) 是固定 Y 取 X 方向剖面, 坐标轴因此是 y
-        axis = np.asarray(g.y if along_x else g.x, dtype=np.float64)
+        # 索引轴与坐标轴不是同一根：along_x=True 固定 Y(索引取自 y, 横轴是 x),
+        # along_x=False 固定 X(索引取自 x, 横轴是 y)。
+        index_axis = np.asarray(g.y if along_x else g.x, dtype=np.float64)
         h = self._selected_hotspot()
         if h is not None:
-            fixed = float(axis[_nearest_index(axis, h.y_mm if along_x else h.x_mm)])
+            fixed = float(index_axis[
+                _nearest_index(index_axis, h.y_mm if along_x else h.x_mm)])
             theta_txt = ("" if h.theta_deg is None
                          else f" · 方向 θ={h.theta_deg:.0f}°")
             self._section_info.setText(
@@ -1128,7 +1138,7 @@ class FusionAnalysisInterface(QWidget):
                 f"{'Y' if along_x else 'X'}={fixed:.1f}mm · "
                 f"能量 {self._contrib_short(h)}{theta_txt}")
         else:
-            fixed = float(axis[len(axis) // 2])
+            fixed = float(index_axis[len(index_axis) // 2])
             self._section_info.setText(
                 f"无热点，显示中间截面 · {'Y' if along_x else 'X'}={fixed:.1f}mm")
 
@@ -1177,7 +1187,7 @@ class FusionAnalysisInterface(QWidget):
         self._status_label.setText(
             f"X={g.x[ci]:.1f} Y={g.y[ri]:.1f}mm · "
             f"BZ={f.bz_corr[ri, ci]:.3g} BX={f.bx_corr[ri, ci]:.3g} Gs · "
-            f"|B|={f.mag[ri, ci]:.3g} Gs · score={self._result.score[ri, ci]:.3g}")
+            f"|B_xz|={f.mag[ri, ci]:.3g} Gs · score={self._result.score[ri, ci]:.3g}")
 
     def _on_copy_conclusion(self) -> None:
         QApplication.clipboard().setText(self._conclusion_label.text())
