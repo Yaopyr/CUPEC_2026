@@ -1,8 +1,8 @@
 """3D 融合视图 — OpenGL 场景 + 剖面，无 GL 环境自动降级。
 
 口径（不要过度解读）:
-  - Z 轴向下为正: 凹坑视图把热点的相对/标定深度按显示尺度画成信号等效坑形,
-    边界归零, 不代表实测坑形。
+  - Z 轴向下为负: 凹坑视图把热点的相对/标定深度按显示尺度(默认 6mm, 仅显示)
+    画成信号等效坑形, 边界归零, 不代表实测坑形。
   - 高度场视图把 score 归一化压成显示形状, 颜色仍是 score 原值, 不代表真实高度。
   - 文案沿用 fusion_scene3d 的场景说明; 不提供绝对深度, 标签不写成实测深度。
 
@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
 from qfluentwidgets import ComboBox, DoubleSpinBox, PrimaryPushButton, PushButton
 
 from app.models.fusion_geometry import (
-    DepthCalibration, compute_geometry, profiles_at,
+    DEPTH_RELATIVE, DepthCalibration, compute_geometry, profiles_at,
 )
 from app.models.fusion_scene3d import (
     DEFAULT_DEPTH_MM, DEPTH_MODE_HEIGHTFIELD, MODE_HEIGHTFIELD, MODE_PITS,
@@ -54,6 +54,8 @@ SELECTED_TEXT_COLOR = QColor(196, 30, 30)
 HOTSPOT_COLOR = (0.0, 0.78, 0.90, 1.0)
 SELECTED_COLOR = (0.95, 0.25, 0.25, 1.0)
 ELLIPSE_SEGMENTS = 72
+# 3D 文字标注/轮廓数量上限: 热点过多时全画会糊成一片, 只标前 N 个
+MAX_HOTSPOT_MARKS = 10
 
 
 # ==================== 环境与场景辅助 ====================
@@ -70,7 +72,7 @@ def _gl_available() -> bool:
 
 
 def _hotspot_label_z(scene, hotspot) -> float:
-    """热点文字高度：高度场取质心处曲面 z，凹坑视图取坑口平面 z=0。"""
+    """热点文字高度：高度场取质心处曲面 z，凹坑视图放在坑口上方。"""
     if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD:
         x = np.asarray(scene.x_mm, dtype=np.float64)
         y = np.asarray(scene.y_mm, dtype=np.float64)
@@ -78,7 +80,10 @@ def _hotspot_label_z(scene, hotspot) -> float:
         ci = int(np.argmin(np.abs(x - float(hotspot.cx_mm))))
         ri = int(np.argmin(np.abs(y - float(hotspot.cy_mm))))
         return float(z[ri, ci])
-    return 0.0
+    # 凹坑视图: 标签浮在坑口(z=0)之上, 避免被坑壁遮住
+    z = np.asarray(scene.z_mm, dtype=np.float64)
+    zmin = float(np.nanmin(z)) if z.size else 0.0
+    return float(max(4.0, 0.5 * abs(zmin)))
 
 
 def _ellipse_points(hotspot, z: float = 0.0) -> np.ndarray:
@@ -95,7 +100,11 @@ def _ellipse_points(hotspot, z: float = 0.0) -> np.ndarray:
 
 
 def _scene_colors(scene) -> np.ndarray:
-    """场景颜色 → GL 顶点色 (len(x), len(y), 4)，float 0–1。"""
+    """场景颜色 → GL 顶点色 (Nv, 4)，float 0–1，顺序与 z.T 展平一致。
+
+    smooth=False 时 GLMeshItem 会按面索引顶点色，必须是 (Nv, 4) 的扁平数组；
+    传 (nx, ny, 4) 会在真实 GL 绘制时越界。
+    """
     values = np.asarray(scene.color_values, dtype=np.float64)
     lo, hi = float(scene.color_range[0]), float(scene.color_range[1])
     span = hi - lo
@@ -106,8 +115,8 @@ def _scene_colors(scene) -> np.ndarray:
     cmap = INFERNO if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD else VIRIDIS
     rgba = cmap.map(norm.ravel()).reshape(values.shape + (4,))
     rgba = rgba.astype(np.float64) / 255.0
-    # color_values 是 (ny, nx)，GL 顶点是 (len(x), len(y))，需要转置
-    return np.ascontiguousarray(rgba.transpose(1, 0, 2))
+    # color_values 是 (ny, nx)，GL 顶点是 (len(x), len(y))，需要转置后展平
+    return np.ascontiguousarray(rgba.transpose(1, 0, 2).reshape(-1, 4))
 
 
 def _grid_step(span: float) -> float:
@@ -182,11 +191,31 @@ class Fusion3DView(QWidget):
         self._update_profile()
 
     def refresh(self, force: bool = False) -> None:
-        """重建场景与剖面；force=True 忽略脏标记（「更新 3D」按钮用）。"""
+        """重建场景与剖面；force=True 忽略脏标记（「更新 3D」按钮用）。
+
+        3D 出错只降级为占位提示，绝不把异常抛给调用方（2D 分析/导出不受影响）。
+        """
         if not force and not self._dirty:
             return
         self._dirty = False
+        try:
+            self._refresh_body()
+        except Exception as e:
+            logger.exception("3D 场景重建失败")
+            self._scene = None
+            try:
+                self._clear_gl_scene()
+            except Exception:
+                logger.exception("清理 3D 场景失败（忽略）")
+            self._reset_colorbar()
+            message = f"3D 重建失败：{e}（2D 视图仍可用）"
+            self._set_info(message)
+            if self._view is None:
+                # 还没有 GL 视图：显示状态文本代替画面；已有视图时保留它, 允许重试
+                self._show_status(message)
+            self._update_actions()
 
+    def _refresh_body(self) -> None:
         if self._result is None:
             self._scene = None
             self._geometry = {}
@@ -209,7 +238,11 @@ class Fusion3DView(QWidget):
         self._update_profile()
 
         if self._gl_ok and self._ensure_gl():
-            self._rebuild_gl(self._scene)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self._rebuild_gl(self._scene)
+            finally:
+                QApplication.restoreOverrideCursor()
         self._update_actions()
 
     def export_png(self, path: str) -> bool:
@@ -255,11 +288,10 @@ class Fusion3DView(QWidget):
         self._calibration = calibration
         self._calibration_error = ""
         self._update_actions()
+        # 只标脏 + 更新信息条；真正重建等上游融合页重算 Stage B 后 set_result
         if self._result is not None:
             self._dirty = True
-            self.refresh(force=True)
-        else:
-            self._set_info(self._info_text(None))
+        self._set_info(self._info_text(self._scene))
         self.calibration_changed.emit(calibration)
         return True
 
@@ -270,9 +302,7 @@ class Fusion3DView(QWidget):
         self._update_actions()
         if self._result is not None:
             self._dirty = True
-            self.refresh(force=True)
-        else:
-            self._set_info(self._info_text(None))
+        self._set_info(self._info_text(self._scene))
         self.calibration_changed.emit(None)
 
     # ==================== UI ====================
@@ -338,7 +368,7 @@ class Fusion3DView(QWidget):
         self._depth_spin.setSuffix(" mm")
         self._depth_spin.setSymbolVisible(False)
         self._depth_spin.setToolTip(
-            "只放大视觉高度，不是真实深度：\n"
+            "只放大视觉高度，不是真实深度（默认 6 mm，仅显示用）：\n"
             "相对指数 × 该值得到显示深度；已标定的深度(mm)不再乘该值。")
         row.addWidget(self._depth_spin)
 
@@ -462,6 +492,11 @@ class Fusion3DView(QWidget):
     def _show_fallback(self, text: str) -> None:
         """降级为占位标签：绝不创建 GLViewWidget。"""
         self._gl_ok = False
+        self._show_status(text)
+        self._update_actions()
+
+    def _show_status(self, text: str) -> None:
+        """GL 容器内的状态/失败文本；不改 _gl_ok，失败后仍可按「更新 3D」重试。"""
         self._hide_placeholder()
         label = QLabel(text)
         label.setObjectName("glFallbackLabel")
@@ -471,7 +506,6 @@ class Fusion3DView(QWidget):
             "color:#777; background:#FAFAFA; border:1px dashed #D0D0D0;")
         self._holder_layout.addWidget(label, 0, 0)
         self._placeholder = label
-        self._update_actions()
 
     def _hide_placeholder(self) -> None:
         if self._placeholder is not None:
@@ -538,7 +572,8 @@ class Fusion3DView(QWidget):
         span_x, span_y = self._xy_span(x, y)
 
         surface = gl.GLSurfacePlotItem(
-            x=x, y=y, z=np.ascontiguousarray(z.T), colors=_scene_colors(scene))
+            x=x, y=y, z=np.ascontiguousarray(z.T), colors=_scene_colors(scene),
+            shader="shaded", computeNormals=True, smooth=False)
         self._view.addItem(surface)
         self._surface = surface
         self._scene_items.append(surface)
@@ -561,10 +596,13 @@ class Fusion3DView(QWidget):
         self._view.addItem(axis)
         self._scene_items.append(axis)
 
-        font = QFont("Microsoft YaHei", 10)
-        z_label = ("显示高度（score 归一化，非深度）"
-                   if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD
-                   else "深度/相对深度")
+        font = QFont("Microsoft YaHei", 11)
+        if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD:
+            z_label = "显示高度（score 归一化，非深度）"
+        elif scene.color_label == "估计深度 (mm)":
+            z_label = scene.color_label
+        else:
+            z_label = "深度/相对深度"
         for text, pos in (
             ("X (mm)", (float(x[-1]), float(y[0]), zmax)),
             ("Y (mm)", (float(x[0]), float(y[-1]), zmax)),
@@ -593,8 +631,8 @@ class Fusion3DView(QWidget):
             return
         import pyqtgraph.opengl as gl
 
-        font = QFont("Microsoft YaHei", 9)
-        for hotspot in self._scene.hotspots:
+        font = QFont("Microsoft YaHei", 10)
+        for hotspot in self._scene.hotspots[:MAX_HOTSPOT_MARKS]:
             selected = hotspot.id == self._selected_id
             outline = gl.GLLinePlotItem(
                 pos=_ellipse_points(hotspot, 0.0),
@@ -646,7 +684,7 @@ class Fusion3DView(QWidget):
             pos=QVector3D(0.5 * float(x[0] + x[-1]),
                           0.5 * float(y[0] + y[-1]),
                           zmin / 2.0),
-            distance=max(diagonal * 1.8, 1.0),
+            distance=max(diagonal * 1.35, 1.0),
             elevation=35.0,
             azimuth=-90.0)
 
@@ -662,6 +700,7 @@ class Fusion3DView(QWidget):
         self._cbar.axis.setLabel(scene.color_label)
 
     def _reset_colorbar(self) -> None:
+        self._cbar.setColorMap(VIRIDIS)
         self._cbar.setLevels((0.0, 1.0))
         self._cbar.axis.setLabel("—")
 
@@ -673,18 +712,63 @@ class Fusion3DView(QWidget):
         if scene is not None:
             lines.append(scene.note)
         lines.append(
-            "热点几何为信号等效形状（不是实测缺陷），Z 轴向下为正，"
+            "热点几何为信号等效形状（不是实测缺陷），Z 轴向下为负（越负越深），"
             "显示深度不是绝对值。")
+        anchor = self._relative_reference_line(scene)
+        if anchor:
+            lines.append(anchor)
         lines.append(self._calibration_line())
         if scene is not None and self._calibration is not None and any(
                 "相对" in h.depth_label for h in scene.hotspots):
             lines.append("标注为「% (相对)」的热点未能套用标定，深度只能本次扫描内比较。")
+        if scene is not None and len(scene.hotspots) > MAX_HOTSPOT_MARKS:
+            lines.append(
+                f"仅标注前 {MAX_HOTSPOT_MARKS} 个热点（共 {len(scene.hotspots)} 个）。")
         warnings = self._geometry_warnings()
         if warnings:
             lines.append(warnings)
         if scene is None:
             lines.append("暂无融合结果：请先运行融合分析，再点击「更新 3D」。")
         return "\n".join(lines)
+
+    def _relative_reference_line(self, scene) -> str:
+        """未标定场景的「相对基准」行：点名最强热点与当前热点的百分比。
+
+        最强 = peak_proxy_gs 最大者(并列时取 depth_index 1.0), 基准单位按 depth_basis。
+        """
+        if scene is None or scene.depth_mode != DEPTH_RELATIVE or not scene.hotspots:
+            return ""
+        pairs = [(h, self._geometry.get(h.id)) for h in scene.hotspots]
+        pairs = [(h, g) for h, g in pairs if g is not None]
+        if not pairs:
+            return ""
+        strongest = None
+        best = -np.inf
+        for h, g in pairs:
+            p = float(getattr(g, "peak_proxy_gs", np.nan))
+            if np.isfinite(p) and p > best:
+                strongest, best = (h, g), p
+        if strongest is None:
+            for h, g in pairs:
+                if float(getattr(g, "depth_index", 0.0)) >= 1.0 - 1e-9:
+                    strongest = (h, g)
+                    break
+        if strongest is None:
+            return ""
+        h, g = strongest
+        peak = float(getattr(g, "peak_proxy_gs", np.nan))
+        peak_txt = f"{peak:.1f}" if np.isfinite(peak) else "—"
+        basis = {"bz": "BZ", "mag": "|B_xz|"}.get(
+            str(getattr(g, "depth_basis", "")), "—")
+        current = None
+        if self._selected_id is not None:
+            current = self._geometry.get(self._selected_id)
+        if current is None:
+            current = pairs[0][1]
+        index = float(getattr(current, "depth_index", 0.0))
+        return (f"相对基准：#{h.id} 为本次扫描最强异常，"
+                f"峰值代理 {peak_txt} Gs（{basis}）对应 100%"
+                f"（该热点 #{current.id} 为 {index * 100:.0f}%）。")
 
     def _geometry_warnings(self) -> str:
         """由当前几何生成用户可见的「注意：」行：外推/输入不匹配/动态范围不足。"""

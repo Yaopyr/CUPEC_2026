@@ -98,14 +98,16 @@ def test_table_has_size_and_depth_columns(loaded):
     assert headers == EXPECTED_HEADERS
     assert table.rowCount() >= 1
 
-    # 深度列未标定时显示相对百分比；尺寸列显示“数字×数字”
+    # 深度列未标定时显示相对百分比 + 代理峰值 Gs；尺寸列显示“数字×数字”
     sizes, depths = [], []
     for row in range(table.rowCount()):
         sizes.append(_cell_text(table, row, 8))
         depths.append(_cell_text(table, row, 9))
     matched = [s for s in sizes if SIZE_PATTERN.search(s)]
     assert matched, sizes
-    assert all(d.endswith("%") for d in depths), depths
+    for d in depths:
+        assert "%" in d, depths
+        assert "Gs" in d, depths
 
     # 新列 tooltip 说明口径
     for col in (8, 9):
@@ -132,6 +134,7 @@ def test_table_geometry_missing_shows_dash(panel):
 
 
 # ==================== 选中同步 / 剖面 ====================
+
 
 def test_selected_row_updates_3d(loaded):
     assert loaded._table.rowCount() >= 2
@@ -183,6 +186,23 @@ def test_section_profile_matches_grid_row_or_column(loaded):
     _check(False)
 
 
+def test_apply_result_enables_exports_when_3d_fails(loaded, monkeypatch):
+    """3D 视图抛异常时, 分析结果仍要落地, 导出按钮必须可用。"""
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("3D 坏了")
+
+    monkeypatch.setattr(loaded._view3d, "set_result", boom)
+    monkeypatch.setattr(loaded._view3d, "set_selected", boom)
+    loaded._set_result_enabled(False)
+    loaded._apply_result(loaded._result)
+
+    assert loaded._result is not None
+    assert loaded._table.rowCount() >= 1
+    for btn in (loaded._export_grid_btn, loaded._export_hot_btn,
+                loaded._export_png_btn):
+        assert btn.isEnabled()
+
+
 # ==================== 深度标定 ====================
 
 def test_calibration_signal_triggers_stage_b(loaded, tmp_path):
@@ -223,7 +243,7 @@ def test_clear_calibration_returns_to_relative(loaded, tmp_path):
     assert result.params.depth_calibration is None
     assert all(g.depth_source == "relative" for g in result.geometry.values())
     depths = [_cell_text(loaded._table, r, 9) for r in range(loaded._table.rowCount())]
-    assert all(d.endswith("%") for d in depths), depths
+    assert all("%" in d and "Gs" in d for d in depths), depths
 
 
 def test_calibration_while_busy_reruns_after_idle(loaded, tmp_path):
@@ -271,7 +291,7 @@ def test_csv_without_bx_still_renders_3d(panel, tmp_path):
     assert result.geometry
     assert all(g.depth_basis == "bz" for g in result.geometry.values())
     depths = [_cell_text(panel._table, r, 9) for r in range(panel._table.rowCount())]
-    assert all(d.endswith("%") for d in depths), depths
+    assert all("%" in d and "Gs" in d for d in depths), depths
 
     panel._view3d.refresh(force=True)
     assert "相对" in panel._view3d._info_label.text()
@@ -286,6 +306,16 @@ def test_vector_labels_use_b_xz(loaded):
     metrics = loaded._metrics_label.text()
     assert "BZ+BX" in metrics
     assert "无 BY" in metrics or "没有 BY" in metrics
+
+
+def test_mag_mode_score_colorbar_uses_b_xz(loaded):
+    """矢量幅值模式的 score 热力图色标必须写 |B_xz|（两分量合成，不是 |B|）。"""
+    from app.models.fusion import FusionParams, MODE_MAG, analyze
+
+    result = analyze(loaded._grid, FusionParams(mode=MODE_MAG),
+                     features=loaded._features)
+    loaded._apply_result(result)
+    assert loaded._score_bar.axis.labelText == "|B_xz| (Gs)"
 
 
 def test_quality_text_includes_baseline_absorb(loaded):

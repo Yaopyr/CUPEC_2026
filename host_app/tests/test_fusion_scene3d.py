@@ -48,7 +48,7 @@ def test_options_defaults():
     opts = Scene3DOptions()
     assert opts.mode == MODE_PITS
     assert opts.max_cells == 160
-    assert opts.depth_display_mm == 2.0
+    assert opts.depth_display_mm == 6.0
     assert opts.selected_id is None
 
 
@@ -71,7 +71,8 @@ def test_scene_shape_is_capped():
 def test_pit_boundary_zero_and_center_deepest():
     """单热点(主轴沿 X): 中心 z=-D, 半轴处 r=0.5 → -D/2, 边界与外部 z≈0。
 
-    Z 高度按显示尺度放大, 颜色仍是 0–1 的相对深度指数, 两者不能混为一谈。
+    Z 高度按显示尺度放大, 颜色是按同一 cos² 剖面渐变的相对深度指数,
+    两者不能混为一谈。
     """
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, length=20.0, width=10.0)}
@@ -89,7 +90,8 @@ def test_pit_boundary_zero_and_center_deepest():
     assert np.all(scene.color_values >= 0.0)
     assert np.all(scene.color_values <= 1.0)
     assert scene.color_values[40, 50] == pytest.approx(1.0)
-    assert scene.color_values[40, 60] == pytest.approx(1.0)   # 足迹内(r<=1)按热点指数着色
+    assert scene.color_values[40, 55] == pytest.approx(0.5)   # 与高度同一 cos² 剖面
+    assert scene.color_values[40, 60] == pytest.approx(0.0, abs=1e-6)  # 边界归零
     assert scene.color_values[40, 61] == pytest.approx(0.0)   # 足迹外无边着色
     assert scene.color_values.max() == pytest.approx(1.0)
     assert scene.depth_mode == "relative"
@@ -99,6 +101,45 @@ def test_pit_boundary_zero_and_center_deepest():
     assert hs.depth_z_mm == pytest.approx(-2.0)
     assert hs.depth_value == pytest.approx(1.0)
     assert hs.depth_index == pytest.approx(1.0)
+
+
+def test_pit_color_is_graded_by_profile():
+    """坑颜色必须按 cos² 渐变(不再是整片平涂): 中心≈cv, 半轴≈cv/2, 边界≈0。"""
+    result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
+    geometry = {1: _geometry(1, 50.0, 40.0, index=0.8)}
+    scene = build_scene_3d(result, geometry, Scene3DOptions())
+
+    assert scene.color_values[40, 50] == pytest.approx(0.8)    # 中心 = cv
+    assert scene.color_values[40, 55] == pytest.approx(0.4)    # r=0.5 → 0.8×0.5
+    assert scene.color_values[40, 60] == pytest.approx(0.0, abs=1e-6)  # 边界
+    assert scene.color_values.max() < 0.81
+
+
+def test_unknown_mode_rejected():
+    with pytest.raises(ValueError):
+        build_scene_3d(_fake_result(21, 11), {}, Scene3DOptions(mode="bogus"))
+
+
+def test_max_cells_minimum_is_two():
+    """max_cells<2 会被抬到 2, 避免单点/空网格；坐标仍覆盖原范围。"""
+    scene = build_scene_3d(_fake_result(21, 11), {}, Scene3DOptions(max_cells=1))
+
+    assert scene.z_mm.shape == (2, 2)
+    assert scene.x_mm[0] == pytest.approx(0.0)
+    assert scene.x_mm[-1] == pytest.approx(20.0)
+    assert scene.y_mm[-1] == pytest.approx(10.0)
+
+
+def test_non_positive_display_depth_falls_back_to_default():
+    """显示尺度 <=0 或非有限时退回 DEFAULT_DEPTH_MM(6mm), 而不是压成平面。"""
+    hotspots = [SimpleNamespace(id=1)]
+    geometry = {1: _geometry(1, 50.0, 40.0, index=1.0)}
+    for value in (0.0, -1.0, float("nan")):
+        scene = build_scene_3d(
+            _fake_result(101, 81, hotspots=hotspots), geometry,
+            Scene3DOptions(depth_display_mm=value))
+        assert scene.z_mm[40, 50] == pytest.approx(-6.0)
+        assert scene.hotspots[0].depth_z_mm == pytest.approx(-6.0)
 
 
 def test_pit_rotated_major_axis():

@@ -1,7 +1,7 @@
 """3D 场景数据构建（纯 numpy + stdlib，无 Qt）。
 
 口径（不要过度解读）:
-  - Z 轴向下为正: z_mm <= 0 表示凹坑, 椭圆边界 z≈0, 中心最深。
+  - Z 轴向下为负(越负越深): z_mm <= 0 表示凹坑, 椭圆边界 z≈0, 中心最深。
   - 凹坑只是按热点等效几何(长/宽/主轴角度)画出的信号形状, 不是实测坑形;
     深度为相对指数或标定估计值, depth_display_mm 只放大视觉高度。
   - 高度场把 score 归一化后压成显示形状, 颜色保留 score 原值;
@@ -31,7 +31,7 @@ MODE_PITS = "pits"
 MODE_HEIGHTFIELD = "heightfield"
 # 3D 显示网格上限: 顶点数再大只增加渲染负担, 不增加信息
 DEFAULT_MAX_CELLS = 160
-DEFAULT_DEPTH_MM = 2.0
+DEFAULT_DEPTH_MM = 6.0
 # 高度场模式的 depth_mode 取值: Z 轴是 score 形状, 不代表深度
 DEPTH_MODE_HEIGHTFIELD = "heightfield"
 
@@ -92,8 +92,12 @@ def build_scene_3d(result, geometry: dict[int, HotspotGeometry],
     凹坑模式画椭圆坑面, 高度场模式画 score 归一化面。
     """
     opts = options if options is not None else Scene3DOptions()
-    max_cells = max(1, int(opts.max_cells))
-    disp_mm = _non_negative(opts.depth_display_mm, DEFAULT_DEPTH_MM)
+    max_cells = max(2, int(opts.max_cells))
+    # 显示尺度非正/非有限时退回默认值(而不是压到 0, 否则整片平面看不出形状)
+    disp_mm = _positive_or(opts.depth_display_mm, DEFAULT_DEPTH_MM)
+    mode = str(opts.mode)
+    if mode not in (MODE_PITS, MODE_HEIGHTFIELD):
+        raise ValueError(f"未知 3D 显示模式 {opts.mode!r}")
 
     g = result.grid
     x = np.asarray(g.x, dtype=np.float64)
@@ -101,7 +105,7 @@ def build_scene_3d(result, geometry: dict[int, HotspotGeometry],
     hotspots, any_cal, any_rel = _collect_hotspots(
         getattr(result, "hotspots", None), geometry, disp_mm)
 
-    if str(opts.mode) == MODE_HEIGHTFIELD:
+    if mode == MODE_HEIGHTFIELD:
         return _heightfield_scene(x, y, result, hotspots, max_cells, disp_mm)
     return _pit_scene(x, y, hotspots, any_cal, any_rel, max_cells, disp_mm)
 
@@ -147,13 +151,15 @@ def _pit_scene(x: np.ndarray, y: np.ndarray, hotspots: list[SceneHotspot],
         u = (dx * np.cos(th) + dy * np.sin(th)) / a
         v = (-dx * np.sin(th) + dy * np.cos(th)) / b
         r = np.sqrt(u * u + v * v)
-        zi = -depth * np.cos(0.5 * np.pi * r) ** 2
+        # 几何与颜色都跟随同一 cos² 剖面: 中心最强、边界归零
+        prof = np.cos(0.5 * np.pi * r) ** 2
+        zi = -depth * prof
         inside = r <= 1.0
         z = np.where(inside, np.minimum(z, zi), z)
         # 颜色取最大(更强/更深的热点), 几何仍取最小(最深剖面)
         cv = (float(hs.depth_value) if color_mode == "mm"
               else _unit_index(hs.depth_index))
-        color = np.where(inside, np.maximum(color, cv), color)
+        color = np.where(inside, np.maximum(color, cv * prof), color)
 
     color_values = color
     if color_mode == "mm":
@@ -271,6 +277,17 @@ def _non_negative(value, fallback: float) -> float:
     if not np.isfinite(v):
         return float(fallback)
     return max(0.0, v)
+
+
+def _positive_or(value, fallback: float) -> float:
+    """转 float; 非有限或非正时退回 fallback(显示尺度必须为正才有可见起伏)。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return float(fallback)
+    if not np.isfinite(v) or v <= 0.0:
+        return float(fallback)
+    return v
 
 
 def _unit_index(value) -> float:

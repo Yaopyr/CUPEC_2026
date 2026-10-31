@@ -88,6 +88,7 @@ def test_offscreen_does_not_create_gl(qapp):
     """离屏平台绝不创建 GLViewWidget：降级标签就位，is_gl_available() 为 False。"""
     view = Fusion3DView()
     assert view.is_gl_available() is False
+    assert view._view is None
     assert view.findChild(QWidget, "glHolder") is not None
     assert view.findChild(QWidget, "glFallbackLabel") is not None
 
@@ -116,12 +117,34 @@ def test_set_result_and_refresh_offscreen(qapp, result):
     assert scene is not None
     assert scene.hotspots
     text = _info_text(view)
-    # info_label 文本包含“相对”与“信号等效”
+    # info_label 文本包含“相对”、“信号等效”与“相对基准”
     assert "相对" in text
     assert "信号等效" in text
+    assert "最强" in text
     assert scene.note in text
-    # 凹坑视图的标注文字放在坑口平面 z=0
-    assert _hotspot_label_z(scene, scene.hotspots[0]) == pytest.approx(0.0)
+    # 凹坑视图的标注文字浮在坑口(z=0)上方, 避免被坑壁遮挡
+    label_z = _hotspot_label_z(scene, scene.hotspots[0])
+    assert label_z > 0.0
+    assert label_z >= 4.0
+
+
+def test_refresh_failure_degrades_without_raising(qapp, result, monkeypatch):
+    """3D 构建异常不能外抛：清场景 + 降级提示 + 信息条说明 2D 仍可用。"""
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("场景构建失败")
+
+    view = Fusion3DView()
+    view.set_result(result)
+    monkeypatch.setattr("app.panels.fusion_3d.build_scene_3d", boom)
+    view.refresh(force=True)  # 不抛异常
+
+    assert view.scene is None
+    assert view._view is None
+    fallback = view.findChild(QWidget, "glFallbackLabel")
+    assert fallback is not None
+    assert "3D 重建失败" in fallback.text()
+    assert "3D 重建失败" in _info_text(view)
+    assert "2D 视图仍可用" in _info_text(view)
 
 
 def test_load_calibration_bad_file_keeps_relative(qapp, tmp_path):
@@ -149,16 +172,16 @@ def test_load_calibration_emits_object(qapp, tmp_path, result):
     assert calibration.input == "bz_peak_abs_gs"
     assert calibration.apply(8.0) == pytest.approx(4.1)
 
-    # 结果自带的 geometry 是权威口径：视图不自行按 _calibration 重算，
-    # 标定变更要等上游融合页 Stage B 重算后 set_result 传入
-    assert view.scene is not None
-    assert view.scene.depth_mode == "relative"
+    # 加载标定只标脏、通知上游, 不在视图本地重建(避免一次操作两次重算)
+    assert view.scene is None
+    assert view._dirty is True
     assert "标定" in _info_text(view)
 
     # 模拟上游 Stage B：analyze 带 depth_calibration 重算 → set_result → 刷新
     result.geometry = compute_geometry(result, calibration)
     view.set_result(result)
     view.refresh(force=True)
+    assert view.scene is not None
     assert view.scene.depth_mode == "calibrated"
     assert "标定" in _info_text(view)
 
@@ -238,11 +261,17 @@ def test_rebuild_gl_with_stub_view(qapp, result):
     scene = view.scene
     surface = view._surface
     assert surface is not None
-    # 面片 z 必须是 (len(x), len(y))，颜色也按同一顶点顺序
+    # 面片必须有光照/法线, 否则凹坑只会显示成一块平涂色板
+    assert surface.opts["shader"] == "shaded"
+    assert surface.opts["computeNormals"] is True
+    assert surface.opts["smooth"] is False
+    # 面片 z 必须是 (len(x), len(y))，颜色按 z.T 展平顺序逐顶点对应
     np.testing.assert_array_equal(surface._z, scene.z_mm.T)
     colors = surface._meshdata.vertexColors()
-    assert colors.shape == (len(scene.x_mm), len(scene.y_mm), 4)
+    assert colors.shape == (len(scene.x_mm) * len(scene.y_mm), 4)
     assert float(colors.min()) >= 0.0 and float(colors.max()) <= 1.0
+    # 顶点色必须随 cos² 剖面变化（不是整片同色）
+    assert np.unique(colors.round(6), axis=0).shape[0] > 1
 
     camera = stub.cameras[-1]
     assert camera["elevation"] == pytest.approx(35.0)

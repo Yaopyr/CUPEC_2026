@@ -207,6 +207,62 @@ def test_calibration_json_rejects_broken_json(tmp_path):
         DepthCalibration.from_json(broken)
 
 
+def test_calibration_json_depth_unit_must_be_mm(tmp_path):
+    """depth_unit 只接受 mm（缺省为 mm），其他单位直接拒绝，避免 mm/inch 混淆。"""
+    base = {
+        "version": 1, "model": "linear", "input": "bz_peak_abs_gs",
+        "coefficients": {"a": 1.0, "b": 0.0},
+    }
+    ok = tmp_path / "no_unit.json"
+    ok.write_text(json.dumps(base), encoding="utf-8")
+    assert DepthCalibration.from_json(ok).depth_unit == "mm"
+
+    bad = tmp_path / "inch.json"
+    bad.write_text(json.dumps({**base, "depth_unit": "inch"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="depth_unit"):
+        DepthCalibration.from_json(bad)
+
+
+def test_fwhm_weak_hotspot_not_erased_by_stronger_neighbor_same_row():
+    """同一行两个热点: 弱热点的半峰基准取自己的质心峰值，不被邻居峰值抬高。"""
+    nx, ny = 61, 41
+    xx, yy = np.meshgrid(np.arange(nx, dtype=np.float64),
+                         np.arange(ny, dtype=np.float64))
+    score = np.ones((ny, nx), dtype=np.float64)
+    bz = np.zeros((ny, nx), dtype=np.float64)
+    centers = ((20.0, 8.0), (45.0, 3.0))   # (cx, 峰值增量)
+    sigma = 2.0
+    for cx, amp in centers:
+        gauss = np.exp(-((xx - cx) ** 2 + (yy - 20.0) ** 2) / (2.0 * sigma ** 2))
+        score += amp * gauss
+        bz += amp * gauss
+
+    hotspots = []
+    for hid, (cx, _amp) in enumerate(centers, start=1):
+        cells = [(r, c) for r in range(ny) for c in range(nx)
+                 if abs(c - cx) <= 4 and abs(r - 20.0) <= 1]
+        hotspots.append(SimpleNamespace(
+            id=hid, cells=cells, area_mm2=float(len(cells)),
+            peak_score=float(score[20, int(cx)]),
+            x_mm=cx, y_mm=20.0))
+    grid = grid_from_arrays(
+        np.arange(nx, dtype=np.float64), np.arange(ny, dtype=np.float64),
+        bz, np.zeros_like(bz), source="same_row")
+    features = SimpleNamespace(
+        bz_corr=bz, bx_corr=np.zeros_like(bz), mag=np.abs(bz),
+        valid_bz=np.isfinite(bz), valid_bx=np.isfinite(bz))
+    res = SimpleNamespace(grid=grid, features=features, score=score,
+                          threshold=1.5, hotspots=hotspots)
+
+    geo = compute_geometry(res)
+    # 弱热点(中心 4)自身半高 2.75 → 宽约 4.15mm; 旧实现取整行 nanmax(9) → 半高 5.25 → None
+    weak = geo[2]
+    assert weak.fwhm_long_mm is not None
+    assert weak.fwhm_long_mm == pytest.approx(4.15, rel=0.2)
+    assert weak.fwhm_short_mm is not None
+    assert geo[1].fwhm_long_mm is not None
+
+
 def test_calibration_out_of_range_and_mismatch():
     res = _fake_result()
     # 范围 0–3 mm: 7.95 越界(外推), 2.05 在范围内

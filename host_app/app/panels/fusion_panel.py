@@ -1,7 +1,8 @@
 """融合分析页 — BX/BZ 交叉融合。
 
 三 Tab（融合总览 / 通道对比 / 融合后 3D 模型）+ 顶部固定结论条 + 左侧参数/数据/导出。
-算法口径见 app/models/fusion.py：联合异常是统计检测分数，|B| 是漏磁扰动幅值，
+算法口径见 app/models/fusion.py：联合异常是统计检测分数，|B_xz| 是 BZ/BX
+两分量合成幅值（无 BY，不是三维矢量模），
 热点面积是阈值分割出的异常区面积，通道贡献是能量占比——都不是“缺陷强度/尺寸/类型”。
 热点表的 长×宽 与 深度 来自 FusionResult.geometry（信号等效尺寸 / 相对深度指数）；
 深度标定由 3D 视图加载后回传本页，重跑 Stage B 让表格、导出与结论保持一致。
@@ -439,7 +440,8 @@ class FusionAnalysisInterface(QWidget):
             7: "该异常区哪个通道能量更强；受探头方向/提离/缺陷走向影响。",
             8: "信号等效长×宽：由阈值分割后的 score 分布估计，随 k/平滑/分辨率变化，"
                "不等同缺陷真实几何尺寸。",
-            9: "深度：未加载标定时为相对指数（最强热点 100%，仅本次扫描内比较）；"
+            9: "深度：未加载标定时为相对指数（最强热点 100%，仅本次扫描内比较），"
+               "括号内 Gs 是该热点的深度代理峰值（|BZ_corr| 或 |B_xz|，取绝对值）；"
                "加载深度标定后为估计深度(mm)，不是实测坑深。"
                "* = 超出标定范围（外推，不可信）。",
         }
@@ -755,8 +757,12 @@ class FusionAnalysisInterface(QWidget):
         self._update_compare_plots()
         self._update_table()
         self._update_section()
-        self._view3d.set_result(r)
-        self._view3d.set_selected(self._selected_id)
+        try:
+            self._view3d.set_result(r)
+            self._view3d.set_selected(self._selected_id)
+        except Exception:
+            # 3D 重建失败不能拖垮分析：表格/结论/导出仍按 2D 结果可用
+            logger.exception("3D 视图更新失败（2D 结果不受影响）")
         self._set_result_enabled(True)
 
     def _quality_text(self, r: FusionResult) -> str:
@@ -820,7 +826,7 @@ class FusionAnalysisInterface(QWidget):
         except TypeError:
             self._score_bar.setLevels((0.0, vmax))
         self._score_bar.axis.setLabel(
-            "|B| (Gs)" if r.mode == MODE_MAG else "score")
+            "|B_xz| (Gs)" if r.mode == MODE_MAG else "score")
         self._score_plot.setTitle(f"融合分数 · {MODE_LABELS.get(r.mode, r.mode)}")
         rect = grid_rect(xd, yd)
         self._score_plot.setRange(
@@ -1074,10 +1080,11 @@ class FusionAnalysisInterface(QWidget):
 
     @staticmethod
     def _geometry_cells(geo) -> tuple[str, str]:
-        """热点表新增两列：信号等效 长×宽(mm) 与 深度(标定 mm / 相对 %)。
+        """热点表新增两列：信号等效 长×宽(mm) 与 深度(标定 mm / 相对 % + 代理峰值 Gs)。
 
-        深度只有 depth_source 为 calibrated 且估计值存在时才给 mm，
-        其余一律显示相对指数百分比；无 geometry 时两列都是占位符。
+        深度只有 depth_source 为 calibrated 且估计值存在时才给 mm，其余显示
+        相对指数百分比并附带该热点的深度代理峰值(|BZ| 或 |B_xz|, 单位 Gs)；
+        无 geometry 时两列都是占位符。
         """
         if geo is None:
             return "—", "—"
@@ -1090,7 +1097,10 @@ class FusionAnalysisInterface(QWidget):
             if bool(getattr(geo, "extrapolated", False)):
                 depth += "*"
         elif np.isfinite(geo.depth_index):
-            depth = f"{float(geo.depth_index) * 100:.0f}%"
+            index = float(geo.depth_index) * 100
+            peak = float(getattr(geo, "peak_proxy_gs", float("nan")))
+            depth = (f"{index:.0f}% ({peak:.1f}Gs)" if np.isfinite(peak)
+                     else f"{index:.0f}%")
         else:
             depth = "—"
         return size, depth

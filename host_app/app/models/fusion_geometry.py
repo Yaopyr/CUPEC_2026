@@ -158,6 +158,8 @@ class DepthCalibration:
         for name, value in (("depth_unit", depth_unit), ("source", source), ("date", date)):
             if not isinstance(value, str):
                 raise ValueError(f"{name} 必须是字符串")
+        if depth_unit != "mm":
+            raise ValueError("depth_unit 必须为 mm")
 
         return cls(
             model=str(model), input=str(cal_input), a=a, b=b, c=c,
@@ -435,10 +437,14 @@ def _fwhm(score: np.ndarray, x: np.ndarray, y: np.ndarray,
     vals = _bilinear(score, x, y, cx + t * math.cos(th), cy + t * math.sin(th))
     if not np.isfinite(vals).any():
         return None
-    peak = float(np.nanmax(vals))
-    half = 0.5 * (peak + float(base))
     i0 = n_side  # t 升序, 质心在中间下标
-    if not np.isfinite(vals[i0]) or vals[i0] < half:
+    if not np.isfinite(vals[i0]):
+        return None
+    # 半峰基准必须用质心处的值: 同一行若还有更强的邻居热点,
+    # 取整条线 nanmax 会把半峰抬高到邻居峰值, 弱热点就永远测不出宽度。
+    peak = float(vals[i0])
+    half = 0.5 * (peak + float(base))
+    if vals[i0] < half:
         return None
 
     def crossing(direction: int) -> float | None:
