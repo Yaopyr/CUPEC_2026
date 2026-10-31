@@ -678,10 +678,34 @@ class Fusion3DView(QWidget):
         lines.append(self._calibration_line())
         if scene is not None and self._calibration is not None and any(
                 "相对" in h.depth_label for h in scene.hotspots):
-            lines.append("部分热点未能套用标定，仍按相对指数显示；不要让混合结果看起来像纯 mm。")
+            lines.append("标注为「% (相对)」的热点未能套用标定，深度只能本次扫描内比较。")
+        warnings = self._geometry_warnings()
+        if warnings:
+            lines.append(warnings)
         if scene is None:
             lines.append("暂无融合结果：请先运行融合分析，再点击「更新 3D」。")
         return "\n".join(lines)
+
+    def _geometry_warnings(self) -> str:
+        """由当前几何生成用户可见的「注意：」行：外推/输入不匹配/动态范围不足。"""
+        items: list[str] = []
+        dynamic_range = False
+        for hid in sorted(self._geometry):
+            geo = self._geometry[hid]
+            if bool(getattr(geo, "extrapolated", False)):
+                items.append(f"#{hid} 超出标定范围（外推）")
+            note = str(getattr(geo, "note", "") or "")
+            if "标定输入不匹配" in note:
+                items.append(f"#{hid} 标定输入不匹配")
+            if "动态范围不足" in note:
+                dynamic_range = True
+        if dynamic_range:
+            items.insert(0, "信号动态范围不足，深度指数不可靠")
+        if not items:
+            return ""
+        if len(items) > 5:
+            items = items[:5] + ["…"]
+        return "注意：" + "；".join(items)
 
     def _calibration_line(self) -> str:
         if self._calibration_error:

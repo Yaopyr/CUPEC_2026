@@ -440,7 +440,8 @@ class FusionAnalysisInterface(QWidget):
             8: "信号等效长×宽：由阈值分割后的 score 分布估计，随 k/平滑/分辨率变化，"
                "不等同缺陷真实几何尺寸。",
             9: "深度：未加载标定时为相对指数（最强热点 100%，仅本次扫描内比较）；"
-               "加载深度标定后为估计深度(mm)，不是实测坑深。",
+               "加载深度标定后为估计深度(mm)，不是实测坑深。"
+               "* = 超出标定范围（外推，不可信）。",
         }
         for col, tip in tips.items():
             item = self._table.horizontalHeaderItem(col)
@@ -1086,6 +1087,8 @@ class FusionAnalysisInterface(QWidget):
             size = "—"
         if geo.depth_source == DEPTH_CALIBRATED and geo.depth_mm_est is not None:
             depth = f"{float(geo.depth_mm_est):.1f} mm"
+            if bool(getattr(geo, "extrapolated", False)):
+                depth += "*"
         elif np.isfinite(geo.depth_index):
             depth = f"{float(geo.depth_index) * 100:.0f}%"
         else:

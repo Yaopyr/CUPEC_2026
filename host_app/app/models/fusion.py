@@ -466,6 +466,8 @@ def _depth_size_lines(r: FusionResult) -> list[str]:
         1 for g in r.geometry.values() if g.depth_source == DEPTH_CALIBRATED)
     n_relative = sum(
         1 for g in r.geometry.values() if g.depth_source == DEPTH_RELATIVE)
+    n_extrapolated = sum(
+        1 for g in r.geometry.values() if bool(getattr(g, "extrapolated", False)))
     if cal is None:
         depth = "深度：相对指数（未标定，仅本次扫描内比较）"
     elif n_calibrated == 0:
@@ -480,6 +482,8 @@ def _depth_size_lines(r: FusionResult) -> list[str]:
         depth = f"深度：标定后估计（{'，'.join(parts)}）"
         if n_relative > 0:
             depth += "；部分热点标定不适用"
+        if n_extrapolated > 0:
+            depth += f"；{n_extrapolated} 个热点超出标定范围（外推）"
 
     size = "尺寸：信号等效 L×W（随 k/平滑/分辨率变化）"
     if r.hotspots:

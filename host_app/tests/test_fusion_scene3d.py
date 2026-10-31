@@ -69,7 +69,10 @@ def test_scene_shape_is_capped():
 
 
 def test_pit_boundary_zero_and_center_deepest():
-    """单热点(主轴沿 X): 中心 z=-D, 半轴处 r=0.5 → -D/2, 边界与外部 z≈0。"""
+    """单热点(主轴沿 X): 中心 z=-D, 半轴处 r=0.5 → -D/2, 边界与外部 z≈0。
+
+    Z 高度按显示尺度放大, 颜色仍是 0–1 的相对深度指数, 两者不能混为一谈。
+    """
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, length=20.0, width=10.0)}
     scene = build_scene_3d(result, geometry, Scene3DOptions(depth_display_mm=2.0))
@@ -80,16 +83,22 @@ def test_pit_boundary_zero_and_center_deepest():
     assert scene.z_mm[40, 61] == pytest.approx(0.0)           # 椭圆外保持平面
     assert np.all(scene.z_mm <= 0.0)
 
-    np.testing.assert_allclose(scene.color_values, -scene.z_mm)
-    assert scene.color_range[0] == 0.0
-    assert scene.color_range[1] == pytest.approx(2.0)
-    assert "相对" in scene.color_label
+    # 颜色: 相对深度指数(0–1), 最强热点=1.0; 与 Z 的显示 mm 无关
+    assert scene.color_label == "相对深度指数"
+    assert scene.color_range == (0.0, 1.0)
+    assert np.all(scene.color_values >= 0.0)
+    assert np.all(scene.color_values <= 1.0)
+    assert scene.color_values[40, 50] == pytest.approx(1.0)
+    assert scene.color_values[40, 60] == pytest.approx(1.0)   # 足迹内(r<=1)按热点指数着色
+    assert scene.color_values[40, 61] == pytest.approx(0.0)   # 足迹外无边着色
+    assert scene.color_values.max() == pytest.approx(1.0)
     assert scene.depth_mode == "relative"
 
     hs = scene.hotspots[0]
     assert hs.depth_label == "深度 100% (相对)"
     assert hs.depth_z_mm == pytest.approx(-2.0)
     assert hs.depth_value == pytest.approx(1.0)
+    assert hs.depth_index == pytest.approx(1.0)
 
 
 def test_pit_rotated_major_axis():
@@ -207,15 +216,18 @@ def test_labels_sorted_and_missing_geometry_skipped():
 
 
 def test_calibrated_depth_uses_mm():
-    """标定热点直接用 depth_mm_est(mm), 不乘显示放大尺度。"""
+    """标定热点直接用 depth_mm_est(mm), 不乘显示放大尺度; 色标也是 mm。"""
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, index=0.4,
                              source=DEPTH_CALIBRATED, depth_mm=3.2)}
     scene = build_scene_3d(result, geometry, Scene3DOptions(depth_display_mm=5.0))
 
     assert scene.z_mm[40, 50] == pytest.approx(-3.2)
+    assert scene.color_label == "估计深度 (mm)"
     assert scene.color_range[0] == 0.0
     assert scene.color_range[1] == pytest.approx(3.2)
+    assert scene.color_values[40, 50] == pytest.approx(3.2)
+    assert scene.color_values[40, 61] == pytest.approx(0.0)
     assert scene.depth_mode == "calibrated"
     assert "mm" in scene.color_label
 
@@ -223,3 +235,30 @@ def test_calibrated_depth_uses_mm():
     assert hs.depth_label == "深度 3.20 mm (估计)"
     assert hs.depth_z_mm == pytest.approx(-3.2)
     assert hs.depth_value == pytest.approx(3.2)
+    assert hs.depth_index == pytest.approx(0.4)
+
+
+def test_mixed_calibration_falls_back_to_relative_colorbar():
+    """标定/相对混合: 颜色退回 0–1 相对指数, 标签相对, 说明里点名部分热点是相对口径。"""
+    hotspots = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
+    geometry = {
+        1: _geometry(1, 40.0, 40.0, index=0.8,
+                     source=DEPTH_CALIBRATED, depth_mm=3.2),
+        2: _geometry(2, 65.0, 40.0, index=0.5, source="relative"),
+    }
+    scene = build_scene_3d(_fake_result(101, 81, hotspots=hotspots), geometry,
+                           Scene3DOptions(depth_display_mm=2.0))
+
+    assert scene.depth_mode == "relative"
+    assert scene.color_label == "相对深度指数"
+    assert scene.color_range == (0.0, 1.0)
+    # 颜色网格按各自 depth_index 着色(不使用 mm)
+    assert scene.color_values[40, 40] == pytest.approx(0.8)
+    assert scene.color_values[40, 65] == pytest.approx(0.5)
+    assert scene.color_values.max() == pytest.approx(0.8)
+    # Z 高度保持各自显示深度: 标定热点 3.2mm, 相对热点 0.5×2mm
+    assert scene.z_mm[40, 40] == pytest.approx(-3.2)
+    assert scene.z_mm[40, 65] == pytest.approx(-1.0)
+    assert scene.hotspots[0].depth_index == pytest.approx(0.8)
+    assert scene.hotspots[1].depth_index == pytest.approx(0.5)
+    assert "部分热点" in scene.note and "相对" in scene.note

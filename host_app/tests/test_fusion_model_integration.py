@@ -168,6 +168,27 @@ def test_calibration_mixed_marks_partial_relative(monkeypatch):
     assert "标定不适用（按相对指数" not in text
 
 
+def test_calibration_extrapolated_noted_in_conclusion(monkeypatch):
+    """有热点超出标定范围时, 结论必须点出「外推」而不是只给 mm 数。"""
+    cal = DepthCalibration(
+        model="linear", input="bz_peak_abs_gs", a=0.2, b=0.0,
+        range=(0.0, 50.0), fit_r2=0.9, n_samples=10,
+    )
+
+    def mutate(geo):
+        for key in sorted(geo):
+            if geo[key].depth_source == "calibrated":
+                geo[key] = replace(geo[key], extrapolated=True)
+                break
+        return geo
+
+    _patch_geometry(monkeypatch, mutate)
+    r = _analyze_synthetic(depth_calibration=cal)
+    assert any(g.extrapolated for g in r.geometry.values())
+    text = "\n".join(r.conclusion)
+    assert "1 个热点超出标定范围（外推）" in text
+
+
 def test_large_area_warning():
     geometry = {1: _fake_geometry(0.1)}
     warnings = fusion.large_area_warnings(geometry, scan_area_mm2=4800.0)

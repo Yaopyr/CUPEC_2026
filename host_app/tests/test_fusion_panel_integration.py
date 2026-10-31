@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -237,6 +238,26 @@ def test_calibration_while_busy_reruns_after_idle(loaded, tmp_path):
     assert loaded._result.params.depth_calibration is not None
     assert any(g.depth_source == "calibrated"
                for g in loaded._result.geometry.values())
+
+
+def test_extrapolated_marked_in_table_and_info(loaded):
+    """外推热点：表格深度带 *，3D 信息条给出「注意：…外推」。"""
+    result = loaded._result
+    key = sorted(result.geometry)[0]
+    result.geometry[key] = replace(
+        result.geometry[key], depth_source="calibrated",
+        depth_mm_est=12.5, extrapolated=True,
+        note="超出标定范围, 结果外推不可信")
+    loaded._apply_result(result)
+    loaded._view3d.refresh(force=True)
+
+    depths = [_cell_text(loaded._table, r, 9)
+              for r in range(loaded._table.rowCount())]
+    assert any(d.endswith("mm*") for d in depths), depths
+    info = loaded._view3d._info_label.text()
+    assert "注意" in info
+    assert "外推" in info
+    assert f"#{key}" in info
 
 
 # ==================== 缺 BX 的降级 ====================

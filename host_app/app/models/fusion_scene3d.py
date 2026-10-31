@@ -64,6 +64,7 @@ class SceneHotspot:
     depth_z_mm: float
     depth_value: float
     depth_label: str
+    depth_index: float = 0.0
 
 
 @dataclass
@@ -121,10 +122,16 @@ def _axis_for_display(coord: np.ndarray, max_cells: int) -> np.ndarray:
 def _pit_scene(x: np.ndarray, y: np.ndarray, hotspots: list[SceneHotspot],
                any_cal: bool, any_rel: bool, max_cells: int,
                disp_mm: float) -> Scene3D:
-    """凹坑模式: 每个热点按椭圆坐标画 cos² 剖面, 重叠取 min(最深优先)。"""
+    """凹坑模式: 每个热点按椭圆坐标画 cos² 剖面, 重叠取 min(最深优先)。
+
+    Z 高度始终是显示深度(相对指数 × 显示尺度 / 标定 mm); 颜色值是独立网格:
+    只有全部热点都套用标定时才按 mm 着色, 否则按 0–1 的相对深度指数着色。
+    """
     x3, y3 = _display_axes(x, y, max_cells)
     xx, yy = np.meshgrid(x3, y3)
     z = np.zeros_like(xx)
+    color_mode = "mm" if (any_cal and not any_rel) else "index"
+    color = np.zeros_like(xx)
 
     for hs in hotspots:
         depth = -float(hs.depth_z_mm)
@@ -141,13 +148,22 @@ def _pit_scene(x: np.ndarray, y: np.ndarray, hotspots: list[SceneHotspot],
         v = (-dx * np.sin(th) + dy * np.cos(th)) / b
         r = np.sqrt(u * u + v * v)
         zi = -depth * np.cos(0.5 * np.pi * r) ** 2
-        z = np.where(r <= 1.0, np.minimum(z, zi), z)
+        inside = r <= 1.0
+        z = np.where(inside, np.minimum(z, zi), z)
+        # 颜色取最大(更强/更深的热点), 几何仍取最小(最深剖面)
+        cv = (float(hs.depth_value) if color_mode == "mm"
+              else _unit_index(hs.depth_index))
+        color = np.where(inside, np.maximum(color, cv), color)
 
-    color_values = -z
-    max_depth = float(color_values.max()) if color_values.size else 0.0
-    color_range = (0.0, max_depth) if max_depth > 0.0 else (0.0, 1.0)
-    color_label = "估计深度 (mm)" if any_cal else "相对深度指数"
-    depth_mode = DEPTH_CALIBRATED if any_cal else DEPTH_RELATIVE
+    color_values = color
+    if color_mode == "mm":
+        max_color = float(color_values.max()) if color_values.size else 0.0
+        color_range = (0.0, max_color) if max_color > 0.0 else (0.0, 1.0)
+        color_label = "估计深度 (mm)"
+    else:
+        color_range = (0.0, 1.0)
+        color_label = "相对深度指数"
+    depth_mode = DEPTH_CALIBRATED if color_mode == "mm" else DEPTH_RELATIVE
     note = _pit_note(hotspots, any_cal, any_rel, disp_mm)
 
     return Scene3D(
@@ -210,6 +226,7 @@ def _collect_hotspots(result_hotspots, geometry: dict[int, HotspotGeometry],
             angle_deg=float(geom.angle_deg),
             length_mm=float(geom.length_mm), width_mm=float(geom.width_mm),
             depth_z_mm=-depth, depth_value=value, depth_label=label,
+            depth_index=_unit_index(getattr(geom, "depth_index", 0.0)),
         ))
     return items, any_cal, any_rel
 
@@ -232,11 +249,13 @@ def _pit_note(hotspots: list[SceneHotspot], calibrated: bool,
               any_relative: bool, disp_mm: float) -> str:
     if not hotspots:
         return "未发现热点：显示 z=0 空平面。"
+    if calibrated and any_relative:
+        return ("部分热点为标定后估计深度(mm)，其余热点只有相对深度指数"
+                "（仅本次扫描内可比较）；颜色为相对深度指数(0–1)，"
+                f"Z 轴按显示尺度 ×{disp_mm:g} mm 放大；"
+                "凹坑为信号等效形状，边界归零，不是实测坑深。")
     if calibrated:
-        note = "深度为标定后估计值(mm)，不是实测坑深；凹坑为信号等效形状，边界归零。"
-        if any_relative:
-            note += "部分热点未能套用标定，按相对指数显示。"
-        return note
+        return "深度为标定后估计值(mm)，不是实测坑深；凹坑为信号等效形状，边界归零。"
     return ("深度为相对指数(仅本次扫描内比较)，Z 轴按显示尺度 "
             f"×{disp_mm:g} mm 放大；凹坑为信号等效形状，边界归零，不是实测坑深。")
 
