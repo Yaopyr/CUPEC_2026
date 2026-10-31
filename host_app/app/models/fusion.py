@@ -6,6 +6,8 @@
   - 矢量幅值 mag = hypot(BZ_corr, BX_corr): 传感器处的漏磁扰动幅值(Gs),
     只能在同一扫描内相对比较。
   - 热点面积 = 阈值分割出的异常区面积, 随 k/平滑/分辨率变化, 不等同缺陷尺寸。
+  - 等效长/宽与 depth_index 由 fusion_geometry 计算, 是"信号等效尺寸/相对深度指数",
+    不是缺陷真实尺寸/绝对深度; 只有套用标定文件后才给出深度估计。
   - 通道贡献 = 异常区内 z_BZ² 与 z_BX² 的能量占比, 不是缺陷类型。
 
 运行自检: PYTHONPATH=host_app python -m app.models.fusion
@@ -21,6 +23,12 @@ from pathlib import Path
 import numpy as np
 
 from app.models.baseline import BaselineCorrector
+from app.models.fusion_geometry import (
+    DEPTH_RELATIVE,
+    DepthCalibration,
+    HotspotGeometry,
+    compute_geometry,
+)
 from app.utils.grid_utils import (
     GridData,
     cell_areas,
@@ -48,6 +56,7 @@ class FusionParams:
     merge_gap_mm: float = 0.0
     max_hotspots: int = 50
     label_top: int = 20
+    depth_calibration: DepthCalibration | None = None
 
 
 @dataclass
@@ -117,6 +126,7 @@ class FusionResult:
     warnings: list[str]
     conclusion: list[str] = field(default_factory=list)
     elapsed_s: float = 0.0
+    geometry: dict[int, HotspotGeometry] = field(default_factory=dict)
 
 
 # ==================== 去背景 / 特征 ====================
@@ -409,6 +419,32 @@ def detect_hotspots(
     return out, thr, scale
 
 
+# ==================== 几何挂接 ====================
+
+def _scan_area_mm2(g: GridData) -> float:
+    """扫描区面积(mm²), 与 compute_geometry 内 area_ratio 的分母口径一致。"""
+    return float(g.x[-1] - g.x[0] + g.dx_mm) * float(g.y[-1] - g.y[0] + g.dy_mm)
+
+
+def large_area_warnings(
+    geometry: dict[int, HotspotGeometry],
+    scan_area_mm2: float,
+    ratio_threshold: float = 0.05,
+) -> list[str]:
+    """异常区占扫描面积过大时提示: 3 阶基线可能吸收大范围缺陷。"""
+    if not geometry or not np.isfinite(scan_area_mm2) or scan_area_mm2 <= 0:
+        return []
+    out: list[str] = []
+    for gid, geo in sorted(geometry.items()):
+        ratio = float(geo.area_ratio)
+        if not np.isfinite(ratio) or ratio <= float(ratio_threshold):
+            continue
+        out.append(
+            f"热点 #{gid} 异常区占扫描面积 {ratio * 100:.1f}%，"
+            "3 阶基线可能吸收大范围缺陷，尺寸/深度仅供参考")
+    return out
+
+
 # ==================== 结论 ====================
 
 def _contrib_text(h: Hotspot) -> str:
@@ -419,6 +455,29 @@ def _contrib_text(h: Hotspot) -> str:
     if h.contrib_bx is not None:
         return "仅 BX 有效"
     return "—"
+
+
+def _depth_size_lines(r: FusionResult) -> list[str]:
+    """结论里的深度/尺寸口径行: 未标定只给相对指数, 标定后才给 mm 估计。"""
+    cal = r.params.depth_calibration
+    if cal is None:
+        depth = "深度：相对指数（未标定，仅本次扫描内比较）"
+    else:
+        parts = [cal.model]
+        if cal.fit_r2 is not None and np.isfinite(float(cal.fit_r2)):
+            parts.append(f"R²={float(cal.fit_r2):.2f}")
+        if int(cal.n_samples) > 0:
+            parts.append(f"样本 {int(cal.n_samples)}")
+        depth = f"深度：标定后估计（{'，'.join(parts)}）"
+        if any(g.depth_source == DEPTH_RELATIVE for g in r.geometry.values()):
+            depth += "；部分热点标定不适用"
+
+    size = "尺寸：信号等效 L×W（随 k/平滑/分辨率变化）"
+    if r.hotspots:
+        geo = r.geometry.get(r.hotspots[0].id)
+        if geo is not None and np.isfinite(geo.length_mm) and np.isfinite(geo.width_mm):
+            size += f"，最强 #{geo.id} ≈ {geo.length_mm:.1f}×{geo.width_mm:.1f}mm"
+    return [depth, size]
 
 
 def format_conclusion(r: FusionResult) -> list[str]:
@@ -452,9 +511,10 @@ def format_conclusion(r: FusionResult) -> list[str]:
                     "数据几乎无变化（无有效阈值）")
         else:
             lines.append("当前没有可用的融合分数")
+    lines.extend(_depth_size_lines(r))
     lines.append("提示：结果为本次扫描内的相对异常检测，异常区面积不等同于缺陷的实际尺寸。")
     for w in r.warnings:
-        if any(k in w for k in ("BX 无有效", "BZ 无有效", "去背景跳过", "覆盖率仅", "分箱")):
+        if any(k in w for k in ("BX 无有效", "BZ 无有效", "去背景跳过", "覆盖率仅", "分箱", "基线可能吸收")):
             lines.append(f"注意：{w}")
     return lines
 
@@ -486,6 +546,8 @@ def analyze(g: GridData, p: FusionParams, features: Features | None = None) -> F
         hotspots=hotspots, warnings=warnings,
         elapsed_s=time.perf_counter() - t0,
     )
+    res.geometry = compute_geometry(res, p.depth_calibration)
+    res.warnings.extend(large_area_warnings(res.geometry, _scan_area_mm2(g)))
     res.conclusion = format_conclusion(res)
     return res
 
@@ -496,6 +558,28 @@ def _fmt(v: float, nd: int = 4) -> str:
     if v is None or not np.isfinite(v):
         return "nan"
     return f"{float(v):.{nd}g}"
+
+
+# 热点 CSV 追加的几何/深度列(只能追加在旧列之后, 不改旧列顺序)
+HOTSPOT_GEOMETRY_COLUMNS = (
+    "cx_mm", "cy_mm", "angle_deg", "length_mm", "width_mm", "aspect",
+    "fwhm_long_mm", "fwhm_short_mm", "area_ratio", "depth_index",
+    "depth_mm_est", "depth_basis", "depth_source", "extrapolated",
+)
+
+
+def _geometry_columns(geo: HotspotGeometry | None) -> list:
+    """一个热点的几何列; 无 geometry 时数值列写 nan, 文本列留空。"""
+    if geo is None:
+        return ["nan"] * 11 + ["", "", ""]
+    return [
+        _fmt(geo.cx_mm), _fmt(geo.cy_mm), _fmt(geo.angle_deg),
+        _fmt(geo.length_mm), _fmt(geo.width_mm), _fmt(geo.aspect),
+        _fmt(geo.fwhm_long_mm), _fmt(geo.fwhm_short_mm),
+        _fmt(geo.area_ratio), _fmt(geo.depth_index),
+        _fmt(geo.depth_mm_est),
+        geo.depth_basis, geo.depth_source, int(geo.extrapolated),
+    ]
 
 
 def export_grid_csv(path: str, r: FusionResult) -> int:
@@ -534,7 +618,7 @@ def export_hotspots_csv(path: str, r: FusionResult) -> int:
             "contrib_bz", "contrib_bx", "channel_hint", "available",
             "theta_deg", "n_cells", "merged_count",
             "mode", "k", "threshold", "baseline", "order", "smooth", "min_area_mm2", "edge_mm",
-        ])
+        ] + list(HOTSPOT_GEOMETRY_COLUMNS))
         for h in r.hotspots:
             x0, y0, bw, bh = h.bbox_mm
             w.writerow([
@@ -549,7 +633,7 @@ def export_hotspots_csv(path: str, r: FusionResult) -> int:
                 r.mode, p.threshold_k, _fmt(r.threshold),
                 int(p.baseline_enabled), p.baseline_order, int(p.smooth),
                 p.min_area_mm2, p.edge_mm,
-            ])
+            ] + _geometry_columns(r.geometry.get(h.id)))
     return len(r.hotspots)
 
 
