@@ -46,8 +46,6 @@ PITS_LABEL = "凹坑视图"
 BLUE = (25, 118, 210)
 ORANGE = (255, 152, 0)
 SCORE_COLOR = (120, 120, 120)
-VIRIDIS = pg.colormap.get("viridis")
-INFERNO = pg.colormap.get("inferno")
 GRID_COLOR = QColor(150, 150, 150, 120)
 TEXT_COLOR = QColor(45, 45, 45)
 SELECTED_TEXT_COLOR = QColor(196, 30, 30)
@@ -56,6 +54,20 @@ SELECTED_COLOR = (0.95, 0.25, 0.25, 1.0)
 ELLIPSE_SEGMENTS = 72
 # 3D 文字标注/轮廓数量上限: 热点过多时全画会糊成一片, 只标前 N 个
 MAX_HOTSPOT_MARKS = 10
+
+
+def reversed_colormap(cmap):
+    """反转色标：0 端亮、1 端暗，让正常区（低值）亮、异常区（高值）暗。
+
+    pg.colormap.get() 返回缓存对象，不能原地 reverse()；ColorMap 构造色为 0–255。
+    """
+    return pg.ColorMap(
+        (1.0 - np.asarray(cmap.pos))[::-1],
+        np.round(np.asarray(cmap.color)[::-1] * 255.0))
+
+
+VIRIDIS_R = reversed_colormap(pg.colormap.get("viridis"))
+INFERNO_R = reversed_colormap(pg.colormap.get("inferno"))
 
 
 # ==================== 环境与场景辅助 ====================
@@ -112,7 +124,7 @@ def _scene_colors(scene) -> np.ndarray:
         norm = np.zeros(values.shape, dtype=np.float64)
     else:
         norm = np.clip((values - lo) / span, 0.0, 1.0)
-    cmap = INFERNO if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD else VIRIDIS
+    cmap = INFERNO_R if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD else VIRIDIS_R
     rgba = cmap.map(norm.ravel()).reshape(values.shape + (4,))
     rgba = rgba.astype(np.float64) / 255.0
     # color_values 是 (ny, nx)，GL 顶点是 (len(x), len(y))，需要转置后展平
@@ -415,7 +427,7 @@ class Fusion3DView(QWidget):
         self._cbar_glw.setBackground("w")
         self._cbar_glw.setFixedWidth(120)
         self._cbar = pg.ColorBarItem(
-            values=(0.0, 1.0), colorMap=VIRIDIS, label="—", width=16,
+            values=(0.0, 1.0), colorMap=VIRIDIS_R, label="—", width=16,
             interactive=False)
         dummy = pg.ImageItem()
         dummy.setImage(np.zeros((2, 2), dtype=np.float64))
@@ -694,13 +706,13 @@ class Fusion3DView(QWidget):
         lo, hi = float(scene.color_range[0]), float(scene.color_range[1])
         if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
             hi = lo + 1.0
-        cmap = INFERNO if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD else VIRIDIS
+        cmap = INFERNO_R if scene.depth_mode == DEPTH_MODE_HEIGHTFIELD else VIRIDIS_R
         self._cbar.setColorMap(cmap)
         self._cbar.setLevels((lo, hi))
         self._cbar.axis.setLabel(scene.color_label)
 
     def _reset_colorbar(self) -> None:
-        self._cbar.setColorMap(VIRIDIS)
+        self._cbar.setColorMap(VIRIDIS_R)
         self._cbar.setLevels((0.0, 1.0))
         self._cbar.axis.setLabel("—")
 

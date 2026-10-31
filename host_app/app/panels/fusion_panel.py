@@ -36,7 +36,7 @@ from app.models.fusion import (
 )
 from app.models.fusion_geometry import DEPTH_CALIBRATED, profiles_at
 from app.notifications import notify_error, notify_info, notify_success, notify_warning
-from app.panels.fusion_3d import Fusion3DView
+from app.panels.fusion_3d import Fusion3DView, reversed_colormap
 from app.utils.csv_io import read_csv_columns, resolve_field_columns
 from app.utils.grid_utils import (
     grid_from_arrays, grid_rect, points_to_grid, resample_for_display,
@@ -47,6 +47,8 @@ from app.widgets import create_card_section
 BLUE = (25, 118, 210)
 ORANGE = (255, 152, 0)
 INFERNO = pg.colormap.get("inferno")
+# 空间热力图用反转色标：正常区（低值）亮、异常区（高值）暗
+INFERNO_R = reversed_colormap(INFERNO)
 # 自定义色标必须用 0-255（内置 inferno 也是这个量纲）；用 0-1 会被 astype(uint8)
 # 压成 0/1，热力图看起来全黑。
 DIVERGING = pg.ColorMap(
@@ -93,7 +95,7 @@ def _make_image_plot(title: str, bar_label: str = "score", cmap=None,
     img = pg.ImageItem()
     img.setOpts(axisOrder="row-major")
     plot.addItem(img)
-    bar = pg.ColorBarItem(values=(0.0, 1.0), colorMap=cmap or INFERNO,
+    bar = pg.ColorBarItem(values=(0.0, 1.0), colorMap=cmap or INFERNO_R,
                           label=bar_label, width=bar_width)
     dummy = pg.ImageItem()
     dummy.setImage(np.zeros((2, 2), dtype=np.float64))
@@ -819,7 +821,7 @@ class FusionAnalysisInterface(QWidget):
             vmax = max(vmax, float(r.threshold) * 1.5)
         if vmax <= 0:
             vmax = 1.0
-        rgba = _rgba(INFERNO, sd, 0.0, vmax)
+        rgba = _rgba(INFERNO_R, sd, 0.0, vmax)
         self._score_img.setImage(rgba, rect=grid_rect(xd, yd))
         try:
             self._score_bar.setLevels((0.0, vmax), update_items=False)
@@ -894,7 +896,7 @@ class FusionAnalysisInterface(QWidget):
         vmax = float(np.percentile(finite, 99.5)) if finite.size else 1.0
         if vmax <= 0:
             vmax = 1.0
-        self._vector_img.setImage(_rgba(INFERNO, md, 0.0, vmax),
+        self._vector_img.setImage(_rgba(INFERNO_R, md, 0.0, vmax),
                                   rect=grid_rect(xd, yd))
         try:
             self._vector_bar.setLevels((0.0, vmax), update_items=False)
