@@ -26,6 +26,7 @@ src/config_secrets.h
 
 # Session artifacts
 .claude/
+.superpowers/
 *.md.tmp
 历史.md
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QSplitter, QMessageBox, QLabel, QFileDialog,
-    QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
+    QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea,
 )
 from PyQt6.QtCore import Qt, QTimer
 
@@ -76,6 +76,23 @@ class MeasurementInterface(QWidget):
         # 限制左侧控制面板最小宽度
         control_panel.setMinimumWidth(480)
 
+        # 左栏内容高度可能超过窗口（小屏、显示缩放、手动拉小）：放进滚动区，
+        # 宽度随分栏，高度不足时纵向滚动，避免卡片被压到控件互压。
+        control_scroll = QScrollArea()
+        control_scroll.setObjectName("controlColumnScroll")
+        control_scroll.setWidgetResizable(True)
+        control_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        control_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        control_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # 预留纵向滚动条宽度：出条时内容可用宽度仍不小于左栏最小宽度，
+        # 右缘输入框不会被横向裁掉。
+        control_scroll.setMinimumWidth(
+            control_panel.minimumWidth()
+            + control_scroll.verticalScrollBar().sizeHint().width())
+        control_scroll.setWidget(control_panel)
+
         # 右侧面板：上（分析面板）+ 下（热力图）
         right_panel = QWidget()
         right_layout = QVBoxLayout(right_panel)
@@ -93,7 +110,7 @@ class MeasurementInterface(QWidget):
         # 主布局：左侧控制面板 + 右侧区域
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(2)
-        splitter.addWidget(control_panel)
+        splitter.addWidget(control_scroll)
         splitter.addWidget(right_panel)
         splitter.setStretchFactor(0, 36)
         splitter.setStretchFactor(1, 82)
