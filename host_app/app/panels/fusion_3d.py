@@ -515,7 +515,11 @@ class Fusion3DView(QWidget):
     # ==================== 场景 / GL 内容 ====================
 
     def _resolve_geometry(self) -> dict:
-        """优先用结果自带的 geometry（Task 4 挂载），否则现场计算（含标定）。"""
+        """优先用结果自带的 geometry（Task 4 挂载），否则现场计算（含标定）。
+
+        结果自带 geometry 时它是权威口径：视图不按 _calibration 自行重算，
+        标定变更由融合页 Stage B 重算后 set_result 传入。
+        """
         cached = getattr(self._result, "geometry", None)
         if isinstance(cached, dict):
             return cached

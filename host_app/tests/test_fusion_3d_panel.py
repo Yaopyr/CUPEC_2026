@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QLabel, QWidget
 from qfluentwidgets import ComboBox
 
 from app.models.fusion import FusionParams, analyze
+from app.models.fusion_geometry import compute_geometry
 from app.panels.fusion_3d import (
     SELECTED_TEXT_COLOR, TEXT_COLOR, Fusion3DView, _hotspot_label_z,
 )
@@ -148,7 +149,16 @@ def test_load_calibration_emits_object(qapp, tmp_path, result):
     assert calibration.input == "bz_peak_abs_gs"
     assert calibration.apply(8.0) == pytest.approx(4.1)
 
+    # 结果自带的 geometry 是权威口径：视图不自行按 _calibration 重算，
+    # 标定变更要等上游融合页 Stage B 重算后 set_result 传入
     assert view.scene is not None
+    assert view.scene.depth_mode == "relative"
+    assert "标定" in _info_text(view)
+
+    # 模拟上游 Stage B：analyze 带 depth_calibration 重算 → set_result → 刷新
+    result.geometry = compute_geometry(result, calibration)
+    view.set_result(result)
+    view.refresh(force=True)
     assert view.scene.depth_mode == "calibrated"
     assert "标定" in _info_text(view)
 
@@ -159,6 +169,11 @@ def test_clear_calibration_returns_to_relative(qapp, tmp_path, result):
     path = tmp_path / "calibration.json"
     path.write_text(json.dumps(CALIBRATION_JSON), encoding="utf-8")
     assert view.load_calibration(str(path)) is True
+
+    # 模拟上游 Stage B：带标定的 geometry 由融合页写入结果
+    result.geometry = compute_geometry(result, view.calibration)
+    view.set_result(result)
+    view.refresh(force=True)
     assert view.scene.depth_mode == "calibrated"
 
     received: list[object] = []
@@ -167,6 +182,12 @@ def test_clear_calibration_returns_to_relative(qapp, tmp_path, result):
 
     assert received == [None]
     assert view.calibration is None
+    assert "相对" in _info_text(view)
+
+    # 上游清除标定几何后再刷新 → 回到相对模式
+    result.geometry = compute_geometry(result, None)
+    view.set_result(result)
+    view.refresh(force=True)
     assert view.scene.depth_mode == "relative"
     assert "相对" in _info_text(view)
 
