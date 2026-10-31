@@ -1,8 +1,10 @@
 """融合分析页 — BX/BZ 交叉融合。
 
-两 Tab（融合总览 / 通道对比）+ 顶部固定结论条 + 左侧参数/数据/导出。
+三 Tab（融合总览 / 通道对比 / 融合后 3D 模型）+ 顶部固定结论条 + 左侧参数/数据/导出。
 算法口径见 app/models/fusion.py：联合异常是统计检测分数，|B| 是漏磁扰动幅值，
 热点面积是阈值分割出的异常区面积，通道贡献是能量占比——都不是“缺陷强度/尺寸/类型”。
+热点表的 长×宽 与 深度 来自 FusionResult.geometry（信号等效尺寸 / 相对深度指数）；
+深度标定由 3D 视图加载后回传本页，重跑 Stage B 让表格、导出与结论保持一致。
 """
 
 from __future__ import annotations
@@ -31,7 +33,9 @@ from app.models.fusion import (
     MODE_JOINT, MODE_LABELS, MODE_MAG, FusionParams, FusionResult,
     analyze, export_grid_csv, export_hotspots_csv, prepare_features,
 )
+from app.models.fusion_geometry import DEPTH_CALIBRATED, profiles_at
 from app.notifications import notify_error, notify_info, notify_success, notify_warning
+from app.panels.fusion_3d import Fusion3DView
 from app.utils.csv_io import read_csv_columns, resolve_field_columns
 from app.utils.grid_utils import (
     grid_from_arrays, grid_rect, points_to_grid, resample_for_display,
@@ -59,6 +63,20 @@ def _rgba(cmap, grid: np.ndarray, vmin: float, vmax: float) -> np.ndarray:
     rgba = cmap.map(np.nan_to_num(normed, nan=0.0)).astype(np.uint8)
     rgba[~np.isfinite(grid)] = 0
     return rgba
+
+
+def _nearest_index(axis: np.ndarray, value: float) -> int:
+    """坐标轴上离 value 最近的格点下标（超出两端时夹到端点，空轴返回 0）。
+
+    悬停读数用最近格：searchsorted 给的是上界，会让读数偏到右/上邻格。
+    """
+    arr = np.asarray(axis, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return 0
+    v = float(value)
+    if not np.isfinite(v):
+        return 0
+    return int(np.clip(np.argmin(np.abs(arr - v)), 0, arr.size - 1))
 
 
 def _make_image_plot(title: str, bar_label: str = "score", cmap=None,
@@ -94,6 +112,7 @@ class FusionAnalysisInterface(QWidget):
         self._features = None
         self._result: Optional[FusionResult] = None
         self._selected_id: Optional[int] = None
+        self._depth_cal = None
         self._stage_a_ms = 0.0
         self._source_label = ""
         self._file_info = ""
@@ -319,6 +338,9 @@ class FusionAnalysisInterface(QWidget):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._create_overview_tab(), "融合总览")
         self._tabs.addTab(self._create_compare_tab(), "通道对比")
+        self._view3d = Fusion3DView()
+        self._view3d.calibration_changed.connect(self._on_calibration_changed)
+        self._tabs.addTab(self._view3d, "融合后 3D 模型")
         return self._tabs
 
     def _create_overview_tab(self) -> QWidget:
@@ -343,7 +365,8 @@ class FusionAnalysisInterface(QWidget):
         hg.addWidget(self._hint_label, 0, 0, Qt.AlignmentFlag.AlignCenter)
         self._hint_label.raise_()
         self._vector_glw, self._vector_plot, self._vector_img, self._vector_bar = \
-            _make_image_plot("矢量图（横=BX，纵=BZ；非平面流向）", bar_label="|B| (Gs)")
+            _make_image_plot("|B_xz|（横=BX，纵=BZ；非平面流向）",
+                             bar_label="|B_xz| (Gs)")
         top.addWidget(self._score_holder)
         top.addWidget(self._vector_glw)
         top.setStretchFactor(0, 3)
@@ -396,10 +419,10 @@ class FusionAnalysisInterface(QWidget):
 
         # 热点表
         table_card, tc = create_card_section("异常热点")
-        self._table = QTableWidget(0, 8)
+        self._table = QTableWidget(0, 10)
         self._table.setHorizontalHeaderLabels(
             ["#", "X(mm)", "Y(mm)", "score", "面积(mm²)",
-             "BZ 能量", "BX 能量", "通道提示"])
+             "BZ 能量", "BX 能量", "通道提示", "长×宽(mm)", "深度"])
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(
@@ -414,6 +437,10 @@ class FusionAnalysisInterface(QWidget):
             5: "该异常区内 z_BZ² 的能量占比，不是缺陷类型。",
             6: "该异常区内 z_BX² 的能量占比，不是缺陷类型。",
             7: "该异常区哪个通道能量更强；受探头方向/提离/缺陷走向影响。",
+            8: "信号等效长×宽：由阈值分割后的 score 分布估计，随 k/平滑/分辨率变化，"
+               "不等同缺陷真实几何尺寸。",
+            9: "深度：未加载标定时为相对指数（最强热点 100%，仅本次扫描内比较）；"
+               "加载深度标定后为估计深度(mm)，不是实测坑深。",
         }
         for col, tip in tips.items():
             item = self._table.horizontalHeaderItem(col)
@@ -519,6 +546,7 @@ class FusionAnalysisInterface(QWidget):
             min_area_mm2=float(self._min_area_spin.value()),
             edge_mm=float(self._edge_spin.value()),
             merge_gap_mm=float(self._merge_spin.value()),
+            depth_calibration=self._depth_cal,
         )
 
     def _set_data_enabled(self, enabled: bool) -> None:
@@ -693,6 +721,20 @@ class FusionAnalysisInterface(QWidget):
             self._min_area_spin.blockSignals(False)
         self._schedule_b()
 
+    def _on_calibration_changed(self, calibration) -> None:
+        """3D 视图加载/清除深度标定 → 回写参数并重跑检测。
+
+        FusionResult.geometry 是权威口径，所以标定变更必须重算 Stage B，
+        让表格新列、热点 CSV 与结论和 3D 视图保持一致。
+        """
+        self._depth_cal = calibration
+        if self._grid is None:
+            return
+        if self._features is not None:
+            self._run_stage_b()
+        else:
+            self._run_stage_a()
+
     def _apply_result(self, r: FusionResult) -> None:
         self._result = r
         self._selected_id = r.hotspots[0].id if r.hotspots else None
@@ -704,6 +746,8 @@ class FusionAnalysisInterface(QWidget):
         self._update_compare_plots()
         self._update_table()
         self._update_section()
+        self._view3d.set_result(r)
+        self._view3d.set_selected(self._selected_id)
         self._set_result_enabled(True)
 
     def _quality_text(self, r: FusionResult) -> str:
@@ -729,7 +773,8 @@ class FusionAnalysisInterface(QWidget):
         if extra:
             lines.append(" · ".join(extra))
         critical = [w for w in r.warnings if any(
-            k in w for k in ("BX 无有效", "BZ 无有效", "覆盖率仅", "分箱", "去背景跳过"))]
+            k in w for k in ("BX 无有效", "BZ 无有效", "覆盖率仅", "分箱", "去背景跳过",
+                             "基线可能吸收"))]
         for w in critical[:3]:
             lines.append(f"⚠ {w}")
         return "\n".join(lines)
@@ -840,7 +885,7 @@ class FusionAnalysisInterface(QWidget):
             self._vector_bar.setLevels((0.0, vmax), update_items=False)
         except TypeError:
             self._vector_bar.setLevels((0.0, vmax))
-        self._vector_bar.axis.setLabel("|B| (Gs)")
+        self._vector_bar.axis.setLabel("|B_xz| (Gs)")
         rect = grid_rect(xd, yd)
         self._vector_plot.setRange(
             xRange=(rect[0], rect[0] + rect[2]),
@@ -978,6 +1023,8 @@ class FusionAnalysisInterface(QWidget):
             f"噪声尺度 BZ {f.noise_bz:.3g} Gs / BX {f.noise_bx:.3g} Gs\n\n"
             f"z = (值 − 中位数) / (1.4826×MAD)\n"
             f"联合分数 = √(z_BZ² + z_BX²)\n"
+            f"幅值图为 |B_xz| = √(BZ² + BX²)：仅 BZ+BX 合成，无 BY 分量，\n"
+            f"不是三维矢量模。\n"
             f"背景云团在原点附近；单通道异常落在坐标轴方向，\n"
             f"双通道异常落在对角线尾部。\n"
             f"（热点峰值可能超出本图范围，见表格）")
@@ -991,12 +1038,13 @@ class FusionAnalysisInterface(QWidget):
         if r is not None:
             self._table.setRowCount(len(r.hotspots))
             for row, h in enumerate(r.hotspots):
+                size_text, depth_text = self._geometry_cells(r.geometry.get(h.id))
                 vals = [
                     str(h.id), f"{h.x_mm:.1f}", f"{h.y_mm:.1f}",
                     f"{h.peak_score:.3g}", f"{h.area_mm2:.1f}",
                     "—" if h.contrib_bz is None else f"{h.contrib_bz * 100:.0f}%",
                     "—" if h.contrib_bx is None else f"{h.contrib_bx * 100:.0f}%",
-                    h.channel_hint,
+                    h.channel_hint, size_text, depth_text,
                 ]
                 for col, text in enumerate(vals):
                     item = QTableWidgetItem(text)
@@ -1004,7 +1052,7 @@ class FusionAnalysisInterface(QWidget):
                         item.setData(Qt.ItemDataRole.UserRole, h.id)
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignCenter
-                        if col in (0, 5, 6, 7)
+                        if col in (0, 5, 6, 7, 8, 9)
                         else Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     self._table.setItem(row, col, item)
         self._table.blockSignals(False)
@@ -1014,6 +1062,27 @@ class FusionAnalysisInterface(QWidget):
             self._selected_id = None
             self._rebuild_score_overlays()
             self._update_section()
+
+    @staticmethod
+    def _geometry_cells(geo) -> tuple[str, str]:
+        """热点表新增两列：信号等效 长×宽(mm) 与 深度(标定 mm / 相对 %)。
+
+        深度只有 depth_source 为 calibrated 且估计值存在时才给 mm，
+        其余一律显示相对指数百分比；无 geometry 时两列都是占位符。
+        """
+        if geo is None:
+            return "—", "—"
+        if np.isfinite(geo.length_mm) and np.isfinite(geo.width_mm):
+            size = f"{geo.length_mm:.1f}×{geo.width_mm:.1f}"
+        else:
+            size = "—"
+        if geo.depth_source == DEPTH_CALIBRATED and geo.depth_mm_est is not None:
+            depth = f"{float(geo.depth_mm_est):.1f} mm"
+        elif np.isfinite(geo.depth_index):
+            depth = f"{float(geo.depth_index) * 100:.0f}%"
+        else:
+            depth = "—"
+        return size, depth
 
     def _on_table_selected(self) -> None:
         if self._result is None:
@@ -1027,6 +1096,7 @@ class FusionAnalysisInterface(QWidget):
         self._selected_id = int(hid)
         self._rebuild_score_overlays()
         self._update_section()
+        self._view3d.set_selected(self._selected_id)
 
     def _selected_hotspot(self):
         if self._result is None or self._selected_id is None:
@@ -1044,24 +1114,13 @@ class FusionAnalysisInterface(QWidget):
             self._sec_score_curve.setData([], [])
             self._section_info.setText("—")
             return
-        g, f = r.grid, r.features
+        g = r.grid
         along_x = self._section_dir.currentIndex() == 0
+        # profiles_at(along_x=True) 是固定 Y 取 X 方向剖面, 坐标轴因此是 y
+        axis = np.asarray(g.y if along_x else g.x, dtype=np.float64)
         h = self._selected_hotspot()
         if h is not None:
-            if along_x:
-                idx = int(np.argmin(np.abs(g.y - h.y_mm)))
-                fixed = g.y[idx]
-                xs = g.x
-                prof_bz = f.bz_corr[idx, :]
-                prof_bx = f.bx_corr[idx, :]
-                prof_score = r.score[idx, :]
-            else:
-                idx = int(np.argmin(np.abs(g.x - h.x_mm)))
-                fixed = g.x[idx]
-                xs = g.y
-                prof_bz = f.bz_corr[:, idx]
-                prof_bx = f.bx_corr[:, idx]
-                prof_score = r.score[:, idx]
+            fixed = float(axis[_nearest_index(axis, h.y_mm if along_x else h.x_mm)])
             theta_txt = ("" if h.theta_deg is None
                          else f" · 方向 θ={h.theta_deg:.0f}°")
             self._section_info.setText(
@@ -1069,23 +1128,11 @@ class FusionAnalysisInterface(QWidget):
                 f"{'Y' if along_x else 'X'}={fixed:.1f}mm · "
                 f"能量 {self._contrib_short(h)}{theta_txt}")
         else:
-            if along_x:
-                idx = len(g.y) // 2
-                fixed = g.y[idx]
-                xs = g.x
-                prof_bz = f.bz_corr[idx, :]
-                prof_bx = f.bx_corr[idx, :]
-                prof_score = r.score[idx, :]
-            else:
-                idx = len(g.x) // 2
-                fixed = g.x[idx]
-                xs = g.y
-                prof_bz = f.bz_corr[:, idx]
-                prof_bx = f.bx_corr[:, idx]
-                prof_score = r.score[:, idx]
+            fixed = float(axis[len(axis) // 2])
             self._section_info.setText(
                 f"无热点，显示中间截面 · {'Y' if along_x else 'X'}={fixed:.1f}mm")
 
+        xs, prof_bz, prof_bx, prof_score = profiles_at(r, along_x, fixed)
         self._sec_bz_curve_bz.setData(xs, prof_bz, connect="finite")
         self._sec_bz_curve_bx.setData(xs, prof_bx, connect="finite")
         self._sec_score_curve.setData(xs, prof_score, connect="finite")
@@ -1124,8 +1171,8 @@ class FusionAnalysisInterface(QWidget):
             return
         pt = self._score_plot.vb.mapSceneToView(pos)
         g = self._result.grid
-        ci = int(np.clip(np.searchsorted(g.x, pt.x()), 0, len(g.x) - 1))
-        ri = int(np.clip(np.searchsorted(g.y, pt.y()), 0, len(g.y) - 1))
+        ci = _nearest_index(g.x, pt.x())
+        ri = _nearest_index(g.y, pt.y())
         f = self._result.features
         self._status_label.setText(
             f"X={g.x[ci]:.1f} Y={g.y[ri]:.1f}mm · "
