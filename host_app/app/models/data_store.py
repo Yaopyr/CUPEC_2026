@@ -38,8 +38,8 @@ class DataStore(QObject):
         self._data_version: int = 0
         self._corrected_cache: dict[str, tuple[int, tuple]] = {}
         # 扫描中的增量网格/统计缓存：每个点到来时 O(1) 累加，刷新时只做一次
-        # O(网格) 的除法。原实现每 800ms 对全部点重做 unique+bincount，20 万点时
-        # 单次约 50ms，扫描中会周期性卡顿。
+        # O(网格) 的除法。历史实现（已移除）曾每 800ms 对全部点重做
+        # unique+bincount，20 万点时单次约 50ms，扫描中会周期性卡顿。
         self._reset_live_cache()
 
     @property
