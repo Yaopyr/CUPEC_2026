@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- BX 敏感轴 = 平台 Y 轴；BZ = 法向；两通道同一时刻采样。
+- BX 敏感轴平行平台 X 轴；BZ = 法向；两通道同一时刻采样。
 - 无标定数据时只输出“相对深度指数”，不得宣称绝对深度；标定后也只能称“估计”。
 - 尺寸字段一律标注“信号等效尺寸”，不是真实缺陷尺寸。
 - 不引入新依赖；3D 只用 `pyqtgraph.opengl` + 已有 PyOpenGL。
@@ -455,7 +455,7 @@ git commit -m "feat: integrate 3D tab, size/depth columns and calibration into f
 - 尺寸口径（信号等效）与局限；
 - 3D 交互（旋转/缩放/平移、重置、导出 PNG）；
 - OpenGL 不可用时的降级行为；
-- BX 为平台 Y 向切向、缺 BY 的说明。
+- BX 敏感轴平行平台 X 轴、缺 BY 的说明。
 
 README 功能列表加入“融合后 3D 模型”一句话，不改变原有结构。
 

@@ -368,7 +368,7 @@ class FusionAnalysisInterface(QWidget):
         hg.addWidget(self._hint_label, 0, 0, Qt.AlignmentFlag.AlignCenter)
         self._hint_label.raise_()
         self._vector_glw, self._vector_plot, self._vector_img, self._vector_bar = \
-            _make_image_plot("|B_xz|（横=BX，纵=BZ；非平面流向）",
+            _make_image_plot("|B_xz|（横=BX·平台X轴，纵=BZ·法向；X–Z 平面方向）",
                              bar_label="|B_xz| (Gs)")
         top.addWidget(self._score_holder)
         top.addWidget(self._vector_glw)
@@ -1041,7 +1041,8 @@ class FusionAnalysisInterface(QWidget):
             f"z = (值 − 中位数) / (1.4826×MAD)\n"
             f"联合分数 = √(z_BZ² + z_BX²)\n"
             f"幅值图为 |B_xz| = √(BZ² + BX²)：仅 BZ+BX 合成，无 BY 分量，\n"
-            f"不是三维矢量模。\n"
+            f"不是三维矢量模。BX 敏感轴沿平台 X 轴，\n"
+            f"故箭头给出 X–Z 竖直平面内的方向。\n"
             f"背景云团在原点附近；单通道异常落在坐标轴方向，\n"
             f"双通道异常落在对角线尾部。\n"
             f"（热点峰值可能超出本图范围，见表格）")
@@ -1147,7 +1148,7 @@ class FusionAnalysisInterface(QWidget):
             fixed = float(index_axis[
                 _nearest_index(index_axis, h.y_mm if along_x else h.x_mm)])
             theta_txt = ("" if h.theta_deg is None
-                         else f" · 方向 θ={h.theta_deg:.0f}°")
+                         else f" · X–Z 倾角 θ={h.theta_deg:.0f}°")
             self._section_info.setText(
                 f"选中 #{h.id} ({h.x_mm:.1f}, {h.y_mm:.1f})mm · "
                 f"{'Y' if along_x else 'X'}={fixed:.1f}mm · "

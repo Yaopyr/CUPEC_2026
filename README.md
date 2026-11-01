@@ -155,7 +155,7 @@
 | 物品 | 数量 | 说明 |
 |------|------|------|
 | ESP32-S3-WROOM-1-N16R8 开发板 | 1 | 主控模组，带 USB 接口 |
-| TMR265x 传感器模块 | 2 | 隧道磁阻传感器，差分输出（BX 切向 + BZ 法向） |
+| TMR265x 传感器模块 | 2 | 隧道磁阻传感器，差分输出（BX 切向，敏感轴沿平台 X 轴 + BZ 法向） |
 | ADS1115 模块 | 1 | 16位双通道 ADC，双传感器用地址 0x48（两路差分输入） |
 | SSD1306 OLED 128×64 | 1 | I2C 接口，地址 0x3C |
 | ZDT GX28-T6*4 闭环步进电机 | 3 套 | X/Y/Z 三轴，UART 控制（ZDT_XS 驱动板） |
@@ -203,7 +203,7 @@ cp src/config_secrets.h.example src/config_secrets.h
 ```
 ADS1115 (I2C1):  SDA → GPIO9    SCL → GPIO10    VCC → 3.3V    GND → GND    ADDR → GND (0x48，双传感器用)
 
-双传感器接线映射: VOUT1 接口 → AIN0/AIN1 = 新传感器 BX(切向)
+双传感器接线映射: VOUT1 接口 → AIN0/AIN1 = 新传感器 BX(切向，敏感轴沿平台 X 轴)
                   VOUT2 接口 → AIN2/AIN3 = 主传感器 BZ(法向)
                   (代码中的 SENSOR_CH_B/_BX 是逻辑角色 ID，不是 AIN 编号；
                    物理读取映射只写在 sensor.cpp)

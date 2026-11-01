@@ -9,6 +9,9 @@
   - 等效长/宽与 depth_index 由 fusion_geometry 计算, 是"信号等效尺寸/相对深度指数",
     不是缺陷真实尺寸/绝对深度; 只有套用标定文件后才给出深度估计。
   - 通道贡献 = 异常区内 z_BZ² 与 z_BX² 的能量占比, 不是缺陷类型。
+  - 物理口径: BZ 为法向分量, BX 为敏感轴平行平台 X 轴的切向分量(无 BY);
+    因此 theta_deg = atan2(BZ_corr, BX_corr) 是漏磁矢量在 X–Z 平面内相对
+    平台 X 轴的倾角, 不是俯视平面内的走向。
 
 运行自检: PYTHONPATH=host_app python -m app.models.fusion
 """
@@ -109,7 +112,7 @@ class Hotspot:
     n_cells: int
     channel_hint: str
     available: str
-    theta_deg: float | None
+    theta_deg: float | None  # 峰值点漏磁矢量在 X–Z 平面内相对平台 X 轴的倾角
     merged_count: int = 1
     cells: list[tuple[int, int]] = field(default_factory=list)
 
