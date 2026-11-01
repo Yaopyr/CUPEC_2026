@@ -20,7 +20,7 @@
 
 #include "config.h"
 
-// 运动命令未能执行的原因(置故障标志;当前无消费方,上层不会据此中止扫描)
+// 运动命令未能执行的原因(置故障标志;Scanner::update() 每帧 takeFault() 消费,非 NONE 即中止扫描)
 enum class MotorFault : uint8_t
 {
     NONE = 0,
@@ -70,8 +70,8 @@ public:
     // stallMa=本次搜索的堵转相电流阈值(mA),默认归零/返回的通用阈值;
     // 扫描对刀接触样品力度不同,传 MOTOR_PROBE_STALL_CURRENT_MA
     // pollPositionDuringSearch=true:搜索期间按 MOTOR_POS_POLL_MS 额外轮询 0x32 位置。
-    // 蛇形扫描的“反向行一直搜到零点”靠它实时刷新坐标,线扫追赶采样才能正常工作;
-    // 归零/对刀不需要,保持 false 以免多占总线时间。
+    // 当前所有调用方(归零/扫描对刀/行末返回)都传 false:单向采样下返回段不采样,
+    // 中途不需要坐标,置 true 只会多占总线时间。
     // detectEncoderFreeze=true:同时按 MOTOR_SEARCH_ENCODER_POLL_MS 轮询 0x36,
     // 判定窗口内编码器无位移也计为堵转命中——相电流升不到阈值的机械止点用它兜底。
     // 归零三轴启用;扫描对刀不启用。
@@ -82,7 +82,7 @@ public:
     bool searchHit() const { return _searchHit; }
 
     bool isMoving() const;
-    void update();                 // 非阻塞:每次最多一次 UART 事务(状态轮询优先,其次位置轮询)
+    void update();                 // 非阻塞:每次最多一次 UART 事务(状态/位置轮询按"超期比例"择一)
 
     long getPosition() const;      // 软件坐标(脉冲);运动中由位置轮询刷新
     void setPosition(long pos);    // 把当前物理位置定义为 pos(软件零点设定用)
@@ -122,7 +122,7 @@ private:
     int     _lastSearchMa;         // 最近一次读到的相电流(mA,-1=未读到)
     int     _maxSearchMa;          // 本次搜索读到的相电流峰值(mA,-1=未读到),供阈值标定
     int     _searchStallMa;        // 本次搜索的堵转阈值(mA),searchTo 入参,默认通用阈值
-    bool    _searchPollPos;        // 搜索期间是否额外轮询 0x32 位置(反向行采样需要)
+    bool    _searchPollPos;        // 搜索期间是否额外轮询 0x32 位置(当前调用方均传 false)
     unsigned long _lastCurrentPollMs;
     bool    _searchAnnounce;       // 搜索收尾打印明文行(false=静默)
 

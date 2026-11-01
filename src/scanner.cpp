@@ -442,7 +442,7 @@ float Scanner::getProgress() const
     if (_fastStepSize <= 0 || _slowStepSize <= 0) return 0.0f;
 
     // 点扫行内进度用目标网格位置;线扫用追赶采样计数器。
-    // 反向行计数从 total 递减到 0，换算成"本行已采点数"要用 total - counter。
+    // 单向采样下没有反向行(_fastReversed 恒 false),counter 始终从 0 递增到 total。
     long perLine = (_totalFastSteps / _fastStepSize) + 1;
     const long counter = _lineScanActive ? _nextLineSample : _targetFastStep;
     long inLine = _fastReversed

@@ -30,10 +30,11 @@ class BaselineCorrector:
     robust : bool
         是否开启 Tukey Biweight 鲁棒迭代加权（默认 True）。
     robust_iterations : int
-        鲁棒拟合的最大迭代次数，默认 6。
+        鲁棒拟合的最大迭代次数，默认 6。含首轮普通 LS，最多重加权
+        robust_iterations-1 轮（默认 6 时最多 5 轮）；入参钳位 1~8。
     robust_threshold : float
         Tukey Biweight 调谐常数 c，默认 4.685（对应 95% 渐进效率）。
-        |u| ≤ c 时权重 = (1 - u²)²，|u| > c 时权重 = 0。
+        |u| ≤ 1 时权重 = (1 - u²)²，|u| > 1 时权重 = 0；u = 残差 / (c × MAD)。
     edge_window : bool
         是否在线性方程组求解前对边缘点施加空间 Tukey 窗降权（默认 True）。
     edge_window_alpha : float
@@ -153,9 +154,9 @@ class BaselineCorrector:
             - r_squared: 拟合决定系数 R²
             - rms_residual: 残差均方根 (Gs)
             - downweighted_ratio: 降权点占比（鲁棒模式）
-            - actual_iterations: 实际迭代轮数
+            - actual_iterations: 实际重加权轮数（不含首轮普通 LS；0 表示未进入重加权）
             - n_valid: 有效数据点数
-            - n_terms: 多项式项数
+            - n_terms: 多项式项数（空网格早退时为 0；有效点不足与拟合失败的回退分支写入真实项数）
         """
         empty_metrics = {
             "r_squared": 0.0,
@@ -290,7 +291,7 @@ class BaselineCorrector:
         """Tukey Biweight 鲁棒迭代加权最小二乘。
 
         使用 MAD（中位绝对偏差）作为尺度估计，对缺陷信号污染免疫。
-        权重函数：w(u) = (1 - u²)²  (|u| ≤ c), 0  (|u| > c),
+        权重函数：w(u) = (1 - u²)²  (|u| ≤ 1), 0  (|u| > 1),
         其中 u = residuals / (c × MAD)，c = self._robust_threshold (4.685)。
 
         Parameters
@@ -300,7 +301,8 @@ class BaselineCorrector:
         y_data : shape (n,)
             观测值向量。
         edge_weights : shape (n,) or None
-            空间边缘窗权重（在鲁棒迭代中始终生效，与 Tukey 权重相乘）。
+            空间边缘窗权重。None 表示未开边缘窗；非 None 时首轮 LS 与
+            每轮 Tukey 权重都与之相乘。
 
         Returns
         -------
@@ -454,7 +456,7 @@ class BaselineCorrector:
         return np.column_stack(cols)
 
     # ------------------------------------------------------------------
-    # 1D 逐行校正（向后兼容）
+    # 1D 逐行校正（向后兼容；当前仓库无调用方，保留作兼容/调试入口）
     # ------------------------------------------------------------------
 
     def correct_grid(
@@ -463,6 +465,7 @@ class BaselineCorrector:
         """逐行 1D 多项式校正（仅消除 X 方向漂移）。
 
         推荐优先使用 correct_grid_2d() 同时消除 X、Y 漂移。
+        当前仓库无调用方（界面与数据层只走 2D 路径），保留作兼容/调试入口。
         """
         if grid.size == 0 or x.size == 0 or y.size == 0:
             return grid.copy()
@@ -493,6 +496,9 @@ class BaselineCorrector:
 
                 V_1d = np.polynomial.polynomial.polyvander(x_scaled, self._order)
 
+                # 两条拟合路径的系数幂次顺序不同，必须各自配对使用：robust 用
+                # polyvander(升幂) + polynomial.polyval，非 robust 用 np.polyfit(降幂)
+                # + np.polyval。此处只做中心化，未做尺度归一化（2D 路径才归一化）。
                 if self._robust:
                     coeffs, _metrics = self._robust_fit(V_1d, b_valid)
                 else:

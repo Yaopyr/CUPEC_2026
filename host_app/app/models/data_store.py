@@ -315,7 +315,7 @@ class DataStore(QObject):
         else:
             values = [v for v in (getattr(p, field) for p in self._scan_points)
                       if math.isfinite(v)]
-        # 扫描中每 3s 取一次统计：逐点 getattr 的 Python 循环在 20 万点时约 25ms，
+        # 扫描中每 1s 取一次统计：逐点 getattr 的 Python 循环在 20 万点时约 25ms，
         # 改成对已过滤的浮点列表做 C 层 fromiter。
         if not values:
             # 该通道整列无效(BX 未接/旧固件):返回 None 而非触发全 nan 警告

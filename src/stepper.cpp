@@ -832,7 +832,8 @@ void Stepper::_beginMove(long targetPulses)
         return;
     }
 
-    // 离线电机:置故障标志(当前无消费方),按"已到位"返回避免状态机死等——扫描会以假坐标继续
+    // 离线电机:置故障标志,按"已到位"返回避免状态机死等——假坐标最多撑到下一帧,
+    // Scanner::update() 的 takeFault() 会消费该故障并中止扫描
     if (!_online)
     {
         _fault = MotorFault::OFFLINE;
@@ -911,7 +912,8 @@ void Stepper::_startMove(long targetPulses)
 
     if (st != 0x02 && st != 0x9F && st != 0xFF)
     {
-        // 明确失败(EE 格式错误 / 持续 E2):不动,置故障标志(当前无消费方),按已到位处理避免死等
+        // 明确失败(EE 格式错误 / 持续 E2):不动,置故障标志,按已到位处理避免死等;
+        // 故障由 Scanner::update() 的 takeFault() 消费并中止扫描
         Serial.printf("ERROR: %c 轴运动命令失败(状态 0x%02X),请检查电源/堵转/过热\n", _axis, st);
         Serial0.printf("ERROR: %c 轴运动命令失败(状态 0x%02X),请检查电源/堵转/过热\n", _axis, st);
         _fault = MotorFault::CMD_REJECTED;
@@ -1050,7 +1052,7 @@ void Stepper::_updateSearch(unsigned long now)
     const bool curDue = overdueCur >= MOTOR_SEARCH_CURRENT_POLL_MS;
     const bool stDue  = overdueSt  >= MOTOR_STATUS_POLL_MS;
 
-    // 可选位置轮询(反向行扫到零点时,线扫追赶采样需要实时坐标)。
+    // 可选位置轮询(当前调用方均传 false:单向采样下返回段不采样,中途不需要坐标)。
     // 三路按“超期/周期”比例选最该服务的一路,每次仍只做一次总线事务。
     if (_searchPollPos)
     {
@@ -1190,7 +1192,7 @@ void Stepper::_pollEncoderFreeze(unsigned long now)
 }
 
 // ==================== 主循环(非阻塞) ====================
-// 每次调用最多一次 UART 事务:状态轮询优先(到位检测),其次位置轮询(线扫追赶采样)
+// 每次调用最多一次 UART 事务:状态轮询(到位检测)与位置轮询(线扫追赶采样)按"超期比例"择一
 
 void Stepper::update()
 {

@@ -36,16 +36,16 @@
 #define ADC_USED_ADDR     0x48    // 双传感器:0x48 两路差分(旧 0x49/VOUT3 弃用)
 #define SENSOR_CH_B       0       // 逻辑角色0=BZ(法向),物理接 VOUT2/AIN2+AIN3
 #define SENSOR_CH_BX      1       // 逻辑角色1=BX(切向),物理接 VOUT1/AIN0+AIN1
-#define ADC_GAIN          GAIN_FOUR
-#define ADC_FSR_VOLTAGE   1.024f
+#define ADC_GAIN          GAIN_TWO
+#define ADC_FSR_VOLTAGE   2.048f
 #define ADC_MAX_RAW       32767
 ```
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
 | `ADC_USED_ADDR` | 0x48 | 实际使用的 ADS1115 地址（ADDR→AGND=0x48）。双传感器两路差分通道都在 0x48 上 |
-| `ADC_GAIN` | GAIN_FOUR | 可编程增益放大器设置（见下表） |
-| `ADC_FSR_VOLTAGE` | 1.024f | **必须与 GAIN 匹配**的满量程电压（V） |
+| `ADC_GAIN` | GAIN_TWO | 可编程增益放大器设置（见下表） |
+| `ADC_FSR_VOLTAGE` | 2.048f | **必须与 GAIN 匹配**的满量程电压（V） |
 | `ADC_MAX_RAW` | 32767 | 16 位有符号最大正数值，始终不变 |
 
 > ⚠ `SENSOR_CH_B` / `SENSOR_CH_BX` 是逻辑角色 ID（用于数组下标和灵敏度选择），不是 ADS1115 的 AIN 编号。现场实测 VOUT1(AIN0/1) 接 BX、VOUT2(AIN2/3) 接 BZ；物理读取映射只写在 `sensor.cpp::readRawDifferentialVoltage()`。
@@ -56,8 +56,8 @@
 |------|------|---------|---------|
 | `GAIN_TWOTHIRDS` | 2/3 | 6.144V | 超大信号 |
 | `GAIN_ONE` | 1 | 4.096V | 大信号 |
-| `GAIN_TWO` | 2 | 2.048V | 中等信号 |
-| `GAIN_FOUR` | 4 | 1.024V | **当前使用**，匹配 TMR265x |
+| `GAIN_TWO` | 2 | 2.048V | **当前使用**，匹配 TMR265x；±2.048V ≈ ±188 Gs（10.89 mV/Gs） |
+| `GAIN_FOUR` | 4 | 1.024V | 原方案（±1.024V ≈ ±94 Gs），BZ 背景叠加伤峰时易顶到负满量程 |
 | `GAIN_EIGHT` | 8 | 0.512V | 弱信号高精度 |
 | `GAIN_SIXTEEN` | 16 | 0.256V | 极弱信号 |
 
@@ -68,7 +68,7 @@
 磁场(Gs)    = 差分电压(V) × 1000 / TMR_SENSITIVITY
 ```
 
-**修改增益时必须同步修改 `ADC_FSR_VOLTAGE`**，否则磁场读数会错误。
+**修改增益时必须同步修改 `ADC_FSR_VOLTAGE`**，否则磁场读数会错误（`config.h` 用 `static_assert` 把 FSR 限定在 ≈2.048V 的 GAIN_TWO 档，换到其他增益档需同步修改该断言）。
 
 ---
 
@@ -95,10 +95,10 @@
 **校准方法**：将传感器置于已知磁场中，记录读数 `B_read` 和标准值 `B_real`，修正公式：
 
 ```
-新 TMR_SENSITIVITY_B/_BX = 当前值 × (B_real / 该通道读数)
+新 TMR_SENSITIVITY_B/_BX = 当前值 × (该通道读数 / B_real)
 ```
 
-例如：当前 10.89，读数 95Gs，实际 100Gs → `10.89 × 100/95 ≈ 11.46`
+例如：当前 10.89，读数 95Gs，实际 100Gs → `10.89 × 95/100 ≈ 10.35`（读数偏低要把灵敏度调小，磁场值才会被抬到 100Gs）
 
 ---
 
@@ -137,7 +137,7 @@
 在 `filter.cpp` 中实现的**滑动窗口均值滤波**：
 
 ```
-每 2ms:
+每轮采样:
   窗口[ 旧, 旧, 旧, ... , 旧, 新 ]
          ↓  剔除最旧值
          ↓  加入新采样值
@@ -148,7 +148,7 @@
 **性能特性**：
 
 - **时间复杂度 O(1)**：不随窗口大小增长，维持 `_sum` 累加器，仅做一次减旧加新和一次除法
-- **等效延迟**：8 样本 × 2ms = 16ms（新数据需要 16ms 才能完全影响输出）
+- **等效延迟**：8 样本 × ≈4.8ms ≈ 38ms（475SPS 下双通道交替一轮约 4.8ms，每通道约 200Hz；新数据需要约 38ms 才能完全影响输出）
 - **窗口越大**：滤波越强，噪声越小，但响应越迟钝
 - **窗口越小**：响应越快，但噪声越明显
 - 滤波关闭时，ADC 原始值直接输出，不做任何处理
@@ -442,13 +442,13 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
   │  · 电机位置更新（每个电机 < 10μs）
   │  · 扫描数据出队（仅当有数据时）
   │
-  ├─ 每 2ms（FILTER_SAMPLE_INTERVAL_MS）
-  │  · ADC 采样 → 滤波 → 更新 currentField
+  ├─ 每 2ms 门限（FILTER_SAMPLE_INTERVAL_MS；双通道各读一次约 4.8ms，实际节拍受其限制）
+  │  · ADC 采样 → 滤波 → 更新 filteredField / filteredFieldBx
   │
   ├─ 每 100ms（DATA_SEND_INTERVAL_MS）— 仅普通模式
   │  · WiFi + 串口输出磁场数据
   │
-  └─ 每 200ms（DISPLAY_REFRESH_MS）
+  └─ 每 200ms（DISPLAY_REFRESH_MS；扫描期间 500ms / DISPLAY_REFRESH_SCAN_MS）
      · OLED 刷新（普通或扫描界面）
 ```
 
@@ -495,12 +495,17 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | I2C | `I2C_OLED_SDA` | GPIO 14 | — | 引脚 |
 | I2C | `I2C_OLED_SCL` | GPIO 13 | — | 引脚 |
 | ADC | `ADC_USED_ADDR` | 0x48 | hex | 硬件 |
-| ADC | `ADC_GAIN` | GAIN_FOUR | enum | 硬件 |
-| ADC | `ADC_FSR_VOLTAGE` | 1.024 | V | **随 GAIN 变** |
+| ADC | `SENSOR_CH_B` | 0 | — | 逻辑角色（BZ），非 AIN 编号 |
+| ADC | `SENSOR_CH_BX` | 1 | — | 逻辑角色（BX），非 AIN 编号 |
+| ADC | `ADC_GAIN` | GAIN_TWO | enum | 硬件 |
+| ADC | `ADC_FSR_VOLTAGE` | 2.048 | V | **随 GAIN 变** |
 | ADC | `ADC_MAX_RAW` | 32767 | count | 固定 |
+| ADC | `ADC_SAT_WARN_INTERVAL_MS` | 2000 | ms | 告警节流 |
 | 传感器 | `TMR_SENSITIVITY_B/_BX` | 10.89 | mV/Gs | **必校准（分通道）** |
 | 按钮 | `BTN_NOISE_TOGGLE` | GPIO 4 | — | 引脚 |
 | 滤波 | `FILTER_WINDOW_SIZE` | 8 | 样本 | 性能调优 |
+| 滤波 | `FILTER_WINDOW_SIZE_DEFECT` | 3 | 样本 | 暗伤模式窗口 |
+| 滤波 | `FILTER_WINDOW_MAX` | 8 | 样本 | 窗口数组容量上限 |
 | 滤波 | `FILTER_SAMPLE_INTERVAL_MS` | 2 | ms | 性能调优 |
 | OLED | `SCREEN_WIDTH` | 128 | px | 固定 |
 | OLED | `SCREEN_HEIGHT` | 64 | px | 固定 |
@@ -524,6 +529,9 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机参数 | `MOTOR_HOME_SPEED_MMPS` | 10.0 | mm/s | 推荐值 |
 | 电机参数 | `MOTOR_PROBE_SPEED_MMPS` | 5.0 | mm/s | 推荐值 |
 | 电机参数 | `MOTOR_MOVE_MODE` | 0x02 | hex | 固定 |
+| 电机参数 | `MOTOR_ACK_WINDOW_MS` | 150 | ms | 固定 |
+| 电机参数 | `MOTOR_FRAME_GAP_MS` | 20 | ms | 固定 |
+| 电机参数 | `MOTOR_POS_SANE_PULSES` | 240000 | 脉冲 | 限制 |
 | 搜索判定 | `MOTOR_STALL_CURRENT_MA` | 800 | mA | **必标定** |
 | 搜索判定 | `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | mA | **必标定** |
 | 搜索判定 | `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 性能调优 |
@@ -531,6 +539,12 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 搜索判定 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 性能调优 |
 | 搜索判定 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 性能调优 |
 | 搜索判定 | `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 推荐值 |
+| 搜索判定 | `MOTOR_SEARCH_ENCODER_POLL_MS` | 50 | ms | 性能调优 |
+| 搜索判定 | `MOTOR_SEARCH_ENCODER_FREEZE_MS` | 100 | ms | 性能调优 |
+| 搜索判定 | `MOTOR_SEARCH_ENCODER_FREEZE_DELTA` | 15 | count | 性能调优 |
+| 搜索判定 | `MOTOR_SEARCH_ENCODER_ERR_MAX` | 3 | 次 | 性能调优 |
+| 搜索判定 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 推荐值 |
+| 搜索判定 | `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 限制 |
 | 启动/诊断 | `MOTOR_SETTLE_MS` | 150 | ms | 固定 |
 | 启动/诊断 | `MOTOR_BOOT_DELAY_MS` | 2000 | ms | 固定 |
 | 启动/诊断 | `MOTOR_RECHECK_MS` | 5000 | ms | 固定 |
@@ -545,8 +559,11 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 平台 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 推荐值 |
 | 平台 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 限制 |
 | 定时 | `DISPLAY_REFRESH_MS` | 200 | ms | 推荐值 |
+| 定时 | `DISPLAY_REFRESH_SCAN_MS` | 500 | ms | 推荐值 |
 | 定时 | `DATA_SEND_INTERVAL_MS` | 100 | ms | 性能调优 |
 | 定时 | `MAX_TX_PER_LOOP` | 8 | 条 | 性能调优 |
+| 定时 | `SERIAL0_SCAN_DATA` | 1 | — | 固定 |
+| 定时 | `SERIAL0_TX_BUFFER_SIZE` | 2048 | 字节 | 性能调优 |
 | WiFi | `WIFI_TCP_PORT` | 8888 | — | 固定 |
 | 缓冲 | `OUTPUT_BUFFER_SIZE` | 256 | 条 | 性能调优 |
 | 滤波 | `FILTER_WINDOW_SIZE_DEFECT` | 3 | 样本 | 暗伤模式 |

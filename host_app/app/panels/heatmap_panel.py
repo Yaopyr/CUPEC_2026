@@ -84,7 +84,7 @@ class HeatmapPanel(QWidget):
 
         self._info_label = QLabel("等待扫描数据...")
         self._info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # 每 800ms 换一次文本；允许换行会让 QLabel 的高度随字符串长度变化，
+        # 每次实时刷新（扫描中 250ms）换一次文本；允许换行会让 QLabel 的高度随字符串长度变化，
         # 进而触发热力图所在布局重排。固定单行 + Ignored 尺寸策略即可避免。
         self._info_label.setWordWrap(False)
         self._info_label.setSizePolicy(
@@ -109,7 +109,7 @@ class HeatmapPanel(QWidget):
         plot_item.setAspectLocked(True)
 
         # 视图范围由 set_scan_extent/_ensure_view 显式管理：关掉自动量程，
-        # 否则每个 setImage 都会按新的图像边界重新缩放（扫描中 800ms 一次）。
+        # 否则每个 setImage 都会按新的图像边界重新缩放（扫描中 250ms 一次）。
         plot_item.getViewBox().disableAutoRange()
 
         img_item = pg.ImageItem()

@@ -62,7 +62,7 @@ class ScanConfig:
     y0_mm: float = 0.0
     y1_mm: float = 149.0
     z_mm: float = 1.0        # 提离：对刀接触样品后正向退回的距离(mm)
-    res_x_mm: float = 1.0    # 默认 1mm，与固件默认一致；0.1mm 全平台约 195 万点，会超上限
+    res_x_mm: float = 1.0    # 默认 1mm，与固件默认一致；0.1mm 全平台约 224 万点，会超上限
     res_y_mm: float = 1.0
     speed_mmps: float = 10.0
     dir: str = "x"  # 扫描方向："x"=沿X轴（默认），"y"=沿Y轴

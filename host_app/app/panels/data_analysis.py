@@ -1205,7 +1205,7 @@ def _resample_bilinear(grid: np.ndarray, ny_out: int, nx_out: int) -> np.ndarray
 
 
 def _annotate_defects(plot: pg.PlotItem, defects: list[Defect]) -> None:
-    """在 2D 热度图上叠加缺陷轮廓框（只画框，文字在左侧栏位缺陷列表）。
+    """在 2D 热度图上叠加缺陷轮廓框 + 框顶序号（①..⑳，超过 20 用数字）。
 
     标注项随 GraphicsLayoutWidget 每次重建一起销毁，无需手动清理。
     """

@@ -67,7 +67,8 @@ ESP32-S3-WROOM-1-N16R8
 ├── I2C0 (Wire):  GPIO14=SDA, GPIO13=SCL ── SSD1306 OLED (0x3C)
 ├── GPIO4  (INPUT_PULLUP) ─── SW1 降噪切换按钮 (按下→GND)
 ├── UART1 (Serial1): GPIO11=TX, GPIO12=RX ─── ZDT 闭环电机总线(地址1=X, 2=Y, 3=Z)
-└── UART0  ─── USB CDC 虚拟串口 + 物理 TX/RX
+├── USB CDC (Serial) ─── 原生 USB 口，虚拟串口 (ARDUINO_USB_CDC_ON_BOOT=1)
+└── UART0 (Serial0): GPIO43=TX, GPIO44=RX ─── 板载 USB-UART 桥的另一个 COM 口
 ```
 
 **电机总线接线**：ESP32 TX(GPIO11) 并接三台电机的 RX；各电机 TX 接肖特基二极管阴极，二极管阳极并接 ESP32 RX(GPIO12,共阳极),GPIO12 需 4.7kΩ 上拉。
@@ -111,18 +112,20 @@ ESP32-S3-WROOM-1-N16R8
 │ sensor.begin()               │  初始化 ADS1115 (I2C1)
 │   ├─ Wire1.begin(GPIO9,10)   │
 │   ├─ ads->begin(0x48)        │  ← 失败则 _initialized=false
-│   ├─ ads->setGain(GAIN_FOUR) │  ±1.024V 满量程
-│   └─ 试读差分通道确认连接    │
+│   ├─ ads->setGain(GAIN_TWO)  │  GAIN_TWO，±2.048V 满量程
+│   ├─ setDataRate(475SPS)     │  单次转换 ≈2.1ms，两读一轮 ≈4.8ms
+│   └─ 双通道各试读一次        │  DIFF_2_3(BZ) + DIFF_0_1(BX)
 └──────────────┬───────────────┘
                ▼
        ┌───────┴───────┐
        │ isConnected()? │
        ├─── YES ───────┤
-       │               │ NO → 打印错误信息，每30s重试
-       ▼               │     重试成功则继续启动
+       │               │ NO → 打印 ERROR，不阻塞继续启动
+       ▼               │     后台 1s 健康探测 / 5s 节流重连
 ┌──────────────────────────────┐
 │ filter.begin()               │  滑动窗口清零
-│ noiseEnabled = true          │  默认开启滤波
+│ filterBx.begin()             │  BZ/BX 各一个滤波器实例
+│ setEnabled(true) × 2         │  默认开启滤波
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
@@ -131,29 +134,32 @@ ESP32-S3-WROOM-1-N16R8
                ▼
 ┌──────────────────────────────┐
 │ Stepper::beginBus()          │  初始化共用 UART1 总线 (115200 8N1)
+│ delay(MOTOR_BOOT_DELAY_MS)  │  等驱动器上电就绪 (2000ms)
 │ motorX.begin()               │  各电机: 0x1F 在线检测
 │ motorY.begin()               │        + 0x3B 校准检查
 │ motorY.invertDirection(true) │        + 0x0A 位置清零; 三轴坐标取反
 │ motorZ.begin()               │  begin 失败不阻塞,标记离线
 │ motorZ.enable()              │  Z轴开机即锁定,防重力下坠
+│ Stepper::probeBus()          │  广播 00 15 6B 探测总线应答
 │ (MOTOR_SELFTEST=1 时)        │  额外打印各寄存器/0x3A译码/相电流 + 0x42 参数块
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
 │ scanner.begin(&X, &Y, &Z)   │  注入电机指针
 │ scanner.setSpeed(10mm/s)     │
+│ setWifiReconfigureCb(...)    │  wifi 命令改凭据时回调 wifi_server
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
 │ systemStartTime = millis()  │
-│ Serial.println("Ready")     │   ← 注意：此时才打印 Ready
-│ Serial.println(命令列表)     │
+│ Serial/Serial0.println(...)  │   ← 注意：此时才打印 "CUPEC 2026 TMR Magnetometer Ready"
+│ Serial/Serial0.println(命令) │   scan_point, scan_line, home, move, stop, config, defect, wifi 共 8 条
 └──────────────┬───────────────┘
                ▼
           进入 loop()
 ```
 
-**关键注意点**：如果 ADS1115 初始化失败（`isConnected() == false`），程序会打印 ERROR 信息，每 30 秒重试一次。电机 `begin()` 失败（0x1F 无应答）不阻塞启动，只打印 ERROR 并标记离线——离线电机的 `moveTo` 直接视为到达，扫描状态机不会死等。Z 轴电机开机即使能锁定（防重力下坠），OLED 先于 WiFi 初始化——即使传感器失败也能看到启动画面，方便排查。
+**关键注意点**：如果 ADS1115 初始化失败（`isConnected() == false`），程序只打印 ERROR，**不阻塞启动**——主循环每 1 秒做一次 I2C 健康探测，`sensor.begin()` 内部还有 5 秒重连节流（采样读取失败路径另有 30 秒一次的 `begin()` 重连）。电机 `begin()` 失败（0x1F 无应答）不阻塞启动，只打印 ERROR 并标记离线——离线电机的 `moveTo` 直接视为到达，扫描状态机不会死等；离线轴由主循环每 `MOTOR_RECHECK_MS`（5 秒）轮转重探测一个轴。Z 轴电机开机即使能锁定（防重力下坠），OLED 先于 WiFi 初始化——即使传感器失败也能看到启动画面，方便排查。
 
 ---
 
@@ -164,57 +170,75 @@ ESP32-S3-WROOM-1-N16R8
 ```
 loop() 单次迭代
 │
+├─ 0. WiFi 轮询
+│   wifiServer.update()        // 非阻塞状态检查 + accept + 读 socket 入命令队列
+│
 ├─ 1. 按钮检测
 │   noiseButton.update()        // 消抖状态机，~2μs
 │   if (consumeToggle())        // 检测到下降沿
 │       noiseEnabled = !noiseEnabled
 │       filter.setEnabled(...)  // 重新使能时清空窗口
+│       filterBx.setEnabled(...) // BX 同步开关
 │
 ├─ 2. 串口命令接收
-│   while (Serial.available())
+│   while (Serial.available())   // USB CDC；缓冲上限 512 字节，超长丢整行
 │       逐字符读取，遇 \n/\r 触发 processIncomingCommand()
+│   while (Serial0.available())  // UART0 同上
 │
 ├─ 3. WiFi 命令接收
-│   wifi_server.getCommand()    // 读取 TCP 缓冲区中缓存的字符串
+│   wifiServer.readCommand()    // 从 TCP 命令队列取一条（队列空返回空串）
 │   processIncomingCommand()    // 解析 JSON 命令
 │
-├─ 4. 传感器采集 (条件触发)
-│   if (now - lastSampleTime >= 2ms)  // FILTER_SAMPLE_INTERVAL_MS
-│       currentField = filter.update(sensor.readMagneticField())
+├─ 4. 传感器 I2C 健康探测 (每 1s)
+│   sensor.checkConnection()    // 仅已初始化时探测（1s 节流）
+│   if !isConnected(): sensor.begin()   // 内部 5s 重连节流
 │
-├─ 5. 电机状态更新 (每帧必调)
-│   motorX.update()
-│   motorY.update()
-│   motorZ.update()
+├─ 5. 电机离线自愈 (每 MOTOR_RECHECK_MS = 5s，轮转一个轴)
+│   s->recheck() 成功后 scanner.invalidateHoming() + WARNING
 │
-├─ 6. 扫描数据输出
-│   while (scanner.hasScanData())
-│       transmitData(scanner.popScanData())     // Serial + WiFi TCP
+├─ 6. 传感器采集 (条件触发)
+│   if (now - lastSampleTime >= 2ms)  // FILTER_SAMPLE_INTERVAL_MS 只是下限门限
+│       双通道同拍读 rawB / rawBx（每帧两次单次转换，各 ≈2.1ms，一轮 ≈4.8ms）
+│       NAN 不进滤波器；filteredField / filteredFieldBx = filter.update(raw)
 │
-├─ 7. 扫描模式专属逻辑
+├─ 7. 电机状态更新 (仅非扫描期)
+│   if (!scanner.isScanning()):
+│       motorX.update(); motorY.update(); motorZ.update()
+│   // 扫描期由 scanner.update() 内部驱动，避免双重更新
+│
+├─ 8. 扫描数据输出（每轮最多 MAX_TX_PER_LOOP=8 条）
+│   for (i = 0; i < MAX_TX_PER_LOOP && scanner.hasOutputData(); i++)
+│       String data = scanner.popOutputData()
+│       Serial.println(data)                  // USB CDC
+│       #if SERIAL0_SCAN_DATA → Serial0.println(data)  // =0 时仅跳过 "SCAN," 行，控制行照发
+│       wifiServer.send(data.c_str())         // WiFi TCP
+│
+├─ 9. 扫描模式专属逻辑
 │   if scanner.isScanning():
-│       scanner.setFieldValue(currentField)
-│       scanner.update()        // 驱动状态机
-│       if 200ms 显示间隔:
-│           display.updateScan(进度, X, Y, B)
+│       scanner.setFieldValue(rawFieldLatest, rawFieldLatestBx)
+│       scanner.update()        // 驱动状态机 + 电机
+│       if DISPLAY_REFRESH_SCAN_MS(500ms) 显示间隔:
+│           display.updateScan(进度, X, Y, B, BX)
 │
-└─ 8. 普通模式专属逻辑
+└─ 10. 普通模式专属逻辑
     if !scanner.isScanning():
         if 100ms 发送间隔:
-            transmitData(B=..., F=1/0, T=runtimeSec)
-            输出到 Serial + Serial0 + WiFi TCP
+            transmitData(B=..., F=1/0, W=窗口, T=runtimeSec, BX=...)
+            输出到 Serial + Serial0 + WiFi TCP（NAN 通道输出 ERR）
         if 200ms 显示间隔:
-            display.update(运行时间, 磁场, 滤波状态)
+            display.update(运行时间, 磁场, BX, 滤波状态, 窗口)
 ```
 
 ### 4.1 定时节拍总结
 
 | 事件 | 间隔 | 触发条件 |
 |------|------|---------|
-| 传感器采样 + 滤波 | 2ms | `now - lastSampleTime >= 2` |
-| 普通模式数据发送 | 100ms | `now - lastTransmitTime >= 100` |
-| 普通模式显示刷新 | 200ms | `now - lastDisplayTime >= 200` |
-| 扫描模式显示刷新 | 200ms | 同上 |
+| 传感器采样 + 滤波 | 2ms 门限（实际一轮双通道 ≈4.8ms） | `now - lastSampleTime >= FILTER_SAMPLE_INTERVAL_MS` |
+| 传感器 I2C 健康探测 | 1s | `now - lastSensorCheckMs >= 1000` |
+| 电机离线重探测 | 5s（`MOTOR_RECHECK_MS`，每轮一个轴） | `now - lastMotorRecheckMs >= MOTOR_RECHECK_MS` |
+| 普通模式数据发送 | 100ms | `now - lastTransmitTime >= DATA_SEND_INTERVAL_MS` |
+| 普通模式显示刷新 | 200ms | `now - lastDisplayTime >= DISPLAY_REFRESH_MS` |
+| 扫描模式显示刷新 | 500ms | `now - lastDisplayTime >= DISPLAY_REFRESH_SCAN_MS` |
 | 扫描线采样 | 每个网格点 | 位置追赶采样：当前位置到达下一个整数网格点 |
 | 电机到位状态轮询 | 30ms（仅运动中） | 0x3A，`now - _lastStatusPollMs >= 30` |
 | 电机实时位置轮询 | 6ms（仅运动中） | 0x32（输入脉冲数），线扫追赶采样用，`now - _lastPosPollMs >= 6`；与状态轮询按"超期比例"公平交替，谁都不会被饿死 |
@@ -231,8 +255,8 @@ loop() 单次迭代
 ```
 TMR265x(BZ)              ADS1115                    Sensor                   Filter
 ┌──────────┐            ┌──────────┐              ┌──────────┐             ┌──────────┐
-│ VOUT2    ├──AIN2──────►│ PGA=4x (GAIN_FOUR) │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►rawB/(filtered)
-│ VREF2    ├──AIN3──────►│ ±1.024V            │   raw       │ raw→mag  │  各通道   │ 均值×2   │
+│ VOUT2    ├──AIN2──────►│ PGA=2x (GAIN_TWO)  │──16bit──►   │ diff→V   │──mV/Gs──►  │ 滑动窗口 │──►rawB/(filtered)
+│ VREF2    ├──AIN3──────►│ ±2.048V            │   raw       │ raw→mag  │  各通道   │ 均值×2   │
 └──────────┘  差分      └──────────┘              └──────────┘             └──────────┘
 TMR265x(BX) 同构: VOUT1/VREF1 → AIN0/AIN1。两通道同拍交替读取,各配一个 Filter 实例,输出 BZ 与 BX。
 ⚠ 代码里的 SENSOR_CH_B/_BX 是逻辑角色 ID，不是 AIN 编号；物理映射只在 sensor.cpp 中。
@@ -241,7 +265,7 @@ TMR265x(BX) 同构: VOUT1/VREF1 → AIN0/AIN1。两通道同拍交替读取,各�
 ### 5.2 关键公式
 
 ```
-差分电压:  V_diff = raw × (1.024V / 32768)          // raw ∈ [-32768, 32767]
+差分电压:  V_diff = raw × (2.048V / 32768)          // raw ∈ [-32768, 32767]，GAIN_TWO 满量程
 磁场强度:  B_Gs   = V_diff × 1000 / TMR_SENSITIVITY_{B|BX}  // 两通道独立标定,默认 10.89 mV/Gs
 ```
 
@@ -249,18 +273,19 @@ TMR265x(BX) 同构: VOUT1/VREF1 → AIN0/AIN1。两通道同拍交替读取,各�
 
 ```
 begin()
-  ├─ _initialized = false
+  ├─ if (_initialized) return;      // 已初始化则直接返回（防止重复初始化泄漏内存）
+  ├─ 距上次重连不足 5s 则直接返回（重连节流）
   ├─ 创建 Wire1 实例 (GPIO9, GPIO10, 400kHz)
   ├─ ads->begin(0x48, Wire1)
-  │   ├─ 成功 → setGain(GAIN_FOUR) + setDataRate(475SPS) → 双通道各试读一次 → _initialized = true
-  │   └─ 失败 → return (保持 _initialized = false)
+  │   ├─ 成功 → setGain(GAIN_TWO) + setDataRate(475SPS) → 双通道各试读一次 → _initialized = true
+  │   └─ 失败 → 释放 _ads / _adcWire 后 return（未置 true，仍为未初始化）
   │
   └─ 返回后，调用方检查 isConnected()
       ├─ true  → 继续启动
-      └─ false → 打印错误信息，每 30s 重试一次
+      └─ false → 打印 ERROR 并继续启动；后台 1s 探测 / 5s 节流重连
 ```
 
-**readMagneticField() 容错**：如果 `_initialized == false`，`readRawDifferentialVoltage()` 直接返回 `0.0f`，不会崩溃。
+**readMagneticField() 容错**：如果 `_initialized == false`，`readRawDifferentialVoltage()` 直接返回 `NAN`（不是 0），不会崩溃；读取超时会置 `_initialized = false` 并返回 `NAN`，读数饱和（|raw| ≥ 32700）同样返回 `NAN`，数据行如实输出 `ERR`。
 
 ---
 
@@ -273,13 +298,13 @@ begin()
 - **空间复杂度**：O(N) — 环形缓冲区
 
 ```cpp
-// 核心逻辑 (filter.cpp:19-41)
-_sum -= _window[_index];           // 减去最旧值
-_window[_index] = rawValue;        // 存入新值
-_sum += rawValue;                  // 累加新值
-_index = (_index + 1) % 8;        // 环形指针前进
-if (_count < 8) _count++;         // 窗口未满时计数递增
-return _sum / _count;              // 返回均值
+// 核心逻辑 (filter.cpp:31-43)
+_sum -= _window[_index];                    // 减去最旧值
+_window[_index] = rawValue;                 // 存入新值
+_sum += rawValue;                           // 累加新值
+_index = (_index + 1) % _activeWindowSize;  // 环形指针前进(按当前窗口大小取模)
+if (_count < _activeWindowSize) _count++;   // 窗口未满时计数递增
+_filteredValue = _sum / (float)_count;      // 返回均值
 ```
 
 ### 6.2 使能/禁用切换
@@ -375,7 +400,7 @@ moveTo() → 读 0x32 实时位置 → 计算增量 → 发 0xFD(模式 0x02) �
 - 运动命令应答 `0xE2`（保护错误）时同样先查堵转保护标志，解除后重发一次
 - 应答 `12 / 22`（条件不满足：已在零点/限位）按已到达处理
 - 其它明确失败（`EE` 格式错误 / 持续 `E2`）→ 不动作，按已到目标处理并打印 ERROR
-- **离线电机**（`begin()` 时 0x1F 无应答）：所有运动命令直接视为到达，每 2s 节流打印告警提醒排查
+- **离线电机**（`begin()` 时 0x1F 无应答）：所有运动命令直接视为到达，每 2s 节流打印告警提醒排查；主循环每 `MOTOR_RECHECK_MS`（5s）轮转重探测一个轴，恢复在线后清离线标记并作废归零状态（需重新归零）
 
 ### 7.7 关键参数
 
@@ -389,7 +414,7 @@ moveTo() → 读 0x32 实时位置 → 计算增量 → 发 0xFD(模式 0x02) �
 | MOTOR_MAX_RETRY | 1 | 堵转保护解除后自动重发次数 |
 | 速度范围 | 0.5~100 mm/s | ≈7.5~1500 RPM，换算 RPM = mm/s × 15 |
 
-**`update()` 调度约束**：非阻塞，每次调用最多发起一次 UART 事务——状态轮询（0x3A）优先，其次位置轮询（0x32）。单次查询典型耗时 2-5ms，应答总超时 100ms。
+**`update()` 调度约束**：非阻塞，每次调用最多发起一次 UART 事务——状态轮询（0x3A）与位置轮询（0x32）都到期时按"超期比例"公平交替。定长寄存器查询收齐完整帧即返回，单次典型耗时 ~1ms；应答总超时 100ms。
 
 ---
 
@@ -398,14 +423,18 @@ moveTo() → 读 0x32 实时位置 → 计算增量 → 发 0xFD(模式 0x02) �
 ### 8.1 命令路由
 
 ```
-processIncomingCommand(cmd)
+processIncomingCommand(cmd)              // main.cpp:61-65
     │
-    ├─ cmd == "scan_point"  → _startPointScan()
-    ├─ cmd == "scan_line"   → _startLineScan()
-    ├─ cmd == "home"        → _cmdHome()
-    ├─ cmd == "move"        → _cmdMove()
-    ├─ cmd == "stop"        → _cmdStop()
-    └─ cmd == "config"      → _cmdConfig()
+    └─ scanner.processCommand(cmd)       // 取 JSON 的 "cmd" 字段分发 (scanner.cpp:382-424)
+        ├─ "scan_point" → _startPointScan(cmd)
+        ├─ "scan_line"  → _startLineScan(cmd)
+        ├─ "home"       → _cmdHome(speed, 缺省 MOTOR_HOME_SPEED_MMPS)
+        ├─ "move"       → _cmdMove(cmd)
+        ├─ "stop"       → _cmdStop()
+        ├─ "config"     → _cmdConfig(cmd)
+        ├─ "wifi"       → _cmdWifi(cmd)
+        ├─ "defect"     → _cmdDefect(cmd)
+        └─ 其它         → Serial/Serial0 打印 "ERROR: Unknown command: <cmd>"
 ```
 
 ### 8.2 两种扫描模式对比
@@ -418,7 +447,7 @@ processIncomingCommand(cmd)
 | 采样密度 | 由 resolution 决定 | 由 resolution + 速度决定 |
 | 适用场景 | 精确磁场分布测量 | 快速大面积巡扫 |
 
-### 8.3 扫描状态机（10 扫描阶段 + 2 归零阶段）
+### 8.3 扫描状态机（共 12 个枚举态：11 扫描阶段 + 1 归零阶段）
 
 ```
                           ┌──────────────────────────────────────────┐
@@ -427,56 +456,35 @@ processIncomingCommand(cmd)
 
     （前置：PHASE_MOVE_XY → PHASE_Z_APPROACH 对刀(堵转) → PHASE_Z_LIFT 提离，扫描面定义为 Z=0）
 
-    ┌─────────┐   Z_LIFT完成   ┌──────────┐
-    │PHASE_   │──────────────►│PHASE_    │  (scan_line)
-    │Z_LIFT   │               │LINE_FAST │──连续移动+定时采集──┐
-    └─────────┘               └──────────┘                    │
-                                    │ 快速轴完成                │
-                                    ▼                          │
-                              ┌──────────┐                    │
-                              │PHASE_    │                    │
-                              │STEP_SLOW │◄───────────────────┘
-                              └──────────┘
-                                    │ 慢速轴完成
-                                    ▼
-                              ┌──────────┐
-                              │PHASE_    │  150ms等待机械振荡衰减
-                              │SETTLE    │
-                              └──────────┘
-                                    │
-                                    ▼  (线扫与点扫统一)
-                              【行末返回 0（不采样）】
-                              下一行仍从 0 正向扫描
-                                    │
-                         ┌─────────┴─────────┐
-                    scan_line            scan_point
-                         │                   │
-                         ▼                   ▼
-                   PHASE_LINE_FAST      PHASE_MOVE_FAST
-                   (正向扫新行)         (正向点扫新行)
-                         │                   │
-                         │    ┌──────────────┘
-                         │    │
-                         ▼    ▼
-                    ┌──────────────┐  快速轴移动到目标点
-                    │PHASE_MOVE_   │◄────────────────
-                    │    FAST      │
-                    └──────────────┘
-                         │ 快速轴到达
-                         ▼
-                    ┌──────────────┐  停留200ms采集
-                    │ PHASE_DWELL  │
-                    └──────────────┘
-                         │ 200ms到, 发射数据
-                         ▼
-                    ┌──────────────┐
-                    │ 判断是否完成  │
-                    │ 当前行终点?   │──YES──► 判断是否最后一行 ──YES──► PHASE_COMPLETE
-                    │              │                                       │
-                    └──────────────┘                                       ▼
-                         │ NO                                       发送 "SCAN,DONE"
-                         │ 更新目标快速轴                              释放所有电机
-                         └──► PHASE_MOVE_FAST
+    PHASE_Z_LIFT 提离到位
+        │
+        ├── scan_line  ──► PHASE_LINE_FAST   快轴 0→total 连续移动 + 位置追赶采样
+        │
+        └── scan_point ──► PHASE_MOVE_FAST ──► PHASE_DWELL(驻留 200ms 累加平均)
+                                                    │ 发射本点数据
+                                                    ▼
+                                            未到行尾 → 更新目标快轴 → PHASE_MOVE_FAST
+                                                    │ 到行尾(本行最后一点)
+                                                    ▼
+                     ┌───────────────────────────────────────────────┐
+                     │ 慢轴 moveTo(下一行) 与 _startRowReturn() 同时发起
+                     │   └─► PHASE_FAST_RETURN：快轴 total→0（不采样）
+                     └───────────────────┬───────────────────────────┘
+                                         ▼
+                     PHASE_STEP_SLOW   等慢轴与快轴都停稳
+                                         ▼
+                     PHASE_SETTLE      150ms 等待机械振荡衰减
+                                         │
+                         ┌───────────────┴───────────────┐
+                    scan_line                        scan_point
+                         ▼                               ▼
+                   PHASE_LINE_FAST                  PHASE_MOVE_FAST
+                   (新行 0→total)                   (新行首点) → PHASE_DWELL
+                         │                               │
+                         └───────────────┬───────────────┘
+                                         ▼
+                    最后一行结束 → PHASE_COMPLETE
+                    发 "SCAN,OVERFLOW=n"(若有) + "SCAN,DONE"，X/Y 松轴，Z 保持使能锁定
 ```
 
 ### 8.4 扫描参数解析
@@ -503,7 +511,7 @@ processIncomingCommand(cmd)
 - **软件零点**：`home` 命令做物理寻端（Z 正向 / X 负向 / Y 负向搜索至堵转）后定义：
   X∈[0,平台X]、Y∈[0,平台Y]（负止点=0）、Z∈[-平台Z,0]（顶部=0，向下为负）；上电时 `0A 6D` 清零使上电位置暂为 0，归零后才与机械端点对齐
 - **位置追踪**：`_currentPos`（脉冲）←→ `_stepsToMm()` (毫米)；运动中由位置寄存器 0x32 轮询实时刷新
-- **扫描坐标**：`home` 用三轴堵转寻端定义平台绝对零点（X/Y 负止点、Z 顶止点）。扫描时 `x0/y0` 是平台绝对坐标，X/Y 先移动到该点并执行一次 `home` 之后的绝对映射；内部行计数器以扫描原点为 0，SCAN 输出时用 `_absOffsetSteps*` 换算回平台绝对坐标（恒为 x0..x1 / y0..y1）。Z 对刀接触样品、提离后把该处定义为扫描面 Z=0。快轴每行固定 0→终点单向采样，行末返回 0 不采样；返回 0 若落在快轴负止点（沿 X 扫且 `x0≈0`，或沿 Y 扫且 `y0≈0`），用 `searchTo(-MOTOR_RETURN_MARGIN_MM)` 短搜索收尾并重锚 0，线扫在搜索期间额外轮询 0x32 继续采样。整批最后一次扫描结束后由上位机自动执行 `home` 重建绝对零点。未归零时固件拒绝扫描
+- **扫描坐标**：`home` 用三轴堵转寻端定义平台绝对零点（X/Y 负止点、Z 顶止点）。扫描时 `x0/y0` 是平台绝对坐标，X/Y 先移动到该点并执行一次 `home` 之后的绝对映射；内部行计数器以扫描原点为 0，SCAN 输出时用 `_absOffsetSteps*` 换算回平台绝对坐标（恒为 x0..x1 / y0..y1）。Z 对刀接触样品、提离后把该处定义为扫描面 Z=0。快轴每行固定 0→终点单向采样，行末返回 0 不采样；返回 0 若落在快轴负止点（沿 X 扫且 `x0≈0`，或沿 Y 扫且 `y0≈0`），用 `searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()))`（2mm 短搜索）收尾：命中且距零点 ≤ `MOTOR_RETURN_ANCHOR_TOL_MM`(2mm) 则重锚 0，命中过远或搜索未命中且未越过零点则判卡阻中止，未命中但已越过零点则退回 0；返回段（`PHASE_FAST_RETURN`）不采样，搜索期间只轮询位置（0x32），不发射采样点。整批最后一次扫描结束后由上位机自动执行 `home` 重建绝对零点。未归零时固件拒绝扫描
 - **纯软件限位**：无物理限位开关，`move` 按上述坐标系钳位（X [0,平台X]、Y [Y下限,Y上限]、Z [-平台Z,0]）
 
 ---
@@ -533,21 +541,21 @@ processIncomingCommand(cmd)
 
 **普通模式**（每 100ms）：
 ```
-B=+125.300Gs F=1 W=8 T=123s BX=-2.310Gs
-│          │   │
-│          │   └── 系统运行时间 (秒)
-│          └────── 滤波状态 (1=开启, 0=关闭)
-└───────────────── 磁场值 (高斯, 3位小数)
+B=125.300Gs F=1 W=8 T=123s BX=-2.310Gs
+│           │       │
+│           │       └── 系统运行时间 (秒)
+│           └────────── 滤波状态 (1=开启, 0=关闭)
+└────────────────────── 磁场值 (高斯, 3位小数, 无正号前缀；NAN 输出 ERR)
 ```
 
 **扫描模式**（点扫: 每点一次; 线扫: 每个网格点）：
 ```
 SCAN,X=10.000,Y=5.000,Z=2.000,B=125.300,BX=-12.300
-     │      │      │      │
-     │      │      │      └── 磁场值
-     │      │      └───────── Z 坐标 (mm)
-     │      └──────────────── Y 坐标 (mm)
-     └─────────────────────── X 坐标 (mm)
+     │        │       │       │
+     │        │       │       └── 磁场值 (B 为 BZ 通道, BX 为切向通道)
+     │        │       └────────── Z 坐标 (mm)
+     │        └────────────────── Y 坐标 (mm)
+     └─────────────────────────── X 坐标 (mm)
 ```
 
 **扫描完成**：
@@ -559,10 +567,10 @@ SCAN,DONE
 
 三个通道并行接收命令：
 
-- **Serial (USB CDC)**：逐字符缓冲，遇 `\n` 或 `\r` 触发解析
-- **Serial0 (UART0, GPIO43/44)**：逐字符缓冲，遇 `\n` 或 `\r` 触发解析
-- **WiFi TCP**：通过 TCP socket 接收字符串，存入接收缓冲区
-- 每个 `loop()` 迭代中，`wifi_server.getCommand()` 读取并清空 TCP 接收缓冲区
+- **Serial (USB CDC)**：逐字符缓冲，遇 `\n` 或 `\r` 触发解析（单行上限 512 字节，超长丢整行）
+- **Serial0 (UART0, GPIO43/44)**：逐字符缓冲，遇 `\n` 或 `\r` 触发解析（同上）
+- **WiFi TCP**：`wifiServer.update()` 内逐字符读取 socket，遇 `\n` 或 `\r` 把完整一行压入命令队列（队列上限 `CMD_QUEUE_SIZE`，单行缓冲 512 字节）
+- 每个 `loop()` 迭代中，`wifiServer.readCommand()` 从命令队列取出一条（队列空返回空串，未收完的半条数据不返回）
 
 命令统一由 `scanner.processCommand()` 解析——简单的字符串匹配（非完整 JSON 解析），以 `"cmd"` 字段路由到对应处理函数。
 
@@ -578,11 +586,11 @@ SCAN,DONE
 ┌──────────────────────────────┐
 │ Runtime: 00:05:30            │  ← 运行时间
 │──────────────────────────────│
-│     +125.30 Gs               │  ← 大号磁场值 (2x字体)
-│                              │
-│ Filter: ON                   │  ← 滤波器状态
+│  125.30 Gs                   │  ← 大号磁场值 (2x字体; 正数前先打一个空格, NAN 显示 --)
+│ BX -2.31 Gs                  │  ← BX 通道 (y34 小字一行)
+│ Filter: ON(8)                │  ← 滤波器状态 + 当前窗口大小
 │──────────────────────────────│
-│ UART     S:2ms              │  ← 输出通道 + 采样间隔
+│ UART S:2ms                   │  ← 输出通道 + 采样门限常量 FILTER_SAMPLE_INTERVAL_MS
 └──────────────────────────────┘
 ```
 
@@ -593,10 +601,10 @@ SCAN,DONE
 │ SCANNING 45%                 │  ← 进度百分比
 │──────────────────────────────│
 │ X=50.0 Y=25.0                │  ← 当前位置
+│ BX -2.31 Gs                  │  ← BX 通道 (y24 小字一行)
+│  125.30 Gs                   │  ← 大号实时磁场值
 │                              │
-│     +125.30 Gs               │  ← 大号实时磁场值
-│                              │
-│ ████████████░░░░░░░░░░░░░░░░ │  ← 进度条 (128×10 像素)
+│ ████████████░░░░░░░░░░░░░░░░ │  ← 进度条 (128 宽 × 10 高, y=54)
 └──────────────────────────────┘
 ```
 
@@ -613,12 +621,12 @@ SCAN,DONE
 | 命令 | 参数 | 说明 |
 |------|------|------|
 | `home` | speed(可选) | 物理寻端归零（三轴同时）：X 负向 / Y 负向 / Z 正向搜索堵转端点，定义软件零点；speed 覆盖缺省搜索速度(10mm/s) |
-| `stop` | — | 立即停止所有电机并释放使能 |
-| `move` | x, y, z, speed | 相对位移（mm），speed 可选 |
+| `stop` | — | 立即停止 X/Y 并释放使能；Z 仅停车、保持锁定（防重力下坠） |
+| `move` | x, y, z, speed | 相对当前软件坐标的位移（mm），speed 可选；扫描进行中会被拒绝 |
 | `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向点扫（每行 0→终点采样，返回段不采样） |
 | `scan_line` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向线扫（每行 0→终点采样，返回段不采样） |
-| `config` | x, y, z | 运行时修改平台尺寸限位 |
-| `wifi` | ssid, password | 运行时修改 WiFi 凭据 |
+| `config` | x, y 或 ymin/ymax, z | 运行时修改平台尺寸限位（`y` 为旧字段，等价 [0,y]；`ymin`/`ymax` 优先，上限 9999mm） |
+| `wifi` | ssid, password | 运行时修改 WiFi 凭据；TCP 端口固定为 `WIFI_TCP_PORT`(8888)，不随命令改变 |
 | `defect` | enable (0/1) | 切换暗伤模式（滤波窗口 8↔3） |
 
 ### 11.2 JSON 简易解析器
@@ -649,30 +657,36 @@ _parseStr(json, key)
 ### 12.1 点扫完整时序
 
 ```
-帧0:  MOVE_XY  → X/Y 移动到扫描原点 (x0, y0)
+帧0:  MOVE_XY  → X/Y 并行移动到扫描原点 (x0, y0)
        ...
 帧N:  MOVE_XY完成
-       ├─ setPosition(0,0) ← X/Y 归零位置计数器
-帧N+1: Z_APPROACH → Z 以 5mm/s 负向下降对刀，接触样品(相电流判堵转)即停
-帧M:  Z_LIFT   → Z 正向提离设定距离 → setPosition(0) ← 扫描面定义为 Z=0
+       ├─ _absOffsetSteps* += getPosition(); setPosition(0) ×2 ← 记录平台绝对偏移，X/Y 软件坐标清零
+       ├─ 设定速度：X/Y = 扫描速度，Z = 对刀速度（MOTOR_PROBE_SPEED_MMPS = 5mm/s）
+       └─ Z 负向 searchTo 找样品（相电流判堵转）
+帧N+1: Z_APPROACH → 接触样品(堵转)即停
+帧M:  Z_APPROACH完成
+       ├─ 命中 → Z 提升 `z` mm → Z_LIFT
+       └─ 未命中 → ERROR（对刀失败）+ 松 X/Y、_homed=false、回 IDLE
+帧M+1: Z_LIFT   → 提离到位 → setPosition(0) ← 扫描面定义为 Z=0
        │
-帧M+1: MOVE_FAST  → 移动到快速轴起点 + 0×resFast (第一个点)
+帧M+2: MOVE_FAST  → 快轴 moveTo(0)（本行首点）
        ...
-帧M:  MOVE_FAST完成
+帧M+K: MOVE_FAST完成
        │
-帧M+1: DWELL  → 停留 200ms (等待机械稳定 + 传感器建立时间)
+帧M+K+1: DWELL  → 驻留 200ms（每帧累加原始值，NAN 跳过）
        ...
-帧M+K: DWELL完成 (200ms到)
-       ├─ _emitData() → 输出 "SCAN,X=...,Y=...,B=...,BX=..."（双值成对快照）
-       ├─ targetFast += resFast
-       ├─ 本行未完成? → MOVE_FAST (移动到下一个点)
-       └─ 本行完成?
-           ├─ 最后一行? → COMPLETE
-           └─ 非最后行:
-               ├─ STEP_SLOW → 慢速轴前进一步
-               ├─ SETTLE → 等待 150ms (慢速轴机械稳定)
-               ├─ 行末返回 0（不采样）→ 下一行仍从 0 正向扫描
-               └─ MOVE_FAST → 移动到新一行首点（0）
+       200ms到
+       ├─ _emitData() → 输出 "SCAN,X=...,Y=...,Z=...,B=...,BX=..."（驻留期均值，双通道成对快照）
+       ├─ targetFast += fastStepSize
+       ├─ 未到行末? → MOVE_FAST（移动到下一个点）→ DWELL …
+       └─ 到行末?
+           ├─ 最后一行? → COMPLETE（发 "SCAN,DONE"，X/Y 松轴、Z 保持锁定）
+           └─ 非最后行（以下同帧发起，并行推进）:
+               ├─ 慢轴 moveTo(下一行)
+               ├─ _startRowReturn() → FAST_RETURN：快轴 total→0（不采样；止点处短搜索收尾并重锚 0）
+               ├─ FAST_RETURN 停稳 → STEP_SLOW：等慢轴与快轴都停稳
+               ├─ SETTLE → 等待 150ms（机械振荡衰减）
+               └─ MOVE_FAST → 新一行首点(0)
 ```
 
 ### 12.2 线扫完整时序
@@ -681,20 +695,24 @@ _parseStr(json, key)
 帧0:  MOVE_XY  → X/Y 移动到扫描原点 (x0, y0)
        ...
 帧N:  MOVE_XY完成
-       ├─ setPosition(0,0)
-帧N+1: Z_APPROACH → Z 对刀(堵转) → Z_LIFT 提离 → setPosition(0) ← 扫描面定义为 Z=0
-       │
-帧M:   LINE_FAST → 快速轴连续移动到 totalFastSteps
-       ├─ 位置追赶采样: _emitData() (每经过一个网格点采样一次)
+       ├─ _absOffsetSteps* += getPosition(); setPosition(0) ×2
+       └─ Z 负向 searchTo 对刀
+帧N+1: Z_APPROACH 对刀(堵转) → Z_LIFT 提离 → setPosition(0) ← 扫描面定义为 Z=0
+       │  （线扫在 Z_LIFT 分支直接进入 LINE_FAST 并 moveTo(totalFastSteps)）
+帧M:   LINE_FAST → 快轴 0→total 连续移动
+       ├─ 位置追赶采样：每越过一个网格点 _emitData() 一次（成对快照）
+       ├─ 现场值过期保护：超过 FIELD_TIMEOUT_MS 未更新则暂停发射
+       └─ 终点补点：停稳后若计数器停在端点，补发最后一个网格点
        ...
-帧M:  LINE_FAST完成 (快速轴到达本行终点)
-       ├─ _emitData() → 最后一次采样
-       ├─ STEP_SLOW → 慢速轴前进一步
+帧M':  LINE_FAST完成（快轴到达本行终点）
+       ├─ 慢轴 moveTo(下一行) + _startRowReturn() → FAST_RETURN（返回段不采样）
+       ├─ STEP_SLOW → 等两轴都停稳
        ├─ SETTLE → 等待 150ms
-       ├─ 行末返回 0（不采样）
        └─ LINE_FAST → 下一行仍从 0 正向扫描
        ...
 最后一行完成 → COMPLETE
+       ├─ 缓冲有溢出 → 先发 "SCAN,OVERFLOW=n"
+       └─ 再发 "SCAN,DONE"，X/Y 松轴、Z 保持锁定
 ```
 
 ### 12.3 home 命令的特殊逻辑
@@ -720,14 +738,16 @@ _cmdHome():
 ```
 时间轴 →
 
-传感器:    |──2ms──|──2ms──|──2ms──|──2ms──|──2ms──|──2ms──|
-           S1       S2       S3       S4       S5       S6
+传感器:    |──≈4.8ms──|──≈4.8ms──|──≈4.8ms──|──≈4.8ms──|
+           S1          S2          S3          S4
+           ↑ 门限 FILTER_SAMPLE_INTERVAL_MS=2ms 只是下限：每轮双通道各做一次单次转换(各 ≈2.1ms)，
+             实际一轮 ≈4.8ms → 每通道 ≈200Hz
 
 滤波器:    sum-=old, window[i]=S, sum+=S, avg=sum/count  (每个样本执行一次)
 
 普通模式:
   发送:    |───────────100ms───────────|───────────100ms───────────|
-           发送(B,F,T)                 发送(B,F,T)
+           发送(B,F,W,T,BX)             发送(B,F,W,T,BX)
 
   显示:    |────────────────────200ms───────────────────|──────────|
            刷新 OLED                                     刷新 OLED
@@ -754,29 +774,31 @@ _cmdHome():
 
 | 场景 | 处理方式 |
 |------|---------|
-| ADS1115 初始化失败 | 打印错误信息，每 30s 重试一次 |
-| ADC 读取时未初始化 | `readRawDifferentialVoltage()` 返回 0 |
-| I2C 通信超时 | Adafruit 库内部处理，返回值无效 |
+| ADS1115 初始化失败 | 打印 ERROR 并继续启动；主循环每 1s 做 I2C 健康探测，`begin()` 内部 5s 重连节流；采样读取失败路径另有 30s 一次重新 `begin()` |
+| ADC 读取时未初始化 | `readRawDifferentialVoltage()` 返回 `NAN`（不返回 0），数据行输出 `ERR` |
+| 单次转换超时 | 10ms 截止；超时置 `_initialized = false` 并返回 `NAN`，由主循环重新探测/重连 |
+| 读数饱和（\|raw\| ≥ 32700） | 返回 `NAN`（告警按 `ADC_SAT_WARN_INTERVAL_MS` 节流），数据行输出 `ERR` |
 
 ### 14.2 电机异常
 
 | 场景 | 处理方式 |
 |------|---------|
-| 电机无应答（离线） | `begin()` 打印 ERROR 并标记离线；`moveTo` 直接视为到达（跳过），每 2s 节流告警 |
+| 电机无应答（离线） | `begin()` 打印 ERROR 并标记离线；`moveTo` 直接视为到达（跳过），告警按 2s 节流；主循环每 5s（`MOTOR_RECHECK_MS`）轮转重探测一个轴 |
 | 堵转 / 堵转保护（0x3A bit2/bit3） | `0x0E 52` 解除保护并自动重发一次（`MOTOR_MAX_RETRY`），再失败则停止并报警 |
 | 到位误差超差 | >80 脉冲（0.1mm）打印报警，不阻塞；位置以 0x32 实测为准 |
 | 运动超时 | 预估时长 ×2 + 2s 仍未到位 → 急停 + 位置重同步 + 报警 |
 | 目标位置 = 当前位置 | `moveTo()` 直接返回，不动作 |
-| 超平台边界 | `move` 命令钳位到 `[0, platformSteps]` |
-| 未使能时调用 moveTo | 直接返回 |
+| 超平台边界 | `move` 命令钳位：X [0,平台X]、Y [Y下限,Y上限]、Z [-平台Z,0] |
+| 未使能时调用 moveTo | 按已到位返回（`NOT_ENABLED`），告警按 2s 节流 |
 
 ### 14.3 扫描异常
 
 | 场景 | 处理方式 |
 |------|---------|
-| 扫描中收到新命令 | `processCommand()` 直接覆盖状态 |
+| 扫描中收到新命令 | `scan_point` / `scan_line` 被拒并回 `ERROR: 扫描进行中,忽略新的扫描命令`；`move` 被忽略并回 ERROR；`home` 会先停车再进入归零；`stop` 中止扫描 |
 | 扫描范围为零 (x0==x1) | 单点扫描 |
 | stop 命令 | 立即停止所有电机 + 释放 X/Y 使能（Z 保持锁定）+ 状态归零（含中止归零/对刀） |
+| 扫描中轴离线 / 有故障 | `update()` 消费故障并 `_abortScan()`，经环形缓冲上报 ERROR，避免带着假坐标跑完 |
 | 平台尺寸为 0 | 由参数钳位保证最小有效值 |
 
 ### 14.4 通信异常
@@ -800,26 +822,52 @@ _cmdHome():
 
 | 宏 | 值 | 所属子系统 |
 |----|-----|-----------|
-| `FILTER_WINDOW_SIZE` | 8 | 滤波 |
-| `FILTER_SAMPLE_INTERVAL_MS` | 2 | 采样间隔 (ms) |
-| `TMR_SENSITIVITY_B/_BX` | 10.89 | 传感器(BZ/BX 各一) |
+| `FILTER_WINDOW_SIZE` | 8 | 滤波（普通模式窗口） |
+| `FILTER_WINDOW_SIZE_DEFECT` | 3 | 滤波（暗伤模式窗口） |
+| `FILTER_WINDOW_MAX` | 8 | 滤波（窗口数组上限） |
+| `FILTER_SAMPLE_INTERVAL_MS` | 2 | 采样门限 (ms，实际一轮 ≈4.8ms) |
+| `TMR_SENSITIVITY_B/_BX` | 10.89 | 传感器(BZ/BX 各一, mV/Gs) |
 | `ADC_USED_ADDR` | 0x48 | 传感器(双通道) |
-| `ADC_GAIN` | GAIN_FOUR (±1.024V) | 传感器 |
+| `ADC_GAIN` | GAIN_TWO (±2.048V) | 传感器 |
+| `ADC_FSR_VOLTAGE` | 2.048f | 传感器(满量程电压，编译期与 GAIN 校验) |
+| `ADC_SAT_WARN_INTERVAL_MS` | 2000 | 传感器(饱和告警节流) |
 | `MOTOR_PULSES_PER_MM` | 800.0 | 电机 |
 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | 电机 |
+| `MOTOR_MIN_SPEED_MMPS` | 0.5 | 电机 |
 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | 电机 |
+| `MOTOR_HOME_SPEED_MMPS` | 10.0 | 电机(归零搜索) |
+| `MOTOR_PROBE_SPEED_MMPS` | 5.0 | 电机(Z 对刀) |
 | `MOTOR_ACCEL_LEVEL` | 200 | 电机 |
 | `MOTOR_POS_POLL_MS` | 6 | 电机 |
 | `MOTOR_STATUS_POLL_MS` | 30 | 电机 |
 | `MOTOR_UART_RX_TIMEOUT_MS` | 100 | 电机 |
 | `MOTOR_POS_TOL_PULSES` | 80 | 电机 |
 | `MOTOR_MAX_RETRY` | 1 | 电机 |
+| `MOTOR_STALL_CURRENT_MA` | 800 | 电机(归零堵转阈值) |
+| `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | 电机(对刀堵转阈值) |
+| `MOTOR_HOME_MARGIN_MM` | 20.0 | 电机(归零搜索余量) |
+| `MOTOR_RETURN_MARGIN_MM` | 2.0 | 扫描(行末越过零点余量) |
+| `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | 扫描(终端零点重锚容差) |
+| `MOTOR_SETTLE_MS` | 150 | 电机 |
+| `MOTOR_BOOT_DELAY_MS` | 2000 | 电机(上电就绪等待) |
+| `MOTOR_RECHECK_MS` | 5000 | 电机(离线轴重探测) |
+| `MOTOR_MOVE_MODE` | 0x02 | 电机(相对当前实时位置) |
+| `MOTOR_ACK_WINDOW_MS` | 150 | 电机(应答观察窗口) |
+| `MOTOR_FRAME_GAP_MS` | 20 | 电机(变长应答判帧) |
 | `SCAN_PLATFORM_X_MM` | 150.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MIN_MM` | 0.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MAX_MM` | 150.0 | 扫描 |
 | `SCAN_PLATFORM_Z_MM` | 100.0 | 扫描 |
+| `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | 扫描 |
+| `SCAN_MAX_RESOLUTION_MM` | 10.0 | 扫描 |
+| `WIFI_TCP_PORT` | 8888 | 通信(WiFi TCP) |
+| `OUTPUT_BUFFER_SIZE` | 256 | 扫描(环形输出缓冲条数) |
 | `DISPLAY_REFRESH_MS` | 200 | 系统 |
+| `DISPLAY_REFRESH_SCAN_MS` | 500 | 系统(扫描期显示刷新) |
 | `DATA_SEND_INTERVAL_MS` | 100 | 系统 |
+| `SERIAL0_SCAN_DATA` | 1 | 系统(UART0 是否发扫描数据) |
+| `SERIAL0_TX_BUFFER_SIZE` | 2048 | 系统(UART0 TX 环形缓冲字节) |
+| `MAX_TX_PER_LOOP` | 8 | 系统 |
 | `MOTOR_UART_BAUD` | 115200 | 电机 |
 
 ---
@@ -827,15 +875,16 @@ _cmdHome():
 ## 附录 B：文件依赖关系
 
 ```
-main.cpp
-├── config.h           (所有硬件宏定义)
-├── sensor.h/cpp       → Adafruit_ADS1X15, Wire
-├── filter.h/cpp       → config.h
-├── display.h/cpp      → Adafruit_SSD1306, Adafruit_GFX, Wire
-├── button.h/cpp       → config.h
-├── stepper.h/cpp      → config.h, HardwareSerial (ZDT_XS UART1 总线)
-├── scanner.h/cpp      → config.h, stepper.h
-└── wifi_server.h/cpp  → WiFi, WiFiServer, WiFiClient
+main.cpp                 → <Arduino.h>, config.h
+├── config.h             (所有硬件宏定义) → <Arduino.h>, <Wire.h>, 可选 config_secrets.h(WiFi 凭据)
+├── sensor.h/cpp         → Adafruit_ADS1X15, Wire (私建 TwoWire(1) 走 I2C1)
+├── filter.h/cpp         → config.h
+├── display.h/cpp        → Adafruit_SSD1306(含 Adafruit_GFX), Wire (I2C0)
+├── button.h/cpp         → config.h
+├── stepper.h/cpp        → config.h, HardwareSerial (ZDT_XS UART1 总线),
+│                          driver/uart.h (仅 MOTOR_BUS_LOOPBACK_TEST 回环自检用到)
+├── scanner.h/cpp        → config.h, stepper.h, filter.h(仅 .cpp，用 NAN 判无效样本)
+└── wifi_server.h/cpp    → WiFi.h (WiFi / WiFiServer / WiFiClient)
 ```
 
-编译入口：`main.cpp` → `setup()` → `loop()`。每个 `.cpp` 文件内实例化一个全局单例（`sensor`, `filter`, `display`, `noiseButton`, `motorX/Y/Z`, `scanner`, `wifi_server`），无动态内存管理（除 OLED/ADC/WiFi 对象在 `begin()` 中 `new` 分配）。
+编译入口：`main.cpp` → `setup()` → `loop()`。全局单例分散定义在各自 `.cpp`（`sensor`, `filter`/`filterBx`, `display`, `noiseButton`, `wifiServer`），电机与扫描器在 `main.cpp` 内以 `static` 定义（`motorX/Y/Z`, `scanner`）。除 OLED / ADC(I2C1 的 `TwoWire`) / WiFi 服务端对象在 `begin()` 中 `new` 分配外（`display.cpp:9`、`sensor.cpp:19,22`、`wifi_server.cpp:18`）无动态内存管理。

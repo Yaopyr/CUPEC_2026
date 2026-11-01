@@ -3,10 +3,11 @@
 // 职责：
 //   1. JSON 命令路由（scan_point / scan_line / home / move / stop / config / wifi / defect）
 //   2. 状态机驱动（11 扫描阶段 + 1 归零阶段，见下方流程说明）
-//   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步）
+//   3. 环形输出缓冲区（解耦采集与发送，Serial + Serial0 + WiFi 三通道同步；
+//      Serial0 的 SCAN 行受 SERIAL0_SCAN_DATA 门控，日志/控制行不受影响）
 //
 // 扫描模式：
-//   点扫描 (scan_point)：快速轴逐网格点移动，每点驻留 200ms 采集一次
+//   点扫描 (scan_point)：快速轴逐网格点移动，每点驻留 200ms 内累加有效读数，结束时取平均发射
 //   线扫描 (scan_line)：快速轴连续移动，基于位置追赶采样（每经过一个网格点采集一次）
 //   两种模式均为**单向采样**：每行快速轴只在前向 0→终点 时发射数据；行末返回 0
 //   的整段不采样、不计数（避免回程反向间隙/齿隙把行数据污染成两份）。慢速轴始终
@@ -23,7 +24,7 @@
 //     → PHASE_Z_LIFT   Z 正向提离设定距离,扫描面定义为 Z=0
 //     → PHASE_LINE_FAST  线扫描：快速轴 0→终点 连续移动，追赶采样（线扫）
 //       或 PHASE_MOVE_FAST  点扫描：快速轴 0→终点 逐点移动（点扫）
-//     → PHASE_DWELL    点扫：驻留 200ms 后采样（仅点扫）
+//     → PHASE_DWELL    点扫：驻留 200ms 内累加采样，结束取平均（仅点扫）
 //     → 行末：慢速轴前进一行 + PHASE_FAST_RETURN 快速轴回 0（全程不采样）
 //     → PHASE_STEP_SLOW  等待慢速/返回轴到位
 //     → PHASE_SETTLE   等待 150ms 机械稳定
@@ -58,10 +59,10 @@ enum ScanPhase
     PHASE_Z_APPROACH,  // Z 负向下降对刀：至相电流判堵转(探针接触样品)
     PHASE_Z_LIFT,      // Z 正向提离设定距离，扫描面定义为 Z=0
     PHASE_MOVE_FAST,   // 快速轴点动到下一个网格点（仅点扫，固定正向 0→total）
-    PHASE_DWELL,       // 驻留 200ms 等待机械+传感器稳定（仅点扫）
+    PHASE_DWELL,       // 驻留 200ms 内累加采样、等机械稳定，到期取平均发射（仅点扫）
     PHASE_STEP_SLOW,   // 慢速轴前进一行
     PHASE_SETTLE,      // 慢速轴/返回走完后等待 150ms 机械振荡衰减，再启动下一行
-    PHASE_FAST_RETURN, // 快速轴从 total 回 0（不采样、不计数；X 止点用短堵转搜索收尾）
+    PHASE_FAST_RETURN, // 快速轴从 total 回 0（不采样、不计数；0 点压在快轴负止点时用短堵转搜索收尾）
     PHASE_LINE_FAST,   // 快速轴 0→total 连续移动 + 位置追赶采样（仅线扫）
     PHASE_COMPLETE,           // 扫描完成
     // 物理归零（堵转搜索）：三轴同时行动。并入同一枚举，使 isScanning() 为真 → 主循环持续驱动 update()
@@ -201,7 +202,7 @@ private:
     void _startScanCommon(const String& cmd, bool isLineScan);
     void _cmdHome(float speedMmps = MOTOR_HOME_SPEED_MMPS);
     bool _motorsOnline(const char* action);  // 三轴在线检查,失败经输出缓冲报 ERROR
-    bool _isHoming() const;     // 归零阶段(PHASE_HOME_*)
+    bool _isHoming() const;     // 归零阶段(PHASE_HOME_ALL)
     void _homeFail(char axis);  // 归零失败:停三轴 + ERROR + 回空闲
     void _cmdMove(const String& cmd);
     void _cmdStop();

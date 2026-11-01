@@ -94,7 +94,7 @@ class AnalysisPanel(QWidget):
             val_b.setAlignment(Qt.AlignmentFlag.AlignRight)
             val_x = QLabel("—")
             val_x.setAlignment(Qt.AlignmentFlag.AlignRight)
-            # 数值位数会变（-123.456 / —）：固定宽度，避免每 3s 更新统计时
+            # 数值位数会变（-123.456 / —）：固定宽度，避免每 1s 更新统计时
             # 整块指标卡重排。不能用 Ignored 策略代替——那会把 sizeHint 宽度
             # 归零，QGridLayout 据此把数值列压到几像素，标签再按最小宽度溢出
             # 单元格，右对齐的数字被卡片裁掉（表现为 BZ/BX 两列无显示）。
@@ -225,7 +225,7 @@ class AnalysisPanel(QWidget):
         n = len(values)
         if n == 0:
             return
-        # 横轴只在数据超出当前视图时扩展（否则每 3s 都会 setXRange 重排）
+        # 横轴只在数据超出当前视图时扩展（否则每 1s 都会 setXRange 重排）
         view_x = plot.viewRange()[0]
         if n - 1 > view_x[1] or view_x[1] - view_x[0] > max(10.0, (n - 1) * 2.5):
             plot.setXRange(0, max(1, n - 1), padding=0.02)
@@ -306,7 +306,7 @@ class AnalysisPanel(QWidget):
                 self._section_pos.addItem(
                     f"Y={val:.1f}" if dir_idx == 0 else f"X={val:.1f}")
         elif append_only:
-            # 扫描中每完成一行只追加一个新条目，避免每 3s 清空重加整列
+            # 扫描中每完成一行只追加一个新条目，避免每 1s 清空重加整列
             for val in values[current_count:]:
                 self._section_pos.addItem(
                     f"Y={val:.1f}" if dir_idx == 0 else f"X={val:.1f}")
