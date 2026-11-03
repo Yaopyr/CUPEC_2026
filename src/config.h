@@ -120,7 +120,7 @@ static_assert(ADC_FSR_VOLTAGE > 1.5f && ADC_FSR_VOLTAGE < 2.5f,
 #define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端与行末返回的终端搜索。⚠需实测标定:
                                           // 高于正常走行电流、低于驱动器堵转检测电流(参数19),
                                           // 步骤见 README
-#define MOTOR_PROBE_STALL_CURRENT_MA 150  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
+#define MOTOR_PROBE_STALL_CURRENT_MA 300  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
                                           // 高于 Z 正常走行电流、低于探针接触样品时的电流
 #define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
