@@ -82,15 +82,22 @@ def test_points_downsampled_but_keep_last():
     curve = data.curves[0]
     assert curve.bz.size <= 101
     assert curve.bz[-1] == pytest.approx(7.0 - np.median(bz))
+    # 抽稀后三轴仍按同一组索引, 且末点保留
+    assert curve.axis_mm.size == curve.bx.size == curve.bz.size
+    assert curve.axis_mm[-1] == pytest.approx(999.0)
 
 
 def test_outside_count_uses_all_points():
-    bx = np.zeros((2, 3))
-    bz = np.zeros((2, 3))
-    bz[0, 1] = 10.0
+    # 8 行 × 3 列, max_curves=3 时只绘制第 0/3/6 行; 离群点放在未绘制的第 4 行,
+    # 若 n_outside 只统计绘制出的曲线, 这里会得到 0。
+    bx = np.zeros((8, 3))
+    bz = np.zeros((8, 3))
+    bz[4, 1] = 10.0
     data = build_butterfly(
-        _stub(bx, bz, noise_bx=1.0, noise_bz=1.0, k=2.0))
+        _stub(bx, bz, noise_bx=1.0, noise_bz=1.0, k=2.0),
+        max_curves=3, max_points=2)
     assert data.radius == pytest.approx(2.0)
+    assert 4.0 not in [c.coord_mm for c in data.curves]
     assert data.n_outside == 1
 
 
