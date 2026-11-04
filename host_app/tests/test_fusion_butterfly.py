@@ -120,3 +120,10 @@ def test_missing_bx_returns_empty_curves():
 def test_single_row_grid_still_builds_one_curve():
     data = build_butterfly(_stub(np.zeros((1, 5)), np.zeros((1, 5))))
     assert len(data.curves) == 1
+
+
+def test_note_does_not_repeat_numeric_summary():
+    """note 只留方向/定性/半径提示, 数值口径由视图信息条单独展示。"""
+    data = build_butterfly(_stub(np.zeros((4, 5)), np.zeros((4, 5))))
+    assert "BX0=" not in data.note
+    assert "共" not in data.note

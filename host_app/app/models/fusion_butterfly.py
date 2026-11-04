@@ -150,12 +150,10 @@ def build_butterfly(result, along_x: bool = True,
         curves=curves, bx0=bx0, bz0=bz0, radius=radius, k=k,
         noise_bx=noise_bx, noise_bz=noise_bz, along_x=along_x,
         n_total=n_total, n_drawn=n_drawn, n_outside=n_outside,
+        # 数值口径（BX0/BZ0/R/k、轨迹条数与出圈点数）由视图信息条单独展示,
+        # 这里只保留方向说明、定性口径与半径异常提示, 避免重复三遍。
         note="；".join([
             direction_note,
-            f"BX0={bx0:.4g} Gs，BZ0={bz0:.4g} Gs，阈值圆 R={radius:.4g} Gs"
-            f"（k={k:.3g}）",
-            f"共 {n_total} 条轨迹，绘制 {n_drawn} 条；"
-            f"{n_outside} 个点超出阈值圆",
             common_note,
             *_radius_note(radius),
         ]),

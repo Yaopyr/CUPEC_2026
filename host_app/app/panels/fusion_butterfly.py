@@ -234,10 +234,17 @@ class FusionButterflyView(QWidget):
         self._circle.setVisible(False)
 
     def _set_ranges(self, data: ButterflyData) -> None:
-        """横纵同范围：取 |BX|、|BZ|、R 的最大值再留 10% 余量。"""
-        m = float(data.radius) if np.isfinite(data.radius) else 0.0
+        """横纵同范围：只按曲线 |BX|、|BZ| 的最大值再留 10% 余量。
+
+        半径不参与取范围：某通道噪声尺度异常大时（例如 R=1e6），
+        圆会把所有轨迹压成原点一个点；圆超出范围被裁掉是预期行为。
+        曲线没有任何有限数据时才退回用半径，再不行用 1.0。
+        """
+        m = 0.0
         for curve in data.curves:
             m = max(m, _finite_max(curve.bx), _finite_max(curve.bz))
+        if not (np.isfinite(m) and m > 0.0):
+            m = float(data.radius) if np.isfinite(data.radius) else 0.0
         if not (np.isfinite(m) and m > 0.0):
             m = 1.0
         m *= 1.1

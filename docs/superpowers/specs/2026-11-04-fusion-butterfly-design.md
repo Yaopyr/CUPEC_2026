@@ -84,7 +84,7 @@ def build_butterfly(result, along_x=True,
 - 曲线抽稀：曲线数超过 `max_curves` 时按步长取，但**含热点单元的行/列一律保留**（`Hotspot.cells` 的索引）。
 - `n_outside` 用全图有效点统计（`hypot(bx-bx0, bz-bz0) > R`），与抽稀无关。
 - `noise` 为 0（MAD≈0）时 `R=0`，`note` 说明"噪声尺度为 0，阈值圆不可用"。
-- 无有效点或网格不足 2 点时返回空 `curves` 且不抛异常。
+- 无同时有效的 `(BX, BZ)` 格点（例如 CSV 缺 BX）时返回空 `curves` 且不抛异常；单点/单行网格只要存在同时有效的格点就照常画 1 条曲线。
 
 ### 6.2 视图层 `host_app/app/panels/fusion_butterfly.py`
 

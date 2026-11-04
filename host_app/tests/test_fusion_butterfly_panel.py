@@ -72,3 +72,15 @@ def test_no_result_shows_hint(view):
     view.refresh()
     assert view.data is None
     assert "暂无" in view._info_label.text()
+
+
+def test_huge_radius_does_not_shrink_curves(view):
+    """噪声尺度异常大（R=1e6）时坐标范围仍按曲线数据, 不被圆撑开。"""
+    bx = np.zeros((4, 6))
+    bz = np.zeros((4, 6))
+    bz[1, 2] = 5.0
+    view.set_result(_stub(bx, bz, noise_bx=1e6, noise_bz=1e6, k=1.0))
+    assert view.data.radius == pytest.approx(1e6)
+    x_range, _y_range = view._plot.getViewBox().viewRange()
+    assert abs(x_range[1]) < 1e3
+    assert abs(x_range[0]) < 1e3
