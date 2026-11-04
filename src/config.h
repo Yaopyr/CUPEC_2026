@@ -114,13 +114,23 @@ static_assert(ADC_FSR_VOLTAGE > 1.5f && ADC_FSR_VOLTAGE < 2.5f,
 #define MOTOR_UART_RX_TIMEOUT_MS  100     // 单次查询应答总超时(官方例程以 100ms 无数据判帧结束;test1 用 150ms 窗口)
 #define MOTOR_POS_TOL_PULSES      80      // 到位校验容差 0.1mm,超差报警
 #define MOTOR_MAX_RETRY           1       // 堵转保护解除后自动重发次数(搜索移动不适用)
+// ---- 普通 moveTo 的"无位移"兜底 ----
+// 0xFD 无应答(0xFF)目前按"已下发"处理。若帧在总线上丢了、或驱动器收到却没执行,
+// 软件会一直空等到 2×预估时长+2s 才报"运动超时"——扫描中表现为一行结束后轴一动不动、
+// 半分钟后整批中止(现场 2026-11-04 的 X 轴、2026-10-31 的 Y 轴都是这个形态)。
+// 这里用 0x32(输入脉冲位置)观察位移:窗口内位置不变就重发位置命令。模式 0x02 每次都
+// 从当场读回的当前位置重算行程,重发不会叠加距离;若已经停在目标上,重发时 delta==0
+// 直接按到位收尾,把"到位标志不来"变成正常结束,而不是等到超时。
+#define MOTOR_MOVE_STALL_MS      1000    // 位移无变化的判定窗口(ms)
+#define MOTOR_MOVE_STALL_PULSES  8       // 窗口内 0x32 变化小于该值视为无位移(≈0.01mm)
+#define MOTOR_MOVE_KICK_MAX      2       // 无位移后重发位置命令的次数上限,仍不动则报故障
 // ---- 搜索移动的堵转判定(归零寻端 / 扫描对刀) ----
 // 搜索期间固件轮询驱动器相电流(0x27),超阈值即判堵转停车;驱动器自身堵转保护(驱动参数
 // 17/19/20,默认需顶住 2s 才触发)只作兜底,须保持参数 17 开启。
 #define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端与行末返回的终端搜索。⚠需实测标定:
                                           // 高于正常走行电流、低于驱动器堵转检测电流(参数19),
                                           // 步骤见 README
-#define MOTOR_PROBE_STALL_CURRENT_MA 300  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
+#define MOTOR_PROBE_STALL_CURRENT_MA 400  // Z 对刀(接触样品)专用相电流阈值(mA)。⚠需实测标定:
                                           // 高于 Z 正常走行电流、低于探针接触样品时的电流
 #define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)

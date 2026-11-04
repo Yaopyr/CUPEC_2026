@@ -113,6 +113,9 @@ private:
     unsigned long _lastWarnMs;     // 离线/故障告警节流
     bool    _sawClear;             // 两阶段到位检测:已观察到到位标志清零
     int     _retryLeft;            // 堵转保护解除后的剩余重发次数
+    long    _moveStartPos;         // 本程运动起点(软件坐标,由 0x32 换算),无位移兜底用
+    unsigned long _lastProgressMs; // 最近一次观察到位置实际变化的时刻
+    int     _moveKickLeft;         // 无位移重发位置命令的剩余次数(仅普通 moveTo)
 
     // 搜索移动(归零寻端/扫描对刀)状态
     bool    _searching;            // 搜索中:update() 走相电流判定分支

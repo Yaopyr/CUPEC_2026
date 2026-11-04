@@ -324,6 +324,11 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 #define MOTOR_HOME_MARGIN_MM       20.0f  // 搜索行程 = 平台行程 + 该余量(mm)
 #define MOTOR_RETURN_MARGIN_MM      2.0f  // 行末返回终点(快轴 0 点)越过零点的搜索余量(mm)
 #define MOTOR_RETURN_ANCHOR_TOL_MM  2.0f  // 命中点离零点的最大重锚容差(mm)
+// 普通 moveTo 的"无位移"兜底(搜索移动不走这条):0x32 在窗口内没有变化就重发位置命令;
+// 已在目标容差内则按到位收尾;重发 MOTOR_MOVE_KICK_MAX 次仍不动才报故障
+#define MOTOR_MOVE_STALL_MS      1000    // 位移无变化的判定窗口(ms)
+#define MOTOR_MOVE_STALL_PULSES  8       // 窗口内 0x32 变化小于该值视为无位移(≈0.01mm)
+#define MOTOR_MOVE_KICK_MAX      2       // 无位移后重发位置命令的次数上限
 ```
 
 | 宏 | 值 | 单位 | 说明 |
@@ -337,6 +342,11 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 170 / Y 170 / Z 120 mm） |
 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 行末返回终点（快轴 0 点）越过零点的搜索余量：让驱动器够不到目标、持续顶住，相电流才涨得起来 |
 | `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 终端搜索命中点离零点的最大重锚容差；超过判为途中卡阻，中止扫描（避免把错误位置当 0 点继续采集） |
+| `MOTOR_MOVE_STALL_MS` | 1000 | ms | 普通 `moveTo` 的位移判定窗口：窗口内 0x32 位置变化 < `MOTOR_MOVE_STALL_PULSES` 视为“命令没被执行” |
+| `MOTOR_MOVE_STALL_PULSES` | 8 | 脉冲 | 无位移判定阈值（≈0.01mm）；正常最低速 0.5mm/s 时每 1000ms 也有约 400 脉冲，余量充足 |
+| `MOTOR_MOVE_KICK_MAX` | 2 | 次 | 无位移后重发位置命令的次数上限；重发仍不动则停车报 `ERROR: … 轴运动无位移` |
+
+> `0xFD` 无应答（0xFF）时固件按“已下发”处理。若帧在共享总线上丢了、或驱动器收到却没执行，旧实现会一直空等到 `2×预估时长+2s` 才报“运动超时”，扫描中表现为**一行结束后轴一动不动、约半分钟后整批中止**。现在普通运动（非搜索）每 1000ms 检查一次 0x32：没有位移就重发位置命令（模式 0x02 每次从当场位置重算行程，重发不会叠加距离）；若位置已在 `MOTOR_POS_TOL_PULSES`（0.1mm）容差内，则按到位收尾（驱动器顶住止点/静摩擦时到位标志可能永远不来）。搜索移动不套用这条：搜索本来就可能顶着止点不动。
 
 > 单向扫描的行末返回终点会回到快轴 0 点。若该点位于负止点（沿 X 扫且 `x0≈0`，或沿 Y 扫且 `y0≈0`，即归零压入点），普通 `moveTo(0)` 会因驱动器顶住止点、到位标志不来而卡到超时；因此终点改用 `searchTo(-MOTOR_RETURN_MARGIN_MM)` 并在命中后重锚 0。线扫在搜索期间额外按 `MOTOR_POS_POLL_MS` 轮询 0x32 位置，追赶采样继续工作。沿 X 扫描且 `x0>0`、或沿 Y 扫描且 `y0>0` 时快轴 0 点不在止点，仍用普通 `moveTo`。
 

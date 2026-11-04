@@ -142,6 +142,9 @@ Stepper::Stepper(uint8_t addr, char axisName)
     , _lastWarnMs(0)
     , _sawClear(false)
     , _retryLeft(0)
+    , _moveStartPos(0)
+    , _lastProgressMs(0)
+    , _moveKickLeft(0)
     , _searching(false)
     , _searchHit(false)
     , _overCurrentCount(0)
@@ -784,6 +787,7 @@ void Stepper::moveTo(long targetPulses)
 {
     _searching = false;
     _searchHit = false;
+    _moveKickLeft = MOTOR_MOVE_KICK_MAX;   // 每次新目标都重新给足重发次数
     _beginMove(targetPulses);
 }
 
@@ -866,6 +870,8 @@ void Stepper::_startMove(long targetPulses)
     int32_t cur;
     if (!_readPositionPulses(cur))
         cur = _softToDriver(_currentPos);   // 读不到则按软件位置推算(总线偶发错误时仍能走)
+    // 无位移兜底的基准:本程起点(软件坐标)。cur 读不到时由软件跟踪值推算,两者语义一致。
+    const long startSoft = _driverToSoft(cur);
 
     int32_t target = _softToDriver(targetPulses);
 #if MOTOR_MOVE_MODE == 0x01
@@ -924,10 +930,26 @@ void Stepper::_startMove(long targetPulses)
         return;
     }
 
+    // 无应答(0xFF):命令可能根本没到驱动器(共享总线上丢帧/与其他轴的应答碰撞)。
+    // 原实现完全静默,现场只能看到半分钟后的"运动超时";至少打一行告警便于定位,
+    // 之后的位移由 update() 的无位移兜底负责重发。
+    if (st == 0xFF)
+    {
+        const unsigned long now = millis();
+        if (now - _lastWarnMs >= 2000)
+        {
+            _lastWarnMs = now;
+            Serial.printf("WARNING: %c 轴位置命令无应答(0xFF),按已下发处理 — 若轴不动,查总线/驱动器使能\n", _axis);
+            Serial0.printf("WARNING: %c 轴位置命令无应答(0xFF),按已下发处理 — 若轴不动,查总线/驱动器使能\n", _axis);
+        }
+    }
+
     _targetPos = targetPulses;
     _moving = true;
     _sawClear = false;
     _moveStartMs = millis();
+    _moveStartPos = startSoft;
+    _lastProgressMs = _moveStartMs;
     _estMoveMs = _estMoveDurationMs(travel, rpm);   // 按实际行程估算,不是帧里的绝对值
     _lastStatusPollMs = 0;
     _lastPosPollMs = 0;
@@ -1203,14 +1225,24 @@ void Stepper::update()
     // 超时兜底:预估时长 ×2 + 2s 仍未到位 → 急停 + 重同步 + 报警
     if (now - _moveStartMs > _estMoveMs * 2 + 2000)
     {
+        const bool wasSearch = _searching;
         _cmdStopMotor();
         int32_t p;
-        if (_readPositionPulses(p)) _currentPos = _driverToSoft(p);
+        const bool posOk = _readPositionPulses(p);
+        if (posOk) _currentPos = _driverToSoft(p);
+        uint8_t flags = 0;
+        const bool flagsOk = _readStatusFlags(flags);
         _moving = false;
         _searching = false;  // 超时终止搜索
         _fault = MotorFault::TIMEOUT;
-        Serial.printf("ERROR: %c 轴运动超时,已急停。检查是否堵转/电源异常\n", _axis);
-        Serial0.printf("ERROR: %c 轴运动超时,已急停。检查是否堵转/电源异常\n", _axis);
+        // 现场只有这一行可看(扫描中上位机不记录原始 RX 行),把判定依据一起打出来:
+        // 目标/当前(0x32)差多少、驱动器 0x3A 到底报了什么、是不是行末返回的搜索段。
+        Serial.printf("ERROR: %c 轴运动超时,已急停。目标=%ld 当前=%ld%s 状态=0x%02X%s 搜索=%d — 检查是否堵转/电源/总线丢帧\n",
+                      _axis, _targetPos, _currentPos, posOk ? "" : "(读取失败)",
+                      flags, flagsOk ? "" : "(读取失败)", wasSearch ? 1 : 0);
+        Serial0.printf("ERROR: %c 轴运动超时,已急停。目标=%ld 当前=%ld%s 状态=0x%02X%s 搜索=%d\n",
+                       _axis, _targetPos, _currentPos, posOk ? "" : "(读取失败)",
+                       flags, flagsOk ? "" : "(读取失败)", wasSearch ? 1 : 0);
         return;
     }
 
@@ -1219,6 +1251,56 @@ void Stepper::update()
     {
         _updateSearch(now);
         return;
+    }
+
+    // 普通运动的"无位移"兜底(搜索段不走这里:搜索本来就可能顶着止点不动)。
+    // 0x32 在窗口内没变化 = 位置命令没被执行(丢帧/驱动器未使能/机械卡阻)。
+    // 先重发(模式 0x02 从当场位置重算,不会叠加距离);若已经停在目标上,d=0 直接收尾,
+    // 正好把"驱动器到位标志不来"变成正常结束。重发几次仍不动才报故障,不再空等 2×预估+2s。
+    {
+        long moved = _currentPos - _moveStartPos;
+        if (moved < 0) moved = -moved;
+        if (moved > MOTOR_MOVE_STALL_PULSES)
+        {
+            _moveStartPos = _currentPos;
+            _lastProgressMs = now;
+        }
+        else if (now - _lastProgressMs >= MOTOR_MOVE_STALL_MS)
+        {
+            // 位置已经落在目标容差内:轴其实到位了,只是驱动器没把 0x3A bit1 置起来
+            // (顶住止点/静摩擦/到位窗口偏小时常见)。按到位收尾,避免整批扫描被拖到超时。
+            long err = _currentPos - _targetPos;
+            if (err < 0) err = -err;
+            if (err <= MOTOR_POS_TOL_PULSES)
+            {
+                Serial.printf("WARNING: %c 轴已在目标 %.2fmm 内但到位标志未置位,按到位处理\n",
+                              _axis, (float)err / MOTOR_PULSES_PER_MM);
+                Serial0.printf("WARNING: %c 轴已在目标容差内但到位标志未置位,按到位处理\n", _axis);
+                _finishArrive();
+                return;
+            }
+            if (_moveKickLeft > 0)
+            {
+                _moveKickLeft--;
+                Serial.printf("WARNING: %c 轴运动无位移(%ld 脉冲/%.1fs),重发位置命令(剩余 %d 次)\n",
+                              _axis, moved, MOTOR_MOVE_STALL_MS / 1000.0f, _moveKickLeft);
+                Serial0.printf("WARNING: %c 轴运动无位移(%ld 脉冲/%.1fs),重发位置命令(剩余 %d 次)\n",
+                               _axis, moved, MOTOR_MOVE_STALL_MS / 1000.0f, _moveKickLeft);
+                _startMove(_targetPos);
+                _lastProgressMs = millis();
+                return;
+            }
+            _cmdStopMotor();
+            int32_t p;
+            if (_readPositionPulses(p)) _currentPos = _driverToSoft(p);
+            _moving = false;
+            _fault = MotorFault::TIMEOUT;
+            Serial.printf("ERROR: %c 轴运动无位移,已停止。目标=%ld 当前=%ld — 查总线/驱动器使能/机械卡阻\n",
+                          _axis, _targetPos, _currentPos);
+            Serial0.printf("ERROR: %c 轴运动无位移,已停止。目标=%ld 当前=%ld\n",
+                           _axis, _targetPos, _currentPos);
+            return;
+        }
     }
 
     // 状态(到位判定)与位置(线扫追赶采样的坐标新鲜度)两次轮询都到期时,按"谁超期更久"选一个,
