@@ -1,6 +1,6 @@
 """融合分析页 — BX/BZ 交叉融合。
 
-三 Tab（融合总览 / 通道对比 / 融合后 3D 模型）+ 顶部固定结论条 + 左侧参数/数据/导出。
+四 Tab（融合总览 / 通道对比 / 融合后 3D 模型 / 蝶形图）+ 顶部固定结论条 + 左侧参数/数据/导出。
 算法口径见 app/models/fusion.py：联合异常是统计检测分数，|B_xz| 是 BZ/BX
 两分量合成幅值（无 BY，不是三维矢量模），
 热点面积是阈值分割出的异常区面积，通道贡献是能量占比——都不是“缺陷强度/尺寸/类型”。
@@ -37,6 +37,7 @@ from app.models.fusion import (
 from app.models.fusion_geometry import DEPTH_CALIBRATED, profiles_at
 from app.notifications import notify_error, notify_info, notify_success, notify_warning
 from app.panels.fusion_3d import Fusion3DView, reversed_colormap
+from app.panels.fusion_butterfly import FusionButterflyView
 from app.utils.csv_io import read_csv_columns, resolve_field_columns
 from app.utils.grid_utils import (
     grid_from_arrays, grid_rect, points_to_grid, resample_for_display,
@@ -344,6 +345,8 @@ class FusionAnalysisInterface(QWidget):
         self._view3d = Fusion3DView()
         self._view3d.calibration_changed.connect(self._on_calibration_changed)
         self._tabs.addTab(self._view3d, "融合后 3D 模型")
+        self._butterfly = FusionButterflyView()
+        self._tabs.addTab(self._butterfly, "蝶形图")
         return self._tabs
 
     def _create_overview_tab(self) -> QWidget:
@@ -765,6 +768,12 @@ class FusionAnalysisInterface(QWidget):
         except Exception:
             # 3D 重建失败不能拖垮分析：表格/结论/导出仍按 2D 结果可用
             logger.exception("3D 视图更新失败（2D 结果不受影响）")
+        try:
+            self._butterfly.set_result(r)
+            self._butterfly.set_selected(self._selected_id)
+        except Exception:
+            # 蝶形图同理：单独隔离，异常绝不影响 2D 结果与导出
+            logger.exception("蝶形图更新失败（2D 结果不受影响）")
         self._set_result_enabled(True)
 
     def _quality_text(self, r: FusionResult) -> str:
@@ -1121,6 +1130,10 @@ class FusionAnalysisInterface(QWidget):
         self._rebuild_score_overlays()
         self._update_section()
         self._view3d.set_selected(self._selected_id)
+        try:
+            self._butterfly.set_selected(self._selected_id)
+        except Exception:
+            logger.exception("蝶形图选中同步失败（2D 结果不受影响）")
 
     def _selected_hotspot(self):
         if self._result is None or self._selected_id is None:

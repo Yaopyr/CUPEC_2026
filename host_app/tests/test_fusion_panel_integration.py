@@ -82,7 +82,7 @@ def _cell_text(table, row: int, col: int) -> str:
 # ==================== Tab / 表格结构 ====================
 
 def test_fusion_panel_has_3d_tab(panel):
-    assert panel._tabs.count() == 3
+    assert panel._tabs.count() == 4
     assert panel._tabs.tabText(0) == "融合总览"
     assert panel._tabs.tabText(1) == "通道对比"
     assert panel._tabs.tabText(2) == "融合后 3D 模型"
@@ -336,3 +336,34 @@ def test_nearest_index():
     assert _nearest_index(axis, 20.0) == 2
     assert _nearest_index(axis, -5.0) == 0
     assert _nearest_index(axis, 25.0) == 2
+
+
+# ==================== 蝶形图 Tab ====================
+
+
+def test_four_tabs_include_butterfly(panel):
+    assert panel._tabs.count() == 4
+    assert panel._tabs.tabText(3) == "蝶形图"
+
+
+def test_butterfly_receives_result(loaded):
+    data = loaded._butterfly.data
+    assert data is not None
+    assert data.radius > 0
+    assert data.n_total == len(loaded._result.grid.y)
+    assert len(data.curves) <= data.n_total
+
+
+def test_table_selection_syncs_butterfly(loaded):
+    loaded._table.selectRow(1)
+    assert loaded._butterfly._selected_id == loaded._result.hotspots[1].id
+
+
+def test_butterfly_failure_does_not_break_result(loaded, monkeypatch):
+    def boom(_result):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(loaded._butterfly, "set_result", boom)
+    loaded._apply_result(loaded._result)  # 不应抛出
+    assert loaded._result is not None
+    assert loaded._export_hot_btn.isEnabled()
