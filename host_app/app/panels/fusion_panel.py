@@ -770,10 +770,13 @@ class FusionAnalysisInterface(QWidget):
             logger.exception("3D 视图更新失败（2D 结果不受影响）")
         try:
             self._butterfly.set_result(r)
+        except Exception:
+            # 蝶形图重建失败不能吞掉后续高亮：两段各自隔离，异常绝不外抛
+            logger.exception("蝶形图更新失败（2D 结果不受影响）")
+        try:
             self._butterfly.set_selected(self._selected_id)
         except Exception:
-            # 蝶形图同理：单独隔离，异常绝不影响 2D 结果与导出
-            logger.exception("蝶形图更新失败（2D 结果不受影响）")
+            logger.exception("蝶形图选中同步失败（2D 结果不受影响）")
         self._set_result_enabled(True)
 
     def _quality_text(self, r: FusionResult) -> str:

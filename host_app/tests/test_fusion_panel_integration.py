@@ -367,3 +367,21 @@ def test_butterfly_failure_does_not_break_result(loaded, monkeypatch):
     loaded._apply_result(loaded._result)  # 不应抛出
     assert loaded._result is not None
     assert loaded._export_hot_btn.isEnabled()
+
+
+def test_butterfly_selected_still_called_when_set_result_fails(loaded, monkeypatch):
+    """set_result 抛错不能吞掉 set_selected：两者必须各自隔离。"""
+    def boom(_result):
+        raise RuntimeError("boom")
+
+    calls = []
+    # 屏蔽表格重建触发的选中同步，只观察 _apply_result 蝶形块自身的调用
+    monkeypatch.setattr(loaded, "_update_table", lambda: None)
+    monkeypatch.setattr(loaded._butterfly, "set_result", boom)
+    monkeypatch.setattr(loaded._butterfly, "set_selected",
+                        lambda hid: calls.append(hid))
+    loaded._apply_result(loaded._result)  # 不应抛出
+
+    assert calls == [loaded._result.hotspots[0].id]
+    assert calls == [loaded._selected_id]
+    assert loaded._export_hot_btn.isEnabled()
