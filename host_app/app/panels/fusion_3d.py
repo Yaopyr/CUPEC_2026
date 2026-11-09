@@ -164,7 +164,7 @@ class Fusion3DView(QWidget):
         self._scene_items: list = []
         self._mark_items: list = []
         self._placeholder: QWidget | None = None
-        self._mode = MODE_PITS
+        self._mode = MODE_HEIGHTFIELD
 
         self._setup_ui()
         self._update_actions()
@@ -365,6 +365,8 @@ class Fusion3DView(QWidget):
         self._mode_combo = ComboBox()
         self._mode_combo.setObjectName("fusion3dModeCombo")
         self._mode_combo.addItems([PITS_LABEL, HEIGHTFIELD_LABEL])
+        # 默认高度场（index 1），与 Scene3DOptions.mode 默认一致；凹坑视图需手动切换
+        self._mode_combo.setCurrentIndex(1)
         self._mode_combo.setToolTip(
             "凹坑视图：按热点等效椭圆画信号形状（边界归零）；\n"
             "高度场：score 归一化后的曲面，颜色仍为 score 原值。")

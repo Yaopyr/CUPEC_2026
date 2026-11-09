@@ -45,7 +45,7 @@ class Scene3DOptions:
     selected_id 只由视图层记录选中热点(高亮), 本模块不据此生成几何。
     """
 
-    mode: str = MODE_PITS
+    mode: str = MODE_HEIGHTFIELD
     max_cells: int = DEFAULT_MAX_CELLS
     depth_display_mm: float = DEFAULT_DEPTH_MM
     selected_id: int | None = None

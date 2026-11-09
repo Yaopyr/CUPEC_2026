@@ -46,7 +46,7 @@ def _geometry(hid, cx, cy, length=20.0, width=10.0, angle=0.0, index=1.0,
 
 def test_options_defaults():
     opts = Scene3DOptions()
-    assert opts.mode == MODE_PITS
+    assert opts.mode == MODE_HEIGHTFIELD
     assert opts.max_cells == 160
     assert opts.depth_display_mm == 6.0
     assert opts.selected_id is None
@@ -56,7 +56,8 @@ def test_scene_shape_is_capped():
     """1000×800 输入 → 显示顶点 ≤160×160, 且坐标覆盖原范围。"""
     result = _fake_result(1000, 800, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 500.0, 400.0, length=200.0, width=120.0)}
-    scene = build_scene_3d(result, geometry, Scene3DOptions(max_cells=160))
+    scene = build_scene_3d(
+        result, geometry, Scene3DOptions(mode=MODE_PITS, max_cells=160))
     assert scene.z_mm.shape == (160, 160)
     assert scene.x_mm.size == 160
     assert scene.y_mm.size == 160
@@ -76,7 +77,8 @@ def test_pit_boundary_zero_and_center_deepest():
     """
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, length=20.0, width=10.0)}
-    scene = build_scene_3d(result, geometry, Scene3DOptions(depth_display_mm=2.0))
+    scene = build_scene_3d(
+        result, geometry, Scene3DOptions(mode=MODE_PITS, depth_display_mm=2.0))
 
     assert scene.z_mm[40, 50] == pytest.approx(-2.0)          # 中心最深
     assert scene.z_mm[40, 55] == pytest.approx(-1.0)          # r=0.5 → cos²(π/4)=0.5
@@ -107,7 +109,7 @@ def test_pit_color_is_graded_by_profile():
     """坑颜色必须按 cos² 渐变(不再是整片平涂): 中心≈cv, 半轴≈cv/2, 边界≈0。"""
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, index=0.8)}
-    scene = build_scene_3d(result, geometry, Scene3DOptions())
+    scene = build_scene_3d(result, geometry, Scene3DOptions(mode=MODE_PITS))
 
     assert scene.color_values[40, 50] == pytest.approx(0.8)    # 中心 = cv
     assert scene.color_values[40, 55] == pytest.approx(0.4)    # r=0.5 → 0.8×0.5
@@ -122,7 +124,8 @@ def test_unknown_mode_rejected():
 
 def test_max_cells_minimum_is_two():
     """max_cells<2 会被抬到 2, 避免单点/空网格；坐标仍覆盖原范围。"""
-    scene = build_scene_3d(_fake_result(21, 11), {}, Scene3DOptions(max_cells=1))
+    scene = build_scene_3d(
+        _fake_result(21, 11), {}, Scene3DOptions(mode=MODE_PITS, max_cells=1))
 
     assert scene.z_mm.shape == (2, 2)
     assert scene.x_mm[0] == pytest.approx(0.0)
@@ -137,7 +140,7 @@ def test_non_positive_display_depth_falls_back_to_default():
     for value in (0.0, -1.0, float("nan")):
         scene = build_scene_3d(
             _fake_result(101, 81, hotspots=hotspots), geometry,
-            Scene3DOptions(depth_display_mm=value))
+            Scene3DOptions(mode=MODE_PITS, depth_display_mm=value))
         assert scene.z_mm[40, 50] == pytest.approx(-6.0)
         assert scene.hotspots[0].depth_z_mm == pytest.approx(-6.0)
 
@@ -146,7 +149,8 @@ def test_pit_rotated_major_axis():
     """主轴角度 90°(长轴沿 Y): 深度只随旋转后的椭圆半径变化。"""
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, length=20.0, width=10.0, angle=90.0)}
-    scene = build_scene_3d(result, geometry, Scene3DOptions(depth_display_mm=2.0))
+    scene = build_scene_3d(
+        result, geometry, Scene3DOptions(mode=MODE_PITS, depth_display_mm=2.0))
 
     assert scene.z_mm[40, 50] == pytest.approx(-2.0)
     assert scene.z_mm[45, 50] == pytest.approx(-1.0)          # u=0.5
@@ -161,8 +165,9 @@ def test_overlapping_pits_take_deepest():
         1: _geometry(1, 45.0, 40.0, index=1.0),
         2: _geometry(2, 55.0, 40.0, index=0.5),
     }
-    scene = build_scene_3d(_fake_result(101, 81, hotspots=hotspots), geometry,
-                           Scene3DOptions(depth_display_mm=2.0))
+    scene = build_scene_3d(
+        _fake_result(101, 81, hotspots=hotspots), geometry,
+        Scene3DOptions(mode=MODE_PITS, depth_display_mm=2.0))
 
     assert scene.z_mm[40, 45] == pytest.approx(-2.0)   # A 中心, B 恰在边界
     assert scene.z_mm[40, 55] == pytest.approx(-1.0)   # B 中心, A 恰在边界
@@ -215,7 +220,8 @@ def test_heightfield_resampled_to_max_cells():
 
 
 def test_no_hotspots_returns_empty_plane():
-    scene = build_scene_3d(_fake_result(21, 11), {}, Scene3DOptions())
+    scene = build_scene_3d(
+        _fake_result(21, 11), {}, Scene3DOptions(mode=MODE_PITS))
 
     assert scene.hotspots == []
     assert scene.z_mm.shape == (11, 21)
@@ -229,7 +235,7 @@ def test_zero_depth_uses_fallback_color_range():
     """深度指数 0 → 平面且有热点, 颜色范围退回 (0,1) 避免除零。"""
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, index=0.0)}
-    scene = build_scene_3d(result, geometry, Scene3DOptions())
+    scene = build_scene_3d(result, geometry, Scene3DOptions(mode=MODE_PITS))
 
     assert np.all(scene.z_mm == 0.0)
     assert scene.color_range == (0.0, 1.0)
@@ -243,8 +249,9 @@ def test_labels_sorted_and_missing_geometry_skipped():
         3: _geometry(3, 70.0, 40.0, index=0.25),
         1: _geometry(1, 30.0, 40.0, index=0.75),
     }
-    scene = build_scene_3d(_fake_result(101, 81, hotspots=hotspots), geometry,
-                           Scene3DOptions(depth_display_mm=2.0))
+    scene = build_scene_3d(
+        _fake_result(101, 81, hotspots=hotspots), geometry,
+        Scene3DOptions(mode=MODE_PITS, depth_display_mm=2.0))
 
     assert [h.id for h in scene.hotspots] == [1, 3]
     hs1, hs3 = scene.hotspots
@@ -261,7 +268,8 @@ def test_calibrated_depth_uses_mm():
     result = _fake_result(101, 81, hotspots=[SimpleNamespace(id=1)])
     geometry = {1: _geometry(1, 50.0, 40.0, index=0.4,
                              source=DEPTH_CALIBRATED, depth_mm=3.2)}
-    scene = build_scene_3d(result, geometry, Scene3DOptions(depth_display_mm=5.0))
+    scene = build_scene_3d(
+        result, geometry, Scene3DOptions(mode=MODE_PITS, depth_display_mm=5.0))
 
     assert scene.z_mm[40, 50] == pytest.approx(-3.2)
     assert scene.color_label == "估计深度 (mm)"
@@ -287,8 +295,9 @@ def test_mixed_calibration_falls_back_to_relative_colorbar():
                      source=DEPTH_CALIBRATED, depth_mm=3.2),
         2: _geometry(2, 65.0, 40.0, index=0.5, source="relative"),
     }
-    scene = build_scene_3d(_fake_result(101, 81, hotspots=hotspots), geometry,
-                           Scene3DOptions(depth_display_mm=2.0))
+    scene = build_scene_3d(
+        _fake_result(101, 81, hotspots=hotspots), geometry,
+        Scene3DOptions(mode=MODE_PITS, depth_display_mm=2.0))
 
     assert scene.depth_mode == "relative"
     assert scene.color_label == "相对深度指数"

@@ -93,6 +93,15 @@ def test_offscreen_does_not_create_gl(qapp):
     assert view.findChild(QWidget, "glFallbackLabel") is not None
 
 
+def test_default_mode_is_heightfield(qapp):
+    """新建视图默认高度场：_mode 与下拉框 index 必须一致（凹坑视图需手动切换）。"""
+    view = Fusion3DView()
+    assert view._mode == HEIGHTFIELD
+    combo = view.findChild(ComboBox, "fusion3dModeCombo")
+    assert combo is not None
+    assert combo.currentIndex() == 1
+
+
 def test_export_png_without_gl_returns_false(qapp, tmp_path):
     view = Fusion3DView()
     target = tmp_path / "fusion3d.png"
@@ -110,6 +119,8 @@ def test_refresh_without_result_shows_empty_state(qapp):
 def test_set_result_and_refresh_offscreen(qapp, result):
     # 用 fusion 合成数据 → analyze → set_result → refresh，不崩溃
     view = Fusion3DView()
+    # 默认已改为高度场；本用例验证凹坑视图的标注口径，需显式切到「凹坑视图」
+    view.findChild(ComboBox, "fusion3dModeCombo").setCurrentIndex(0)
     view.set_result(result)
     view.refresh()
 
@@ -159,6 +170,8 @@ def test_load_calibration_bad_file_keeps_relative(qapp, tmp_path):
 
 def test_load_calibration_emits_object(qapp, tmp_path, result):
     view = Fusion3DView()
+    # 默认已改为高度场；本用例验证凹坑视图的标定深度口径，需显式切到「凹坑视图」
+    view.findChild(ComboBox, "fusion3dModeCombo").setCurrentIndex(0)
     view.set_result(result)
     received: list[object] = []
     view.calibration_changed.connect(received.append)
@@ -188,6 +201,8 @@ def test_load_calibration_emits_object(qapp, tmp_path, result):
 
 def test_clear_calibration_returns_to_relative(qapp, tmp_path, result):
     view = Fusion3DView()
+    # 默认已改为高度场；本用例验证凹坑视图的标定/相对深度切换，需显式切到「凹坑视图」
+    view.findChild(ComboBox, "fusion3dModeCombo").setCurrentIndex(0)
     view.set_result(result)
     path = tmp_path / "calibration.json"
     path.write_text(json.dumps(CALIBRATION_JSON), encoding="utf-8")
@@ -251,6 +266,8 @@ def test_rebuild_gl_with_stub_view(qapp, result):
     这里只构造 GL 图元（不需要 GL 上下文），绝不创建 GLViewWidget。
     """
     view = Fusion3DView()
+    # 默认已改为高度场；本用例验证凹坑面片的顶点色渐变，需显式切到「凹坑视图」
+    view.findChild(ComboBox, "fusion3dModeCombo").setCurrentIndex(0)
     view.set_result(result)
     view.refresh()
 
