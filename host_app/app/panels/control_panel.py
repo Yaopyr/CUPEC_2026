@@ -2,9 +2,10 @@ from typing import Optional
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QButtonGroup, QCheckBox, QTabWidget, QGridLayout,
+    QButtonGroup, QCheckBox, QTabWidget, QGridLayout, QPlainTextEdit,
 )
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont, QFontDatabase
 
 from qfluentwidgets import (
     PushButton, PrimaryPushButton,
@@ -14,9 +15,24 @@ from qfluentwidgets import (
 
 from app.notifications import notify_warning
 from app.widgets import create_card_section
+from app.utils.log_buffer import log_buffer
 from app.utils.protocol import (
     CommandBuilder, ScanConfig, PlatformConfig, MAX_SCAN_POINTS, scan_estimate,
 )
+
+
+class _SerialPortCombo(EditableComboBox):
+    """串口下拉框：显示“设备名 — 描述”，但允许把不在列表里的手输端口设为当前值。
+
+    qfluentwidgets 的 EditableComboBox.setCurrentText 只会选中已存在的条目，
+    手输端口名会被静默忽略，这里补上直接改文本的分支。
+    """
+
+    def setCurrentText(self, text: str) -> None:
+        if self.findText(text) >= 0:
+            super().setCurrentText(text)
+        else:
+            self.setText(text)
 
 
 class ControlPanel(QWidget):
@@ -33,6 +49,7 @@ class ControlPanel(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._setup_ui()
+        self._setup_log_polling()
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -44,6 +61,7 @@ class ControlPanel(QWidget):
         layout.addWidget(self._create_scan_group())
         layout.addWidget(self._create_config_group())
         layout.addWidget(self._create_export_group())
+        layout.addWidget(self._create_log_group())
         layout.addStretch()
 
     def _create_connection_group(self) -> QWidget:
@@ -84,7 +102,7 @@ class ControlPanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
 
         port_layout = QHBoxLayout()
-        self._serial_port_combo = EditableComboBox()
+        self._serial_port_combo = _SerialPortCombo()
         self._serial_port_combo.setPlaceholderText("选择串口...")
         port_layout.addWidget(self._serial_port_combo, 1)
 
@@ -331,10 +349,48 @@ class ControlPanel(QWidget):
 
         return card
 
+    def _create_log_group(self) -> QWidget:
+        card, layout = create_card_section("运行日志")
+
+        # 只读、可选中复制、不清空；块数上限与 LogBuffer 容量保持一致
+        self._log_view = QPlainTextEdit()
+        self._log_view.setReadOnly(True)
+        self._log_view.setMaximumBlockCount(20000)
+        self._log_view.setMinimumHeight(140)
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font.setPointSize(9)
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        self._log_view.setFont(font)
+        self._log_view.setToolTip("从程序启动开始记录；可选中后用 Ctrl+C 复制")
+        layout.addWidget(self._log_view)
+
+        return card
+
+    def _setup_log_polling(self) -> None:
+        """把日志缓冲接进日志控件：先补显已有内容，之后每 200ms 取增量。"""
+        self._log_cursor = 0
+        self._log_view.setPlainText("\n".join(log_buffer.snapshot()))
+        self._log_cursor = log_buffer.total
+        self._log_timer = QTimer(self)
+        self._log_timer.setInterval(200)
+        self._log_timer.timeout.connect(self._append_new_logs)
+        self._log_timer.start()
+
+    def _append_new_logs(self) -> None:
+        lines, self._log_cursor = log_buffer.since(self._log_cursor)
+        if not lines:
+            return
+        bar = self._log_view.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        self._log_view.appendPlainText("\n".join(lines))
+        if at_bottom:
+            # 原来停在底部才跟随滚动，用户向上翻看历史时不打扰
+            bar.setValue(bar.maximum())
+
     def _on_connect(self) -> None:
         tab_idx = self._conn_tabs.currentIndex()
         if tab_idx == 0:
-            port = self._serial_port_combo.currentText().strip()
+            port = self._current_serial_port()
             if not port:
                 notify_warning(self, "错误", "请选择串口")
                 return
@@ -501,9 +557,24 @@ class ControlPanel(QWidget):
         self._defect_check.setChecked(checked)
         self._defect_check.blockSignals(False)
 
-    def update_serial_ports(self, ports: list[str]) -> None:
-        current = self._serial_port_combo.currentText()
+    def update_serial_ports(self, ports: list[tuple[str, str]]) -> None:
+        """刷新串口下拉：显示“设备名 — 描述”，选中项按设备名恢复。"""
+        current = self._current_serial_port()
         self._serial_port_combo.clear()
-        self._serial_port_combo.addItems(ports)
-        if current in ports:
+        for device, label in ports:
+            self._serial_port_combo.addItem(label, userData=device)
+        if not current:
+            return
+        index = self._serial_port_combo.findData(current)
+        if index >= 0:
+            self._serial_port_combo.setCurrentIndex(index)
+        else:
+            # 用户手输的端口不在列表里，刷新后保留其文本
             self._serial_port_combo.setCurrentText(current)
+
+    def _current_serial_port(self) -> str:
+        """当前串口：优先取下拉条目的设备名，手输文本时回退到文本。"""
+        device = self._serial_port_combo.currentData()
+        if device:
+            return str(device)
+        return self._serial_port_combo.currentText().strip()

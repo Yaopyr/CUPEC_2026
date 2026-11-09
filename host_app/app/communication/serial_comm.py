@@ -11,6 +11,14 @@ from app.communication.base import BaseComm, CommunicationError
 from app.utils.logger import logger
 
 
+def format_port_label(device: str, description: Optional[str]) -> str:
+    """串口下拉的显示文本：“设备名 — 描述”；无描述时只显示设备名。"""
+    desc = (description or "").strip()
+    if not desc or desc.lower() == "n/a":
+        return device
+    return f"{device} — {desc}"
+
+
 class SerialComm(BaseComm):
     BAUD_RATE = 115200
     READ_TIMEOUT = 0.05
@@ -253,6 +261,8 @@ class SerialComm(BaseComm):
             pass
 
     @staticmethod
-    def list_devices() -> list[str]:
+    def list_devices() -> list[tuple[str, str]]:
+        """返回 [(设备名, 显示文本)]；连接时仍只用设备名。"""
         ports = serial.tools.list_ports.comports()
-        return [p.device for p in sorted(ports)]
+        return [(p.device, format_port_label(p.device, p.description))
+                for p in sorted(ports)]
