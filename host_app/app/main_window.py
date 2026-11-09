@@ -458,13 +458,6 @@ class MainWindow(FluentWindow):
                 "继续扫描会在达到上限后丢失数据。请降低分辨率、缩小扫描范围，"
                 "或改用线扫描。")
             return
-        if repeat > 1 and cfg.z_mm < 1.0:
-            QMessageBox.warning(
-                self, "提离高度不足",
-                "多次扫描会在每轮前自动归零，而当前提离 z < 1mm，"
-                "归零时 X/Y 会水平拖动仍接触样品的探针。\n\n"
-                "请把提离设为 ≥1mm，或把扫描次数改为 1。")
-            return
         if total_seconds >= 3 * 3600:
             hours = total_seconds / 3600.0
             answer = QMessageBox.question(
@@ -498,22 +491,13 @@ class MainWindow(FluentWindow):
                 "探针归零路径上不会与样品/夹具干涉（z=0 时探针仍接触样品，归零可能拖拽）。",
             )
         else:
-            if cfg.z_mm < 1.0:
-                self._status_widget.show_message(
-                    "扫描启动 — 提离 <1mm，结束后不自动归零（请手动归零）")
-                notify_warning(
-                    self, "提离高度不足",
-                    "当前提离 z < 1mm，扫描结束后将跳过自动归零，"
-                    "避免归零时 X/Y 拖动仍接触样品的探针。\n"
-                    "扫描完成后请先抬高 Z，再手动点“归零”。")
-            else:
-                self._status_widget.show_message("扫描启动 — 完成后将自动归零")
-                notify_warning(
-                    self, "自动归零",
-                    "扫描完成后会自动归零。归零是三轴同时堵转搜索，X/Y 会水平移动；"
-                    "请确认提离高度 z 足够，探针归零路径上不会与样品/夹具干涉"
-                    "（z=0 时探针仍接触样品，归零可能拖拽）。",
-                )
+            self._status_widget.show_message("扫描启动 — 完成后将自动归零")
+            notify_warning(
+                self, "自动归零",
+                "扫描完成后会自动归零。归零是三轴同时堵转搜索，X/Y 会水平移动；"
+                "请确认提离高度 z 足够，探针归零路径上不会与样品/夹具干涉"
+                "（z=0 时探针仍接触样品，归零可能拖拽）。",
+            )
         self._begin_next_run()
 
     def _begin_next_run(self) -> None:
@@ -641,13 +625,6 @@ class MainWindow(FluentWindow):
         """整批最后一次扫描结束后自动归零。数据已归档，归零失败不影响导出。"""
         if not self._comm or not self._comm.is_connected:
             self._finalize_post_batch_home(False, "连接已断开，自动归零未执行")
-            return
-        # 提离不足时探针仍贴着样品，三轴同时归零会水平拖动探针；直接跳过
-        lift = self._batch_cfg.z_mm if self._batch_cfg is not None else 0.0
-        if lift < 1.0:
-            logger.info(f"Skip auto-home: lift z={lift:.1f}mm < 1mm")
-            self._finalize_post_batch_home(
-                False, f"提离 z={lift:.1f}mm < 1mm", skipped=True)
             return
 
         self._home_purpose = self._HOME_POST_BATCH

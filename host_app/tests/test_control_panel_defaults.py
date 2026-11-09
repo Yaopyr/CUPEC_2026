@@ -44,3 +44,27 @@ def test_protocol_defaults():
     assert c.res_x_mm == 0.1 and c.y1_mm == 130.0
     p = PlatformConfig()
     assert (p.y_min_mm, p.y_max_mm) == (0.0, 130.0)
+
+
+def test_valid_scan_params_emit_line_config(qapp):
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    emitted = []
+    cp.scan_start.connect(lambda cfg: emitted.append(cfg))
+    cp._scan_spins["y0"].setValue(0.0)
+    cp._scan_spins["y1"].setValue(130.0)
+    cp._on_start_scan()
+    assert len(emitted) == 1
+    assert emitted[0].cmd == "scan_line"
+
+
+def test_apply_config_sends_fixed_y_range(qapp):
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    emitted = []
+    cp.config_apply.connect(lambda cfg: emitted.append(cfg))
+    cp._on_apply_config()
+    assert len(emitted) == 1
+    assert (emitted[0].y_min_mm, emitted[0].y_max_mm) == (0.0, 130.0)

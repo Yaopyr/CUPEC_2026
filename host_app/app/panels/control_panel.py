@@ -423,6 +423,7 @@ class ControlPanel(QWidget):
             if x0 > x1:
                 errors.append("X 起点不能大于 X 终点")
         else:
+            # 沿 X 扫时 Y 是慢轴，y0 == y1 表示只扫一行（单行扫描），允许
             if x0 >= x1:
                 errors.append("X 起点必须小于终点")
             if y0 > y1:
