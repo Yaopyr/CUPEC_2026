@@ -72,7 +72,7 @@ class ButterflyData:
     segments: list[ButterflySegment]
     wave_y_mm: float
     wave_row: int              # -1 表示没有选中任何行
-    auto_selected: bool
+    auto_selected: bool        # 是否请求自动选线（自动选线失败时仍为 True）
     common_limit: float
     color_upper: float
     radius: float
@@ -110,25 +110,36 @@ def build_butterfly(result, y_mm: float | None = None,
     noise_bz = _finite_or_zero(getattr(f, "noise_bz", 0.0))
     k = _finite_or_zero(getattr(params, "threshold_k", 0.0))
     radius = max(0.0, k * max(noise_bx, noise_bz))
+    # 字段语义是"是否请求自动选线": 自动选线失败时仍保留 True
+    auto_selected = not _is_finite_number(y_mm)
 
     if bx_all.ndim == 1:
         bx_all = bx_all[None, :]
     if bz_all.ndim == 1:
         bz_all = bz_all[None, :]
     if bx_all.ndim != 2 or bx_all.shape != bz_all.shape:
-        return _empty_data(radius, k, "无有效数据：BX/BZ 形状不一致")
+        return _empty_data(
+            radius, k, "无有效数据：BX/BZ 形状不一致",
+            auto_selected=auto_selected)
     ny, nx = bx_all.shape
     if nx == 0 or ny == 0 or nx != x.size or ny != y.size:
-        return _empty_data(radius, k, "无有效数据：网格坐标与场数据尺寸不一致")
+        return _empty_data(
+            radius, k, "无有效数据：网格坐标与场数据尺寸不一致",
+            auto_selected=auto_selected)
     if nx < 3:
-        return _empty_data(radius, k, "无有效数据：扫描点不足 3 个")
+        return _empty_data(
+            radius, k, "无有效数据：扫描点不足 3 个",
+            auto_selected=auto_selected)
 
     valid_pairs = np.isfinite(bx_all) & np.isfinite(bz_all)
     if not bool(valid_pairs.any()):
-        return _empty_data(radius, k, "无有效数据：BX/BZ 没有同时有效的格点")
+        return _empty_data(
+            radius, k, "无有效数据：BX/BZ 没有同时有效的格点",
+            auto_selected=auto_selected)
     if int(valid_pairs.sum(axis=1).max()) < 3:
         return _empty_data(
-            radius, k, "无有效数据：没有一条扫描线包含 3 个以上有效点")
+            radius, k, "无有效数据：没有一条扫描线包含 3 个以上有效点",
+            auto_selected=auto_selected)
 
     spacing = _grid_spacing(x)
     smooth_win = _odd_window(smoothing_mm, spacing)
@@ -136,7 +147,6 @@ def build_butterfly(result, y_mm: float | None = None,
     min_distance = max(1, _round_half_up(min_peak_distance_mm / spacing))
     max_count = max(1, int(max_segments))
 
-    auto_selected = not _is_finite_number(y_mm)
     if auto_selected:
         row = _select_centerline(
             x, bx_all, bz_all, spacing, smooth_win, baseline_win,
@@ -145,7 +155,8 @@ def build_butterfly(result, y_mm: float | None = None,
         if row < 0:
             return _empty_data(
                 radius, k,
-                "未找到同时包含显著峰与稳定基准的扫描线（无显著峰或基准点不足）")
+                "未找到同时包含显著峰与稳定基准的扫描线（无显著峰或基准点不足）",
+                auto_selected=auto_selected)
         wave_y = float(y[row])
     else:
         row = int(np.argmin(np.abs(y - float(y_mm))))
@@ -314,19 +325,45 @@ def _fluctuation_score(bx: np.ndarray, bz: np.ndarray,
 
 
 def _prominence(score: np.ndarray, index: int) -> float:
-    """标准突出度: 左右各走到更高点或端点, 取两侧最低值中较大者。"""
+    """标准突出度: 左右各走到更高点或端点, 取两侧最低值中较大者。
+
+    走查时跳过非有限值(NaN), 否则 NaN 会让比较提前停止、突出度被错误归零。
+    """
     peak = score[index]
     left_min = peak
     j = index - 1
-    while j >= 0 and score[j] <= peak:
-        left_min = min(left_min, float(score[j]))
+    while j >= 0:
+        value = score[j]
+        if not math.isfinite(value):
+            j -= 1
+            continue
+        if value > peak:
+            break
+        left_min = min(left_min, float(value))
         j -= 1
     right_min = peak
     j = index + 1
-    while j < score.size and score[j] <= peak:
-        right_min = min(right_min, float(score[j]))
+    while j < score.size:
+        value = score[j]
+        if not math.isfinite(value):
+            j += 1
+            continue
+        if value > peak:
+            break
+        right_min = min(right_min, float(value))
         j += 1
     return float(peak - max(left_min, right_min))
+
+
+def _nearest_finite(score: np.ndarray, start: int, step: int) -> float | None:
+    """从 start 沿 step 方向找最近的有限值; 越界或全是非有限值时返回 None。"""
+    j = start
+    while 0 <= j < score.size:
+        value = score[j]
+        if math.isfinite(value):
+            return float(value)
+        j += step
+    return None
 
 
 def _find_peaks(score: np.ndarray, min_dist: int, min_height: float,
@@ -334,7 +371,8 @@ def _find_peaks(score: np.ndarray, min_dist: int, min_height: float,
                 ) -> tuple[np.ndarray, np.ndarray]:
     """MATLAB findpeaks 语义的简化实现, 返回(索引升序, 对应高度)。
 
-    - 候选: 内部局部极大且高度 >= min_height;
+    - 候选: 内部局部极大且高度 >= min_height; 相邻点非有限(NaN)时跳过,
+      改与最近的有限邻居比较, 避免 NaN 把峰误判掉;
     - 突出度: 标准定义, 且 >= min_prom;
     - 最小间距: 按高度降序贪心接受, 距离 < min_dist 的丢弃;
     - 数量: 只保留最高的 max_count 个, 最后按索引升序返回。
@@ -349,11 +387,16 @@ def _find_peaks(score: np.ndarray, min_dist: int, min_height: float,
     distance = max(1, int(min_dist))
     candidates: list[int] = []
     for i in range(1, n - 1):
-        if not math.isfinite(s[i]):
+        if not math.isfinite(s[i]) or s[i] < min_height:
             continue
-        if s[i] >= s[i - 1] and s[i] > s[i + 1] and s[i] >= min_height:
-            if _prominence(s, i) >= min_prom:
-                candidates.append(i)
+        left = _nearest_finite(s, i - 1, -1)
+        right = _nearest_finite(s, i + 1, 1)
+        if left is not None and s[i] < left:
+            continue
+        if right is not None and s[i] <= right:
+            continue
+        if _prominence(s, i) >= min_prom:
+            candidates.append(i)
     if not candidates:
         return empty_idx, empty_val
 

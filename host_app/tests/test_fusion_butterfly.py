@@ -13,6 +13,8 @@ import pytest
 from app.models.fusion_butterfly import (
     ButterflyData,
     _find_peaks,
+    _movmean_nan,
+    _prominence,
     build_butterfly,
 )
 
@@ -77,17 +79,20 @@ def test_two_peaks_split_at_midpoints():
 
 
 def test_local_baseline_is_first_six_mm_mean():
-    x, bx, bz = _two_peak_grid(ny=3)
+    x, _, _ = _two_peak_grid(ny=3)
+    # 基准恒为 3.0 Gs, 便于用独立常量断言局部基准的取值
+    bx = np.tile(
+        3.0 + _gaussian(x, 20.0, 10.0) + _gaussian(x, 60.0, 10.0), (3, 1))
+    bz = np.zeros_like(bx)
     data = build_butterfly(_stub(bx, bz, x=x))
-    row = data.wave_row
 
+    assert len(data.segments) == 2
     for segment in data.segments:
-        baseline_end = min(segment.start_mm + 6.0, segment.end_mm)
-        mask = (x >= segment.start_mm) & (x < baseline_end)
-        assert segment.origin_bx == pytest.approx(bx[row, mask].mean())
-        # 段首 6 个采样点即基准区间, 相对量均值应为 0
-        assert segment.rel_bx[:6].mean() == pytest.approx(0.0, abs=1e-9)
-        assert segment.rel_bz[:6].mean() == pytest.approx(0.0, abs=1e-9)
+        assert segment.origin_bx == pytest.approx(3.0, abs=1e-6)
+        assert segment.origin_bz == pytest.approx(0.0, abs=1e-9)
+        # 段首 6 mm 即基准区间, 相对量应全为 0
+        np.testing.assert_allclose(segment.rel_bx[:6], 0.0, atol=1e-6)
+        np.testing.assert_allclose(segment.rel_bz[:6], 0.0, atol=1e-9)
 
 
 def test_segment_fields_are_consistent():
@@ -100,9 +105,14 @@ def test_segment_fields_are_consistent():
         np.testing.assert_allclose(
             segment.magnitude,
             np.hypot(segment.rel_bx, segment.rel_bz))
-        assert segment.label == (
-            f"伤{segment.index}：X = {segment.start_mm:.1f}-"
-            f"{segment.end_mm:.1f} mm")
+
+    first, second = data.segments
+    assert "伤1" in first.label
+    assert "0.0" in first.label
+    assert "40.0" in first.label
+    assert "伤2" in second.label
+    assert "40.0" in second.label
+    assert "79.0" in second.label
 
 
 # ==================== 选线 ====================
@@ -142,6 +152,7 @@ def test_no_peaks_returns_empty_with_note():
 
     assert data.segments == []
     assert data.wave_row == -1
+    assert data.auto_selected is True      # 请求自动, 失败也不回退成手动
     assert "峰" in data.note
     assert data.common_limit == pytest.approx(1.0)
     assert data.color_upper == pytest.approx(1.0)
@@ -154,6 +165,7 @@ def test_missing_bx_returns_empty_with_note():
 
     assert data.segments == []
     assert data.wave_row == -1
+    assert data.auto_selected is True
     assert "无有效" in data.note
 
 
@@ -163,6 +175,7 @@ def test_missing_bz_returns_empty_with_note():
     data = build_butterfly(_stub(bx, bz, x=np.arange(80, dtype=float)))
 
     assert data.segments == []
+    assert data.auto_selected is True
     assert "无有效" in data.note
 
 
@@ -178,8 +191,10 @@ def test_short_scan_does_not_raise():
     assert isinstance(auto, ButterflyData)
     # 3 点不足以凑够 10 个基准点, 自动选线应放弃而不是抛异常
     assert auto.wave_row == -1
+    assert auto.auto_selected is True
     assert isinstance(manual, ButterflyData)
     assert manual.wave_row == 0
+    assert manual.auto_selected is False
 
 
 def test_insufficient_baseline_returns_empty_with_note():
@@ -194,6 +209,7 @@ def test_insufficient_baseline_returns_empty_with_note():
         min_peak_height_sigma=1.0, min_peak_prominence_sigma=0.5)
 
     assert data.segments == []
+    assert data.auto_selected is False
     assert "基准" in data.note
     assert "伤1" in data.note
 
@@ -204,13 +220,9 @@ def test_common_limit_and_color_upper():
     x, bx, bz = _two_peak_grid(ny=3)
     data = build_butterfly(_stub(bx, bz, x=x))
 
-    max_abs = max(
-        max(np.max(np.abs(s.rel_bx)), np.max(np.abs(s.rel_bz)))
-        for s in data.segments)
-    max_mag = max(np.max(s.magnitude) for s in data.segments)
-
-    assert data.common_limit == pytest.approx(1.1 * max_abs)
-    assert data.color_upper == pytest.approx(max_mag)
+    # 两个峰幅值均为 10 Gs、基准为 0 → 独立期望值
+    assert data.common_limit == pytest.approx(1.1 * 10.0)
+    assert data.color_upper == pytest.approx(10.0)
 
 
 def test_radius_uses_larger_noise_scale():
@@ -242,6 +254,38 @@ def test_find_peaks_max_count_keeps_tallest():
         score, min_dist=1, min_height=1.0, min_prom=0.5, max_count=1)
 
     np.testing.assert_array_equal(indices, [7])
+
+
+def test_find_peaks_prominence_filters_shoulder():
+    # 高峰(10)旁的矮峰(6)突出度只有 6, 阈值 7 应把它滤掉
+    score = np.array([0.0, 10.0, 0.0, 0.0, 6.0, 0.0])
+    indices, _ = _find_peaks(
+        score, min_dist=1, min_height=1.0, min_prom=7.0, max_count=10)
+
+    np.testing.assert_array_equal(indices, [1])
+
+
+@pytest.mark.parametrize("score, peak_index", [
+    (np.array([0.0, 5.0, np.nan, 0.0, 0.0, 0.0]), 1),
+    (np.array([0.0, 0.0, np.nan, 5.0, 0.0, 0.0]), 3),
+])
+def test_find_peaks_keeps_peak_adjacent_to_nan(score, peak_index):
+    """NaN 不是"更高点": 峰紧邻 NaN 时仍应被检出, 突出度为正。"""
+    indices, heights = _find_peaks(
+        score, min_dist=1, min_height=1.0, min_prom=1.0, max_count=10)
+
+    np.testing.assert_array_equal(indices, [peak_index])
+    np.testing.assert_allclose(heights, [5.0])
+    # 两侧各走到端点, 最低值均为 0
+    assert _prominence(score, peak_index) == pytest.approx(5.0)
+
+
+def test_movmean_nan_uses_valid_values_only():
+    # 窗口 3、居中、边界收缩; NaN 不计入分母
+    values = np.array([1.0, 2.0, np.nan, 4.0, 5.0])
+    smoothed = _movmean_nan(values, 3)
+
+    np.testing.assert_allclose(smoothed, [1.5, 1.5, 3.0, 4.5, 4.5])
 
 
 def test_max_segments_caps_number_of_segments():
