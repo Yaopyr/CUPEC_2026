@@ -1,15 +1,18 @@
-"""蝶形轨迹数据构建（纯 numpy + stdlib，无 Qt）。
+"""蝶形轨迹数据构建（v2：单条中心线 + 按峰分段 + 每段局部基准）。
 
 口径（不要过度解读）:
-  - 每条曲线取一条扫描行(沿 X)或扫描列(沿 Y)的 (BX_corr-BX0, BZ_corr-BZ0)
-    轨迹; 行与行之间不连线, 只用于展示, 不参与检测与阈值判定。
-  - BX0/BZ0 取全图对应通道有效值的中位数, 只消掉基线偏移, 不改幅值,
-    也不等同于零场标定。
+  - 只取一条中心扫描线（自动选基准噪声最小的一行，或按 Y 手动指定），
+    不再把全部扫描行叠加到一张图里。
+  - 按 |B| 相对局部基准的起伏峰把扫描线切成若干段；分段边界取相邻峰的
+    中点, 不是缺陷边界, 段的起止也不代表裂纹范围。
+  - 每段以段首 baseline_length_mm 内 BX/BZ 的均值作为该段局部基准
+    (BX0/BZ0), 只消掉本段基线偏移, 不改幅值, 也不等同于零场标定。
   - 阈值圆半径 R = k × max(noise_bx, noise_bz), k 取自 result.params.threshold_k,
-    噪声为 1.4826×MAD; 圆只表示噪声尺度, 不是裂纹边界。
-  - 环的形态/大小只能定性参考, 不得据此反演裂纹长度/深度。
-  - 沿 Y 扫描时 BX 与扫描方向垂直, 环可能不闭合, 这是测量几何决定的,
-    不是缺陷特征。
+    噪声取 features 的全图噪声(1.4826×MAD); 圆只表示噪声尺度, 不是裂纹边界。
+  - 环的形态/大小只能定性参考, 不得据此反演裂纹长度/深度; 沿 Y 扫描时
+    BX 与扫描方向垂直, 环可能不闭合, 这是测量几何决定的, 不是缺陷特征。
+  - 模型层不抛异常: 无有效数据 / 无显著峰 / 某段基准不足时返回空 segments
+    并用 note 说明原因, 由视图层显示提示。
 
 模块自检: PYTHONPATH=host_app python -c "import app.models.fusion_butterfly"
 """
@@ -21,146 +24,195 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# 单条曲线的点数上限与曲线条数上限的默认值
-DEFAULT_MAX_CURVES = 60
-DEFAULT_MAX_POINTS = 400
+# 算法默认参数（与参考脚本 plot_butterfly_no_noise.m 一致）
+DEFAULT_SMOOTHING_MM = 2.0
+DEFAULT_BASELINE_WINDOW_MM = 25.0
+DEFAULT_MIN_PEAK_DISTANCE_MM = 20.0
+DEFAULT_MIN_PEAK_HEIGHT_SIGMA = 2.5
+DEFAULT_MIN_PEAK_PROMINENCE_SIGMA = 1.5
+DEFAULT_MAX_SEGMENTS = 6
+DEFAULT_BASELINE_LENGTH_MM = 6.0
+
+# 鲁棒标准差的数值下限, 避免平坦段除零
+_MIN_SIGMA = 1e-12
+# 自动选线时判定"基准点"的 score 阈值
+_BASELINE_SCORE_THRESHOLD = 1.0
+# 统一坐标范围/色标上限无有效值时的兜底
+_FALLBACK_RANGE = 1.0
+
+_COMMON_NOTE = (
+    "分段边界取相邻峰中点，不是缺陷边界；"
+    "环只能定性参考，不能反演裂纹长度/深度；"
+    "沿 Y 扫描时环可能不闭合")
 
 
 # ==================== 数据结构 ====================
 
 @dataclass
-class ButterflyCurve:
-    """一条扫描行/列的蝶形轨迹; axis_mm/bx/bz 三者等长且同索引。
+class ButterflySegment:
+    """一段扫描线的蝶形轨迹；各数组等长且同索引。"""
 
-    coord_mm 是固定坐标(沿 X 时为 Y, 沿 Y 时为 X), 用于区分不同曲线。
-    """
-
-    coord_mm: float
-    axis_mm: np.ndarray
-    bx: np.ndarray
-    bz: np.ndarray
-    hotspot_ids: tuple[int, ...]
-
-    @property
-    def has_hotspot(self) -> bool:
-        """该行/列是否落有热点; 抽稀时据此保留曲线。"""
-        return bool(self.hotspot_ids)
+    index: int                 # 1-based
+    start_mm: float
+    end_mm: float
+    x_mm: np.ndarray
+    rel_bx: np.ndarray
+    rel_bz: np.ndarray
+    magnitude: np.ndarray      # hypot(rel_bx, rel_bz)
+    origin_bx: float
+    origin_bz: float
+    peak_x_mm: float
+    label: str                 # "伤1：X = 0.0-40.0 mm"
 
 
 @dataclass
 class ButterflyData:
-    """蝶形图所需的全部数据与说明文案; 视图层只读不改。"""
+    """蝶形图所需的全部数据与说明文案；视图层只读不改。"""
 
-    curves: list[ButterflyCurve]
-    bx0: float
-    bz0: float
+    segments: list[ButterflySegment]
+    wave_y_mm: float
+    wave_row: int              # -1 表示没有选中任何行
+    auto_selected: bool
+    common_limit: float
+    color_upper: float
     radius: float
     k: float
-    noise_bx: float
-    noise_bz: float
-    along_x: bool
-    n_total: int
-    n_drawn: int
-    n_outside: int
     note: str
 
 
-# ==================== 构建 ====================
+# ==================== 构建入口 ====================
 
-def build_butterfly(result, along_x: bool = True,
-                    max_curves: int = DEFAULT_MAX_CURVES,
-                    max_points: int = DEFAULT_MAX_POINTS) -> ButterflyData:
-    """按扫描方向把 (BX-BX0, BZ-BZ0) 组织成蝶形轨迹。
+def build_butterfly(result, y_mm: float | None = None,
+                    smoothing_mm: float = DEFAULT_SMOOTHING_MM,
+                    baseline_window_mm: float = DEFAULT_BASELINE_WINDOW_MM,
+                    min_peak_distance_mm: float = DEFAULT_MIN_PEAK_DISTANCE_MM,
+                    min_peak_height_sigma: float = DEFAULT_MIN_PEAK_HEIGHT_SIGMA,
+                    min_peak_prominence_sigma: float = (
+                        DEFAULT_MIN_PEAK_PROMINENCE_SIGMA),
+                    max_segments: int = DEFAULT_MAX_SEGMENTS,
+                    baseline_length_mm: float = (
+                        DEFAULT_BASELINE_LENGTH_MM)) -> ButterflyData:
+    """按单条中心线构建分段蝶形轨迹。
 
-    result 只需具备 grid.x/grid.y、features.bx_corr/bz_corr/noise_bx/noise_bz、
-    params.threshold_k 与 hotspots[*].cells, 因此不反向依赖融合页。
-    返回副本, 调用方改绘图数据不会影响融合结果。
+    result 只需具备 grid.x/grid.y、features.bx_corr/bz_corr/noise_bx/noise_bz
+    与 params.threshold_k, 因此不反向依赖融合页。
+    y_mm 为 None/NaN 时自动选线, 否则取最近的一行。
     """
     g = result.grid
     f = result.features
+    params = getattr(result, "params", None)
+    x = np.asarray(getattr(g, "x", []), dtype=np.float64).ravel()
+    y = np.asarray(getattr(g, "y", []), dtype=np.float64).ravel()
     bx_all = np.asarray(f.bx_corr, dtype=np.float64)
     bz_all = np.asarray(f.bz_corr, dtype=np.float64)
-    x = np.asarray(g.x, dtype=np.float64)
-    y = np.asarray(g.y, dtype=np.float64)
-    ny, nx = bz_all.shape
 
     noise_bx = _finite_or_zero(getattr(f, "noise_bx", 0.0))
     noise_bz = _finite_or_zero(getattr(f, "noise_bz", 0.0))
-    k = _finite_or_zero(getattr(result.params, "threshold_k", 0.0))
+    k = _finite_or_zero(getattr(params, "threshold_k", 0.0))
     radius = max(0.0, k * max(noise_bx, noise_bz))
 
-    bx0 = _nanmedian(bx_all)
-    bz0 = _nanmedian(bz_all)
+    if bx_all.ndim == 1:
+        bx_all = bx_all[None, :]
+    if bz_all.ndim == 1:
+        bz_all = bz_all[None, :]
+    if bx_all.ndim != 2 or bx_all.shape != bz_all.shape:
+        return _empty_data(radius, k, "无有效数据：BX/BZ 形状不一致")
+    ny, nx = bx_all.shape
+    if nx == 0 or ny == 0 or nx != x.size or ny != y.size:
+        return _empty_data(radius, k, "无有效数据：网格坐标与场数据尺寸不一致")
+    if nx < 3:
+        return _empty_data(radius, k, "无有效数据：扫描点不足 3 个")
 
-    n_total = ny if along_x else nx
-    direction_note = (
-        "沿 X 扫描：轨迹横轴为 X、固定坐标为 Y；BX 与扫描方向平行"
-        if along_x else
-        "沿 Y 扫描：轨迹横轴为 Y、固定坐标为 X；BX 与扫描方向垂直，环可能不闭合")
-    common_note = "环只能定性参考，不能据此反演裂纹长度/深度"
+    valid_pairs = np.isfinite(bx_all) & np.isfinite(bz_all)
+    if not bool(valid_pairs.any()):
+        return _empty_data(radius, k, "无有效数据：BX/BZ 没有同时有效的格点")
+    if int(valid_pairs.sum(axis=1).max()) < 3:
+        return _empty_data(
+            radius, k, "无有效数据：没有一条扫描线包含 3 个以上有效点")
 
-    # 只有 BX/BZ 同时有限的格点才参与轨迹与越界统计
-    valid = np.isfinite(bx_all) & np.isfinite(bz_all)
-    if not bool(valid.any()):
-        return ButterflyData(
-            curves=[], bx0=bx0, bz0=bz0, radius=radius, k=k,
-            noise_bx=noise_bx, noise_bz=noise_bz, along_x=along_x,
-            n_total=n_total, n_drawn=0, n_outside=0,
-            note="；".join([
-                direction_note,
-                "无有效数据：BX/BZ 没有同时有效的格点，无法构建蝶形轨迹",
-                common_note,
-                *_radius_note(radius),
-            ]),
-        )
+    spacing = _grid_spacing(x)
+    smooth_win = _odd_window(smoothing_mm, spacing)
+    baseline_win = _odd_window(baseline_window_mm, spacing)
+    min_distance = max(1, _round_half_up(min_peak_distance_mm / spacing))
+    max_count = max(1, int(max_segments))
 
-    # 越界统计用全部有效格点, 与抽稀无关
-    dbx = bx_all[valid] - bx0
-    dbz = bz_all[valid] - bz0
-    n_outside = int(np.count_nonzero(np.hypot(dbx, dbz) > radius))
+    auto_selected = not _is_finite_number(y_mm)
+    if auto_selected:
+        row = _select_centerline(
+            x, bx_all, bz_all, spacing, smooth_win, baseline_win,
+            min_distance, min_peak_height_sigma,
+            min_peak_prominence_sigma, max_count)
+        if row < 0:
+            return _empty_data(
+                radius, k,
+                "未找到同时包含显著峰与稳定基准的扫描线（无显著峰或基准点不足）")
+        wave_y = float(y[row])
+    else:
+        row = int(np.argmin(np.abs(y - float(y_mm))))
+        wave_y = float(y[row])
 
-    row_ids, col_ids = _hotspot_index(result)
-    id_map = row_ids if along_x else col_ids
-    keep = sorted(i for i in id_map if 0 <= i < n_total)
-    selected = _select_curve_indices(n_total, max_curves, keep)
+    bx_row = bx_all[row]
+    bz_row = bz_all[row]
+    if int(np.count_nonzero(
+            np.isfinite(bx_row) & np.isfinite(bz_row))) < 3:
+        return _empty_data(
+            radius, k, "无有效数据：所选扫描线有效点不足 3 个",
+            wave_y=wave_y, wave_row=row, auto_selected=auto_selected)
 
-    axis_all = x if along_x else y
-    point_idx = _point_indices(axis_all.size, max_points)
+    score = _fluctuation_score(bx_row, bz_row, smooth_win, baseline_win)
+    peak_indices, _ = _find_peaks(
+        score, min_distance, min_peak_height_sigma,
+        min_peak_prominence_sigma, max_count)
+    if peak_indices.size == 0:
+        return _empty_data(
+            radius, k, "未识别到显著磁场波动（无显著峰）",
+            wave_y=wave_y, wave_row=row, auto_selected=auto_selected)
 
-    curves: list[ButterflyCurve] = []
-    for idx in selected:
-        if along_x:
-            raw_bx = bx_all[idx, :]
-            raw_bz = bz_all[idx, :]
-            coord = float(y[idx])
-        else:
-            raw_bx = bx_all[:, idx]
-            raw_bz = bz_all[:, idx]
-            coord = float(x[idx])
-        curves.append(ButterflyCurve(
-            coord_mm=coord,
-            axis_mm=axis_all[point_idx].copy(),
-            bx=(raw_bx - bx0)[point_idx].copy(),
-            bz=(raw_bz - bz0)[point_idx].copy(),
-            hotspot_ids=tuple(sorted(id_map.get(idx, ()))),
-        ))
+    segments, error = _build_segments(
+        x, bx_row, bz_row, peak_indices, baseline_length_mm)
+    if segments is None:
+        return _empty_data(
+            radius, k, error or "分段失败",
+            wave_y=wave_y, wave_row=row, auto_selected=auto_selected)
 
-    n_drawn = len(curves)
+    mode = "自动选择" if auto_selected else "手动指定"
+    note = (
+        f"中心线 Y = {wave_y:.1f} mm（{mode}）；"
+        f"分段边界取相邻峰中点，不是缺陷边界；"
+        f"每段基准取段首 {baseline_length_mm:.1f} mm 均值；"
+        "环只能定性参考，不能反演裂纹长度/深度；"
+        "沿 Y 扫描时环可能不闭合")
     return ButterflyData(
-        curves=curves, bx0=bx0, bz0=bz0, radius=radius, k=k,
-        noise_bx=noise_bx, noise_bz=noise_bz, along_x=along_x,
-        n_total=n_total, n_drawn=n_drawn, n_outside=n_outside,
-        # 数值口径（BX0/BZ0/R/k、轨迹条数与出圈点数）由视图信息条单独展示,
-        # 这里只保留方向说明、定性口径与半径异常提示, 避免重复三遍。
-        note="；".join([
-            direction_note,
-            common_note,
-            *_radius_note(radius),
-        ]),
+        segments=segments,
+        wave_y_mm=wave_y,
+        wave_row=row,
+        auto_selected=auto_selected,
+        common_limit=_common_limit(segments),
+        color_upper=_color_upper(segments),
+        radius=radius,
+        k=k,
+        note=note,
     )
 
 
 # ==================== 内部工具 ====================
+
+def _empty_data(radius: float, k: float, reason: str, *,
+                wave_y: float = math.nan, wave_row: int = -1,
+                auto_selected: bool = False) -> ButterflyData:
+    """空结果：统一范围退到 1.0, note 附带固定口径。"""
+    return ButterflyData(
+        segments=[],
+        wave_y_mm=wave_y,
+        wave_row=wave_row,
+        auto_selected=auto_selected,
+        common_limit=_FALLBACK_RANGE,
+        color_upper=_FALLBACK_RANGE,
+        radius=radius,
+        k=k,
+        note=f"{reason}；{_COMMON_NOTE}",
+    )
+
 
 def _finite_or_zero(value) -> float:
     """非有限值(含 None/字符串)一律按 0 处理, 避免 NaN 传进半径与文案。"""
@@ -171,74 +223,266 @@ def _finite_or_zero(value) -> float:
     return v if math.isfinite(v) else 0.0
 
 
-def _nanmedian(values: np.ndarray) -> float:
-    """有限值中位数; 没有有限值时返回 0.0(不告警)。"""
-    vals = np.asarray(values, dtype=np.float64)
-    vals = vals[np.isfinite(vals)]
-    return float(np.median(vals)) if vals.size else 0.0
+def _is_finite_number(value) -> bool:
+    """None/NaN/非数值都视为"未指定"。"""
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
 
 
-def _hotspot_index(result) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
-    """把热点 cells 归到行/列索引上, 返回 (行 → 热点编号, 列 → 热点编号)。"""
-    row_ids: dict[int, set[int]] = {}
-    col_ids: dict[int, set[int]] = {}
-    for h in getattr(result, "hotspots", None) or []:
-        try:
-            hid = int(h.id)
-        except (TypeError, ValueError):
-            continue
-        for cell in getattr(h, "cells", None) or []:
-            if len(cell) < 2:
-                continue
-            r, c = int(cell[0]), int(cell[1])
-            row_ids.setdefault(r, set()).add(hid)
-            col_ids.setdefault(c, set()).add(hid)
-    return row_ids, col_ids
+def _round_half_up(value: float) -> int:
+    """MATLAB round 的半数远离零语义(避免 Python 银行家舍入)。"""
+    if not math.isfinite(value):
+        return 1
+    return int(math.floor(value + 0.5))
 
 
-def _select_curve_indices(total: int, max_curves: int,
-                          keep: list[int]) -> list[int]:
-    """按步长抽稀行/列索引; 含热点的行/列一律保留, 结果按原始顺序。
+def _grid_spacing(x: np.ndarray) -> float:
+    """扫描步距: 相邻点间距的中位数; 无法确定时退回 1 mm。"""
+    if x.size < 2:
+        return 1.0
+    diffs = np.diff(x)
+    diffs = diffs[np.isfinite(diffs) & (diffs > 0)]
+    if diffs.size == 0:
+        return 1.0
+    return float(np.median(diffs))
 
-    超上限时从尾部裁掉非热点索引, 热点数本身超过上限则全部保留。
-    """
-    if total <= 0:
-        return []
-    limit = max(1, int(max_curves))
-    if total <= limit:
-        return list(range(total))
-    stride = max(1, math.ceil(total / limit))
-    idx = list(range(0, total, stride))
-    if idx[-1] != total - 1:
-        idx.append(total - 1)
-    keep_set = set(keep)
-    out = sorted(set(idx) | keep_set)
-    while len(out) > limit:
-        for pos in range(len(out) - 1, -1, -1):
-            if out[pos] not in keep_set:
-                out.pop(pos)
-                break
-        else:
-            break
+
+def _odd_window(length_mm: float, spacing_mm: float) -> int:
+    """把长度(mm)换成奇数采样窗口, 至少 3。"""
+    ratio = length_mm / spacing_mm if spacing_mm > 0 else 3.0
+    samples = max(3, _round_half_up(ratio))
+    if samples % 2 == 0:
+        samples += 1
+    return samples
+
+
+def _movmean_nan(values: np.ndarray, window: int) -> np.ndarray:
+    """NaN 感知的居中滑动平均(cumsum + 有效计数, 边界自动收缩)。"""
+    v = np.asarray(values, dtype=np.float64).ravel()
+    n = v.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    if n == 0:
+        return out
+    win = max(3, int(window))
+    if win % 2 == 0:
+        win += 1
+    valid = np.isfinite(v)
+    filled = np.where(valid, v, 0.0)
+    sums = np.concatenate(([0.0], np.cumsum(filled)))
+    counts = np.concatenate(([0], np.cumsum(valid.astype(np.int64))))
+    radius = (win - 1) // 2
+    idx = np.arange(n)
+    lo = np.maximum(0, idx - radius)
+    hi = np.minimum(n, idx + radius + 1)
+    total = sums[hi] - sums[lo]
+    count = counts[hi] - counts[lo]
+    np.divide(total, count, out=out, where=count > 0)
     return out
 
 
-def _point_indices(n: int, max_points: int) -> np.ndarray:
-    """等步长抽稀点索引; 末点未包含时追加, 保证轨迹收尾不被截断。"""
-    if n <= 0:
-        return np.empty(0, dtype=np.int64)
-    limit = max(1, int(max_points))
-    if n <= limit:
-        return np.arange(n, dtype=np.int64)
-    stride = max(1, math.ceil(n / limit))
-    idx = list(range(0, n, stride))
-    if idx[-1] != n - 1:
-        idx.append(n - 1)
-    return np.asarray(idx, dtype=np.int64)
+def _nanmedian(values: np.ndarray) -> float:
+    """有限值中位数; 没有有限值时返回 NaN。"""
+    vals = np.asarray(values, dtype=np.float64).ravel()
+    vals = vals[np.isfinite(vals)]
+    return float(np.median(vals)) if vals.size else math.nan
 
 
-def _radius_note(radius: float) -> list[str]:
-    """半径不可用时的提示; 可用时返回空列表。"""
-    if radius > 0.0:
-        return []
-    return ["噪声尺度为 0，阈值圆不可用"]
+def _mad(values: np.ndarray) -> float:
+    """有限值的中位绝对偏差; 没有有限值时返回 0。"""
+    vals = np.asarray(values, dtype=np.float64).ravel()
+    vals = vals[np.isfinite(vals)]
+    if vals.size == 0:
+        return 0.0
+    center = np.median(vals)
+    return float(np.median(np.abs(vals - center)))
+
+
+def _fluctuation_score(bx: np.ndarray, bz: np.ndarray,
+                       smooth_win: int, baseline_win: int) -> np.ndarray:
+    """|B| 相对局部基准的鲁棒 z 分数, 用于找显著起伏峰。"""
+    magnitude = np.hypot(bx, bz)
+    smoothed = _movmean_nan(magnitude, smooth_win)
+    baseline = _movmean_nan(smoothed, baseline_win)
+    fluctuation = smoothed - baseline
+    center = _nanmedian(fluctuation)
+    sigma = 1.4826 * _mad(fluctuation)
+    if not math.isfinite(sigma) or sigma < _MIN_SIGMA:
+        sigma = _MIN_SIGMA
+    return np.abs(fluctuation - center) / sigma
+
+
+def _prominence(score: np.ndarray, index: int) -> float:
+    """标准突出度: 左右各走到更高点或端点, 取两侧最低值中较大者。"""
+    peak = score[index]
+    left_min = peak
+    j = index - 1
+    while j >= 0 and score[j] <= peak:
+        left_min = min(left_min, float(score[j]))
+        j -= 1
+    right_min = peak
+    j = index + 1
+    while j < score.size and score[j] <= peak:
+        right_min = min(right_min, float(score[j]))
+        j += 1
+    return float(peak - max(left_min, right_min))
+
+
+def _find_peaks(score: np.ndarray, min_dist: int, min_height: float,
+                min_prom: float, max_count: int
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """MATLAB findpeaks 语义的简化实现, 返回(索引升序, 对应高度)。
+
+    - 候选: 内部局部极大且高度 >= min_height;
+    - 突出度: 标准定义, 且 >= min_prom;
+    - 最小间距: 按高度降序贪心接受, 距离 < min_dist 的丢弃;
+    - 数量: 只保留最高的 max_count 个, 最后按索引升序返回。
+    """
+    s = np.asarray(score, dtype=np.float64).ravel()
+    n = s.size
+    empty_idx = np.empty(0, dtype=np.int64)
+    empty_val = np.empty(0, dtype=np.float64)
+    if n < 3 or max_count <= 0:
+        return empty_idx, empty_val
+
+    distance = max(1, int(min_dist))
+    candidates: list[int] = []
+    for i in range(1, n - 1):
+        if not math.isfinite(s[i]):
+            continue
+        if s[i] >= s[i - 1] and s[i] > s[i + 1] and s[i] >= min_height:
+            if _prominence(s, i) >= min_prom:
+                candidates.append(i)
+    if not candidates:
+        return empty_idx, empty_val
+
+    heights = s[np.asarray(candidates, dtype=np.int64)]
+    order = np.argsort(-heights, kind="stable")
+    accepted: list[int] = []
+    for pos in order:
+        idx = candidates[int(pos)]
+        if all(abs(idx - other) >= distance for other in accepted):
+            accepted.append(idx)
+            if len(accepted) >= max_count:
+                break
+    accepted.sort()
+    indices = np.asarray(accepted, dtype=np.int64)
+    return indices, s[indices]
+
+
+def _select_centerline(x: np.ndarray, bx_all: np.ndarray, bz_all: np.ndarray,
+                       spacing: float, smooth_win: int, baseline_win: int,
+                       min_distance: int, min_height: float, min_prom: float,
+                       max_count: int) -> int:
+    """逐行找峰并比较基准噪声, 返回基准噪声最小的行号; 无候选返回 -1。"""
+    nx = x.size
+    min_baseline_points = max(10, _round_half_up(0.10 * nx))
+    best_row = -1
+    best_noise = math.inf
+    for row in range(bx_all.shape[0]):
+        bx = bx_all[row]
+        bz = bz_all[row]
+        if int(np.count_nonzero(np.isfinite(bx) & np.isfinite(bz))) < 3:
+            continue
+        score = _fluctuation_score(bx, bz, smooth_win, baseline_win)
+        peaks, _ = _find_peaks(
+            score, min_distance, min_height, min_prom, max_count)
+        if peaks.size == 0:
+            continue
+        baseline_mask = np.isfinite(score) & (score <= _BASELINE_SCORE_THRESHOLD)
+        if int(np.count_nonzero(baseline_mask)) < min_baseline_points:
+            continue
+        baseline_bx = bx[baseline_mask]
+        baseline_bz = bz[baseline_mask]
+        baseline_bx = baseline_bx[np.isfinite(baseline_bx)]
+        baseline_bz = baseline_bz[np.isfinite(baseline_bz)]
+        if baseline_bx.size == 0 or baseline_bz.size == 0:
+            continue
+        noise = math.hypot(1.4826 * _mad(baseline_bx),
+                           1.4826 * _mad(baseline_bz))
+        if noise < best_noise:
+            best_noise = noise
+            best_row = row
+    return best_row
+
+
+def _build_segments(x: np.ndarray, bx: np.ndarray, bz: np.ndarray,
+                    peak_indices: np.ndarray, baseline_length_mm: float
+                    ) -> tuple[list[ButterflySegment] | None, str | None]:
+    """按相邻峰中点切段, 每段用段首 baseline_length_mm 的均值做局部基准。
+
+    返回 (segments, None) 或 (None, 失败原因); 不抛异常。
+    """
+    peak_x = x[peak_indices]
+    count = int(peak_indices.size)
+    x_min = float(np.min(x))
+    x_max = float(np.max(x))
+    segments: list[ButterflySegment] = []
+
+    for order in range(count):
+        start = x_min if order == 0 else 0.5 * (peak_x[order - 1] + peak_x[order])
+        end = x_max if order == count - 1 else 0.5 * (peak_x[order] + peak_x[order + 1])
+        if order < count - 1:
+            mask = (x >= start) & (x < end)
+        else:
+            mask = (x >= start) & (x <= end)
+
+        baseline_end = min(start + baseline_length_mm, end)
+        baseline_mask = (x >= start) & (x < baseline_end)
+        base_bx = bx[baseline_mask]
+        base_bz = bz[baseline_mask]
+        base_bx = base_bx[np.isfinite(base_bx)]
+        base_bz = base_bz[np.isfinite(base_bz)]
+        if base_bx.size < 2 or base_bz.size < 2:
+            return None, (
+                f"伤{order + 1} 的前 {baseline_length_mm:.1f} mm "
+                "基准段数据不足（有效点少于 2 个）")
+
+        origin_bx = float(np.mean(base_bx))
+        origin_bz = float(np.mean(base_bz))
+        seg_x = x[mask]
+        if seg_x.size == 0:
+            return None, f"伤{order + 1} 的扫描段为空，无法构建蝶形轨迹"
+        rel_bx = bx[mask] - origin_bx
+        rel_bz = bz[mask] - origin_bz
+        segments.append(ButterflySegment(
+            index=order + 1,
+            start_mm=float(start),
+            end_mm=float(end),
+            x_mm=seg_x.copy(),
+            rel_bx=rel_bx,
+            rel_bz=rel_bz,
+            magnitude=np.hypot(rel_bx, rel_bz),
+            origin_bx=origin_bx,
+            origin_bz=origin_bz,
+            peak_x_mm=float(peak_x[order]),
+            label=f"伤{order + 1}：X = {start:.1f}-{end:.1f} mm",
+        ))
+    return segments, None
+
+
+def _common_limit(segments: list[ButterflySegment]) -> float:
+    """统一坐标范围: 1.1 × 全段 |rel_bx|/|rel_bz| 的最大有限值。"""
+    arrays = []
+    for segment in segments:
+        arrays.append(np.abs(segment.rel_bx))
+        arrays.append(np.abs(segment.rel_bz))
+    if not arrays:
+        return _FALLBACK_RANGE
+    values = np.concatenate(arrays)
+    values = values[np.isfinite(values)]
+    if values.size == 0 or float(values.max()) <= 0.0:
+        return _FALLBACK_RANGE
+    return float(1.1 * values.max())
+
+
+def _color_upper(segments: list[ButterflySegment]) -> float:
+    """色标上限: 全段 |B| 的最大有限值。"""
+    if not segments:
+        return _FALLBACK_RANGE
+    values = np.concatenate([segment.magnitude for segment in segments])
+    values = values[np.isfinite(values)]
+    if values.size == 0 or float(values.max()) <= 0.0:
+        return _FALLBACK_RANGE
+    return float(values.max())
