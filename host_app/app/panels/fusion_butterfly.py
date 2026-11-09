@@ -434,6 +434,7 @@ class FusionButterflyView(QWidget):
         else:
             # 自动选线失败时 wave_y_mm 是 NaN，不能把 "nan" 显示给用户
             lines = [f"中心线 Y=—（{mode}）"]
+        lines.append(f"R={data.radius:.4g} Gs（k={data.k:.3g}）")
         lines.append(f"共 {len(data.segments)} 段")
         for segment in data.segments:
             lines.append(

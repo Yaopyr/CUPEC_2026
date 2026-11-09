@@ -12,6 +12,7 @@ import pytest
 
 from app.models.fusion_butterfly import (
     ButterflyData,
+    _COMMON_NOTE,
     _find_peaks,
     _movmean_nan,
     _prominence,
@@ -308,14 +309,16 @@ def test_max_segments_caps_number_of_segments():
 
 # ==================== 文案 ====================
 
-def test_note_states_centerline_rule_and_caveats():
+def test_note_states_segmentation_rule_and_caveats():
     x, bx, bz = _two_peak_grid(ny=2)
     auto = build_butterfly(_stub(bx, bz, x=x))
     manual = build_butterfly(_stub(bx, bz, x=x), y_mm=1.0)
 
-    assert "Y = " in auto.note and "自动" in auto.note
-    assert "Y = " in manual.note and "手动" in manual.note
     for data in (auto, manual):
+        # 中心线 Y 由视图信息条展示，note 不再重复（避免两处文案不一致）
+        assert "中心线" not in data.note
+        assert "段首" in data.note      # 每段局部基准
+        assert _COMMON_NOTE in data.note
         assert "中点" in data.note      # 分段边界口径
         assert "定性" in data.note      # 环只能定性参考
         assert "不闭合" in data.note    # 沿 Y 扫描的几何限制

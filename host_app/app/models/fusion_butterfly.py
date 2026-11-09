@@ -186,13 +186,10 @@ def build_butterfly(result, y_mm: float | None = None,
             radius, k, error or "分段失败",
             wave_y=wave_y, wave_row=row, auto_selected=auto_selected)
 
-    mode = "自动选择" if auto_selected else "手动指定"
+    # 中心线 Y 由视图信息条统一展示，note 不再重复，避免两处文案不一致
     note = (
-        f"中心线 Y = {wave_y:.1f} mm（{mode}）；"
-        f"分段边界取相邻峰中点，不是缺陷边界；"
         f"每段基准取段首 {baseline_length_mm:.1f} mm 均值；"
-        "环只能定性参考，不能反演裂纹长度/深度；"
-        "沿 Y 扫描时环可能不闭合")
+        f"{_COMMON_NOTE}")
     return ButterflyData(
         segments=segments,
         wave_y_mm=wave_y,
