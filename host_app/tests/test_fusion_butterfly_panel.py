@@ -1,4 +1,7 @@
-"""蝶形图视图测试（离屏；不依赖 OpenGL）。"""
+"""蝶形图视图测试（v2：每段缺陷一张子图；离屏，不依赖 OpenGL）。
+
+视图对 result 只做鸭子类型访问，桩对象只提供 build_butterfly 实际读取的字段。
+"""
 
 from __future__ import annotations
 
@@ -10,21 +13,41 @@ import pytest
 from app.panels.fusion_butterfly import FusionButterflyView
 
 
-def _stub(bx, bz, *, cells=(), hotspot_id=1, noise_bx=0.5, noise_bz=1.0,
-          k=3.5):
+def _gaussian(x, center, amplitude, width=2.0):
+    return amplitude * np.exp(-0.5 * ((x - center) / width) ** 2)
+
+
+def _stub(bx, bz, *, x=None, y=None, noise_bx=0.5, noise_bz=1.0, k=3.5):
     """与模型测试同构的最小结果对象（各测试文件自带，避免跨文件导入）。"""
     bx = np.asarray(bx, dtype=float)
     bz = np.asarray(bz, dtype=float)
+    if bx.ndim == 1:
+        bx = bx[None, :]
+    if bz.ndim == 1:
+        bz = bz[None, :]
     ny, nx = bz.shape
+    if x is None:
+        x = np.arange(nx, dtype=float)
+    if y is None:
+        y = np.arange(ny, dtype=float)
     return SimpleNamespace(
-        grid=SimpleNamespace(
-            x=np.arange(nx, dtype=float), y=np.arange(ny, dtype=float)),
+        grid=SimpleNamespace(x=np.asarray(x, dtype=float),
+                             y=np.asarray(y, dtype=float)),
         features=SimpleNamespace(
             bx_corr=bx, bz_corr=bz,
             noise_bx=noise_bx, noise_bz=noise_bz),
         params=SimpleNamespace(threshold_k=k),
-        hotspots=[SimpleNamespace(id=hotspot_id, cells=list(cells))],
+        hotspots=[SimpleNamespace(id=1, cells=[])],
     )
+
+
+def _two_peak_result(ny: int = 12):
+    """80 mm 扫描、x=20 与 x=60 两个高斯峰 → 2 段。"""
+    x = np.arange(80, dtype=float)
+    row = _gaussian(x, 20.0, 10.0) + _gaussian(x, 60.0, 10.0)
+    bx = np.tile(row, (ny, 1))
+    bz = np.zeros_like(bx)
+    return _stub(bx, bz, x=x)
 
 
 @pytest.fixture()
@@ -34,53 +57,92 @@ def view(qapp):
     widget.deleteLater()
 
 
-def test_set_result_draws_one_curve_per_trajectory(view):
-    view.set_result(_stub(np.zeros((4, 6)), np.zeros((4, 6))))
+def test_one_subplot_per_segment(view):
+    view.set_result(_two_peak_result())
+
     assert view.data is not None
-    assert len(view._curve_items) == len(view.data.curves)
+    assert len(view.data.segments) == 2
+    assert len(view._plots) == 2
 
 
-def test_aspect_ratio_locked(view):
-    view.set_result(_stub(np.zeros((4, 6)), np.zeros((4, 6))))
-    assert view._plot.getViewBox().state["aspectLocked"]
+def test_axis_labels_and_aspect(view):
+    view.set_result(_two_peak_result())
+
+    plot = view._plots[0]
+    assert plot.getAxis("bottom").labelText == "Bx0（Gs）"
+    assert plot.getAxis("left").labelText == "Bz0（Gs）"
+    assert plot.getViewBox().state["aspectLocked"]
+    # 等比例锁定后实际 viewRange 会按控件长宽比外扩，这里断言设定值（targetRange）
+    limit = view.data.common_limit
+    x_range, y_range = plot.getViewBox().targetRange()
+    assert x_range == pytest.approx([-limit, limit], rel=1e-6)
+    assert y_range == pytest.approx([-limit, limit], rel=1e-6)
 
 
-def test_circle_radius_matches_model(view):
-    view.set_result(_stub(np.zeros((4, 6)), np.zeros((4, 6)),
-                          noise_bx=0.5, noise_bz=1.0, k=3.0))
-    xs, _ys = view._circle.getData()
-    assert float(np.max(np.abs(xs))) == pytest.approx(3.0, rel=1e-6)
+def test_start_end_markers_exist(view):
+    view.set_result(_two_peak_result())
+    n = len(view.data.segments)
+
+    assert len(view._start_items) == n
+    assert len(view._end_items) == n
+    assert len(view._start_texts) == n
+    assert len(view._end_texts) == n
+    assert view._start_items[0].opts["symbol"] == "o"
+    assert view._end_items[0].opts["symbol"] == "s"
+    assert "起点" in view._start_texts[0].textItem.toPlainText()
+    assert "终点" in view._end_texts[0].textItem.toPlainText()
 
 
-def test_direction_switch_rebuilds_along_y(view):
-    view.set_result(_stub(np.zeros((4, 6)), np.zeros((4, 6))))
-    assert view.data.along_x is True
-    view._dir_combo.setCurrentIndex(1)
-    assert view.data.along_x is False
-    assert len(view.data.curves) == 6
+def test_circle_hidden_by_default(view):
+    view.set_result(_two_peak_result())
+
+    assert view._circle_cb.isChecked() is False
+    assert len(view._circle_items) == len(view.data.segments)
+    assert all(not item.isVisible() for item in view._circle_items)
 
 
-def test_selected_hotspot_curve_is_highlighted(view):
-    stub = _stub(np.zeros((5, 6)), np.zeros((5, 6)), cells=[(2, 1)])
-    view.set_result(stub)
-    view.set_selected(1)
-    assert view._selected_item is not None
-    assert view._selected_item.opts["pen"].color().red() > 180
+def test_circle_toggle_shows_radius(view):
+    view.set_result(_two_peak_result())
+    assert view.data.radius > 0
+
+    view._circle_cb.setChecked(True)
+
+    assert all(item.isVisible() for item in view._circle_items)
+    for item in view._circle_items:
+        xs, _ys = item.getData()
+        assert float(np.max(np.abs(xs))) == pytest.approx(
+            view.data.radius, rel=1e-6)
 
 
-def test_no_result_shows_hint(view):
-    view.refresh()
-    assert view.data is None
-    assert "暂无" in view._info_label.text()
+def test_manual_y_switches_row(view):
+    view.set_result(_two_peak_result())
+
+    view._mode_combo.setCurrentIndex(1)
+    view._y_spin.setValue(10.0)
+
+    assert view.data.wave_row == 10
+    assert view.data.wave_y_mm == pytest.approx(10.0)
+    assert view.data.auto_selected is False
 
 
-def test_huge_radius_does_not_shrink_curves(view):
-    """噪声尺度异常大（R=1e6）时坐标范围仍按曲线数据, 不被圆撑开。"""
-    bx = np.zeros((4, 6))
-    bz = np.zeros((4, 6))
-    bz[1, 2] = 5.0
-    view.set_result(_stub(bx, bz, noise_bx=1e6, noise_bz=1e6, k=1.0))
-    assert view.data.radius == pytest.approx(1e6)
-    x_range, _y_range = view._plot.getViewBox().viewRange()
-    assert abs(x_range[1]) < 1e3
-    assert abs(x_range[0]) < 1e3
+def test_no_segments_shows_note(view):
+    bx = np.zeros((3, 80))
+    bz = np.zeros((3, 80))
+    view.set_result(_stub(bx, bz, x=np.arange(80, dtype=float)))
+
+    assert view.data is not None
+    assert view.data.segments == []
+    assert view._plots == []
+    text = view._info_label.text()
+    assert "峰" in text
+    assert "nan" not in text.lower()
+
+
+def test_set_selected_is_noop(view):
+    view.set_result(_two_peak_result())
+    before = view.data
+
+    view.set_selected(1)  # v2 不按热点联动，不得抛异常、不得重绘
+
+    assert view.data is before
+    assert view._selected_id == 1

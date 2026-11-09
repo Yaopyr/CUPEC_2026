@@ -349,13 +349,19 @@ def test_four_tabs_include_butterfly(panel):
 def test_butterfly_receives_result(loaded):
     data = loaded._butterfly.data
     assert data is not None
-    assert data.radius > 0
-    assert data.n_total == len(loaded._result.grid.y)
-    assert len(data.curves) <= data.n_total
+    # 合成数据可能没有显著峰，因此不断言段数；只验证中心线来自 grid.y
+    if data.wave_row >= 0:
+        assert data.wave_y_mm == pytest.approx(
+            float(loaded._result.grid.y[data.wave_row]))
 
 
-def test_table_selection_syncs_butterfly(loaded):
+def test_table_selection_does_not_change_butterfly(loaded):
+    """v2 不再按热点联动：set_selected 只存 id，不重建蝶形数据。"""
+    before = loaded._butterfly.data
     loaded._table.selectRow(1)
+    QApplication.processEvents()
+
+    assert loaded._butterfly.data is before
     assert loaded._butterfly._selected_id == loaded._result.hotspots[1].id
 
 

@@ -1,60 +1,109 @@
-"""蝶形图视图 — 把 (BX−BX0, BZ−BZ0) 轨迹画成蝶形环，附噪声阈值圆。
+"""蝶形图视图 — 单条中心线按峰分段，每段缺陷一张子图。
 
 口径（不要过度解读）:
-  - 每条轨迹对应一条扫描行/列，行与行之间不连线；只用于展示，不参与检测。
-  - 阈值圆半径 R = k × max(noise_bx, noise_bz)，只表示噪声尺度，不是裂纹边界。
-  - 环的形态/大小只能定性参考，不得据此反演裂纹长度/深度。
+  - 只取一条中心扫描线（自动选基准噪声最小的一行，或手动指定 Y），
+    不再把所有扫描行叠加到一张图里。
+  - 分段边界取相邻峰中点，不是缺陷边界；段的起止不代表裂纹范围。
+  - 每段以段首若干毫米的 BX/BZ 均值作为该段局部基准，只消掉本段基线偏移，
+    不改幅值，也不等同于零场标定。
+  - 阈值圆半径 R = k × max(noise_bx, noise_bz)，只表示噪声尺度，不是裂纹边界；
+    默认关闭，勾选后才显示。
+  - 环的形态/大小只能定性参考，不得据此反演裂纹长度/深度；沿 Y 扫描时
+    BX 与扫描方向垂直，环可能不闭合，这是测量几何决定的，不是缺陷特征。
   - 视图异常必须在内部捕获并显示提示，绝不抛给融合页（否则会拖垮 2D 结果）。
 
-本视图只用 numpy + pyqtgraph，不依赖 OpenGL。
+本视图只用 numpy + pyqtgraph，不依赖 OpenGL / matplotlib（jet 色标手写）。
 
 模块自检: PYTHONPATH=host_app python -c "import app.panels.fusion_butterfly"
 """
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import ComboBox
+from qfluentwidgets import CheckBox, ComboBox, DoubleSpinBox
 
-from app.models.fusion_butterfly import ButterflyData, build_butterfly
+from app.models.fusion_butterfly import (
+    ButterflyData, ButterflySegment, build_butterfly,
+)
 from app.utils.logger import logger
 
-DIRECTION_ITEMS = ["沿 X（每行一条）", "沿 Y（每列一条）"]
-CIRCLE_COLOR = (30, 110, 220)
-SELECTED_COLOR = (220, 60, 60)
-NORMAL_WIDTH = 1.0
-SELECTED_WIDTH = 2.4
+MODE_ITEMS = ["自动", "手动"]
+# 每行最多 3 张子图，色标独占最后一列
+PLOT_COLS = 3
 # 闭合圆用 181 个点（含首尾同点），保证 max|cos| 恰为 1
 CIRCLE_POINTS = 181
-CBAR_WIDTH = 120
+CIRCLE_COLOR = (30, 110, 220)
+CURVE_COLOR = (185, 185, 185)
+CBAR_WIDTH = 16
 NO_RESULT_TEXT = "暂无融合结果：请先运行融合分析。"
 
-VIRIDIS = pg.colormap.get("viridis")
+# 手写 jet 色标（不依赖 matplotlib），按 |B| / color_upper 取色
+JET = pg.ColorMap(
+    [0.0, 0.125, 0.375, 0.625, 0.875, 1.0],
+    [[0, 0, 131], [0, 60, 170], [5, 255, 255],
+     [255, 255, 0], [250, 0, 0], [128, 0, 0]])
 
 
-def _colormap_color(cmap, t: float) -> tuple[int, int, int]:
-    """按 0–1 归一化位置取色，统一转成 0–255 的 RGB 元组。"""
-    rgba = np.asarray(cmap.map(np.asarray([float(np.clip(t, 0.0, 1.0))])))[0]
-    values = np.asarray(rgba[:3], dtype=float)
-    if values.size and float(np.max(values)) <= 1.5:
-        values = values * 255.0
-    return tuple(int(round(float(v))) for v in np.clip(values, 0.0, 255.0))
+# ==================== 内部工具 ====================
+
+def _grid_y(result) -> np.ndarray:
+    """鸭子类型取 grid.y；缺失或非法时返回空数组。"""
+    grid = getattr(result, "grid", None)
+    y = getattr(grid, "y", None)
+    if y is None:
+        return np.empty(0, dtype=np.float64)
+    try:
+        return np.asarray(y, dtype=np.float64).ravel()
+    except (TypeError, ValueError):
+        return np.empty(0, dtype=np.float64)
 
 
-def _finite_max(values: np.ndarray) -> float:
-    """数组有限值的绝对值最大者；没有有限值时返回 0。"""
-    arr = np.asarray(values, dtype=np.float64)
-    arr = np.abs(arr[np.isfinite(arr)])
-    return float(np.max(arr)) if arr.size else 0.0
+def _finite_pair_mask(rel_bx: np.ndarray, rel_bz: np.ndarray) -> np.ndarray:
+    return np.isfinite(rel_bx) & np.isfinite(rel_bz)
+
+
+def _endpoint(segment: ButterflySegment, first: bool
+              ) -> tuple[float, float] | None:
+    """段内首个/末个有限采样点；整段无有限点时返回 None。"""
+    mask = _finite_pair_mask(segment.rel_bx, segment.rel_bz)
+    idx = np.flatnonzero(mask)
+    if idx.size == 0:
+        return None
+    i = int(idx[0] if first else idx[-1])
+    return float(segment.rel_bx[i]), float(segment.rel_bz[i])
+
+
+def _colored_points(segment: ButterflySegment, color_upper: float):
+    """按 |B|/color_upper 取 jet 颜色；非有限点先过滤，避免 NaN 传给 brush。"""
+    mask = _finite_pair_mask(segment.rel_bx, segment.rel_bz)
+    xs = np.asarray(segment.rel_bx, dtype=np.float64)[mask]
+    ys = np.asarray(segment.rel_bz, dtype=np.float64)[mask]
+    mags = np.asarray(segment.magnitude, dtype=np.float64)[mask]
+    if xs.size == 0:
+        return xs, ys, []
+    upper = float(color_upper)
+    if not (math.isfinite(upper) and upper > 0.0):
+        upper = 1.0
+    rgba = JET.map(np.clip(mags / upper, 0.0, 1.0))
+    brushes = [tuple(int(c) for c in row) for row in rgba]
+    return xs, ys, brushes
+
+
+def _safe_limit(value: float) -> float:
+    """坐标范围兜底：非有限或 ≤0 时用 1.0。"""
+    v = float(value)
+    return v if math.isfinite(v) and v > 0.0 else 1.0
 
 
 # ==================== 视图 ====================
 
 class FusionButterflyView(QWidget):
-    """蝶形图视图：轨迹曲线 + 噪声阈值圆 + 色标 + 信息条。"""
+    """蝶形图视图：每段缺陷一张子图（曲线 + |B| 着色散点 + 起终点 + 阈值圆）。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -62,8 +111,16 @@ class FusionButterflyView(QWidget):
         self._result = None
         self._data: ButterflyData | None = None
         self._selected_id: int | None = None
-        self._curve_items: list = []
-        self._selected_item = None
+        self._plots: list[pg.PlotItem] = []
+        self._curve_items: list[pg.PlotCurveItem] = []
+        self._scatter_items: list[pg.ScatterPlotItem] = []
+        self._circle_items: list[pg.PlotCurveItem] = []
+        self._start_items: list[pg.ScatterPlotItem] = []
+        self._end_items: list[pg.ScatterPlotItem] = []
+        self._start_texts: list[pg.TextItem] = []
+        self._end_texts: list[pg.TextItem] = []
+        self._cbar = None
+        self._cbar_dummy = None
         self._setup_ui()
 
     # ==================== 对外接口 ====================
@@ -74,32 +131,26 @@ class FusionButterflyView(QWidget):
         return self._data
 
     def set_result(self, result) -> None:
-        """喂入融合结果；只保存并重绘，选中状态由上游随后 set_selected 指定。"""
+        """喂入融合结果：同步 Y 轴范围后重绘。"""
         self._result = result
         self._selected_id = None
+        self._sync_y_axis()
         self.refresh()
 
     def set_selected(self, hotspot_id) -> None:
-        """选中热点：只重建曲线项做高亮（≤60 条，直接重建足够快）。"""
-        self._selected_id = None if hotspot_id is None else int(hotspot_id)
-        if self._data is None:
-            return
-        try:
-            self._draw_curves(self._data)
-        except Exception as e:
-            logger.exception("蝶形图高亮重建失败")
-            self._clear_plot()
-            self._info_label.setText(f"蝶形图绘制失败：{e}（其他视图不受影响）")
+        """v2 不再按热点联动：只记住 id，不重绘、不报错。"""
+        self._selected_id = hotspot_id
 
     def refresh(self) -> None:
-        """按当前结果与方向重算蝶形数据并重绘；任何异常都只降级为提示。"""
+        """按当前结果与中心线设置重建蝶形数据并重绘；异常只降级为提示。"""
         try:
             self._refresh_body()
         except Exception as e:
             logger.exception("蝶形图绘制失败")
             self._data = None
-            self._clear_plot()
-            self._info_label.setText(f"蝶形图绘制失败：{e}（其他视图不受影响）")
+            self._clear_plots()
+            self._info_label.setText(
+                f"蝶形图绘制失败：{e}（其他视图不受影响）")
 
     # ==================== UI ====================
 
@@ -108,49 +159,42 @@ class FusionButterflyView(QWidget):
         root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(4)
 
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(QLabel("轨迹方向"))
-        self._dir_combo = ComboBox()
-        self._dir_combo.setObjectName("fusionButterflyDirCombo")
-        self._dir_combo.addItems(DIRECTION_ITEMS)
-        self._dir_combo.setToolTip(
-            "沿 X：固定 Y 取每行一条轨迹；沿 Y：固定 X 取每列一条轨迹")
-        row.addWidget(self._dir_combo)
-        row.addStretch(1)
-        root.addLayout(row)
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        bar.addWidget(QLabel("中心线"))
+        self._mode_combo = ComboBox()
+        self._mode_combo.setObjectName("fusionButterflyModeCombo")
+        self._mode_combo.addItems(MODE_ITEMS)
+        self._mode_combo.setToolTip(
+            "自动：选基准噪声最小的扫描行；手动：按右侧 Y 指定一行")
+        bar.addWidget(self._mode_combo)
 
-        self._plot = pg.PlotWidget()
-        self._plot.setObjectName("fusionButterflyPlot")
-        self._plot.setBackground("w")
-        self._plot.showGrid(x=True, y=True, alpha=0.3)
-        self._plot.setLabel("bottom", "BX − BX0 (Gs)")
-        self._plot.setLabel("left", "BZ − BZ0 (Gs)")
-        # 等比例：蝶形环的形态只在 1:1 尺度下才有意义
-        self._plot.setAspectLocked(True)
-        self._circle = pg.PlotCurveItem(
-            pen=pg.mkPen(CIRCLE_COLOR, width=1.6,
-                         style=Qt.PenStyle.DashLine))
-        self._circle.setVisible(False)
-        self._plot.addItem(self._circle)
+        bar.addWidget(QLabel("Y"))
+        self._y_spin = DoubleSpinBox()
+        self._y_spin.setObjectName("fusionButterflyYSpin")
+        self._y_spin.setDecimals(1)
+        self._y_spin.setSingleStep(1.0)
+        self._y_spin.setSuffix(" mm")
+        self._y_spin.setSymbolVisible(False)
+        self._y_spin.setRange(0.0, 0.0)
+        self._y_spin.setEnabled(False)
+        self._y_spin.setToolTip("手动中心线的 Y 坐标（取最近的一行）")
+        bar.addWidget(self._y_spin)
 
-        middle = QHBoxLayout()
-        middle.setSpacing(4)
-        middle.addWidget(self._plot, 1)
+        self._circle_cb = CheckBox("阈值圆")
+        self._circle_cb.setObjectName("fusionButterflyCircleCheck")
+        self._circle_cb.setChecked(False)
+        self._circle_cb.setToolTip(
+            "显示噪声阈值圆 R = k × max(噪声BX, 噪声BZ)；\n"
+            "只表示噪声尺度，不是裂纹边界。默认关闭。")
+        bar.addWidget(self._circle_cb)
+        bar.addStretch(1)
+        root.addLayout(bar)
 
-        self._cbar_glw = pg.GraphicsLayoutWidget()
-        self._cbar_glw.setObjectName("fusionButterflyColorBar")
-        self._cbar_glw.setBackground("w")
-        self._cbar_glw.setFixedWidth(CBAR_WIDTH)
-        self._cbar = pg.ColorBarItem(
-            values=(0.0, 1.0), colorMap=VIRIDIS, label="Y (mm)", width=16,
-            interactive=False)
-        dummy = pg.ImageItem()
-        dummy.setImage(np.zeros((2, 2), dtype=np.float64))
-        self._cbar.setImageItem(dummy)
-        self._cbar_glw.addItem(self._cbar, row=0, col=0)
-        middle.addWidget(self._cbar_glw, 0)
-        root.addLayout(middle, 1)
+        self._glw = pg.GraphicsLayoutWidget()
+        self._glw.setObjectName("fusionButterflyPlotArea")
+        self._glw.setBackground("w")
+        root.addWidget(self._glw, 1)
 
         self._info_label = QLabel(NO_RESULT_TEXT)
         self._info_label.setObjectName("fusionButterflyInfoLabel")
@@ -162,111 +206,186 @@ class FusionButterflyView(QWidget):
             "padding:4px 8px;")
         root.addWidget(self._info_label)
 
-        self._dir_combo.currentIndexChanged.connect(lambda _i: self.refresh())
+        self._mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        self._y_spin.valueChanged.connect(self._on_y_changed)
+        self._circle_cb.toggled.connect(lambda _checked: self._update_circles())
+
+    # ==================== 工具栏联动 ====================
+
+    def _on_mode_changed(self, _index: int) -> None:
+        manual = self._mode_combo.currentIndex() == 1
+        self._y_spin.setEnabled(manual)
+        if (manual and self._data is not None
+                and math.isfinite(self._data.wave_y_mm)):
+            # 切到手动时以当前中心线为起点，避免跳到一个无关的 Y
+            self._y_spin.blockSignals(True)
+            self._y_spin.setValue(float(self._data.wave_y_mm))
+            self._y_spin.blockSignals(False)
+        self.refresh()
+
+    def _on_y_changed(self, _value: float) -> None:
+        if self._mode_combo.currentIndex() == 1:
+            self.refresh()
+
+    def _sync_y_axis(self) -> None:
+        """Y 微调框范围取 grid.y；没有 Y 轴时禁用手动模式。"""
+        y = _grid_y(self._result)
+        y = y[np.isfinite(y)]
+        self._y_spin.blockSignals(True)
+        if y.size == 0:
+            self._y_spin.setRange(0.0, 0.0)
+            self._y_spin.setEnabled(False)
+        else:
+            lo, hi = float(np.min(y)), float(np.max(y))
+            self._y_spin.setRange(lo, hi)
+            if not (lo <= self._y_spin.value() <= hi):
+                self._y_spin.setValue(0.5 * (lo + hi))
+            self._y_spin.setEnabled(self._mode_combo.currentIndex() == 1)
+        self._y_spin.blockSignals(False)
 
     # ==================== 绘制 ====================
 
     def _refresh_body(self) -> None:
         if self._result is None:
             self._data = None
-            self._clear_plot()
+            self._clear_plots()
             self._info_label.setText(NO_RESULT_TEXT)
             return
 
-        along_x = self._dir_combo.currentIndex() == 0
-        data = build_butterfly(self._result, along_x=along_x)
+        manual = self._mode_combo.currentIndex() == 1
+        y_mm = float(self._y_spin.value()) if (
+            manual and self._y_spin.isEnabled()) else None
+        data = build_butterfly(self._result, y_mm=y_mm)
         self._data = data
-        self._draw_circle(data.radius)
-        self._draw_curves(data)
-        self._update_colorbar(data)
-        self._set_ranges(data)
+        self._draw(data)
         self._info_label.setText(self._info_text(data))
 
-    def _draw_circle(self, radius: float) -> None:
-        """噪声阈值圆：181 个点闭合；半径不可用（≤0）时隐藏。"""
-        if radius > 0.0:
-            theta = np.linspace(0.0, 2.0 * np.pi, CIRCLE_POINTS)
-            self._circle.setData(radius * np.cos(theta), radius * np.sin(theta))
-            self._circle.setVisible(True)
+    def _draw(self, data: ButterflyData) -> None:
+        self._clear_plots()
+        if not data.segments:
             return
-        self._circle.setData([], [])
-        self._circle.setVisible(False)
+        for i, segment in enumerate(data.segments):
+            row, col = divmod(i, PLOT_COLS)
+            plot = self._glw.addPlot(row=row, col=col)
+            self._plots.append(plot)
+            self._setup_plot(plot, segment, data)
+        self._add_colorbar(data, min(len(data.segments), PLOT_COLS))
+        self._update_circles()
 
-    def _draw_curves(self, data: ButterflyData) -> None:
-        """按固定坐标着色画轨迹；选中热点的曲线最后添加以保证置顶。"""
-        self._remove_curve_items()
-        coords = [float(c.coord_mm) for c in data.curves]
-        lo, hi = (min(coords), max(coords)) if coords else (0.0, 1.0)
-        span = hi - lo
+    def _setup_plot(self, plot: pg.PlotItem, segment: ButterflySegment,
+                    data: ButterflyData) -> None:
+        limit = _safe_limit(data.common_limit)
+        plot.setTitle(
+            f"{segment.label}（Y = {data.wave_y_mm:.1f} mm）"
+            f"<br>(BX0,BZ0)=({segment.origin_bx:.3g},"
+            f"{segment.origin_bz:.3g}) Gs")
+        plot.setLabel("bottom", "Bx0（Gs）")
+        plot.setLabel("left", "Bz0（Gs）")
+        plot.showGrid(x=True, y=True, alpha=0.3)
+        # 等比例：蝶形环的形态只在 1:1 尺度下才有意义
+        plot.setAspectLocked(True)
+        plot.setXRange(-limit, limit, padding=0)
+        plot.setYRange(-limit, limit, padding=0)
 
-        selected = []
-        for curve in data.curves:
-            if (self._selected_id is not None
-                    and self._selected_id in curve.hotspot_ids):
-                selected.append(curve)
-                continue
-            t = 0.5 if span <= 0.0 else (float(curve.coord_mm) - lo) / span
-            item = pg.PlotCurveItem(
-                connect="finite",
-                pen=pg.mkPen(_colormap_color(VIRIDIS, t), width=NORMAL_WIDTH))
-            item.setData(curve.bx, curve.bz)
-            self._plot.addItem(item)
-            self._curve_items.append(item)
+        curve = pg.PlotCurveItem(
+            connect="finite", pen=pg.mkPen(CURVE_COLOR, width=1.0))
+        curve.setData(segment.rel_bx, segment.rel_bz)
+        plot.addItem(curve)
+        self._curve_items.append(curve)
 
-        for curve in selected:
-            item = pg.PlotCurveItem(
-                connect="finite",
-                pen=pg.mkPen(SELECTED_COLOR, width=SELECTED_WIDTH))
-            item.setData(curve.bx, curve.bz)
-            self._plot.addItem(item)
-            self._curve_items.append(item)
-            self._selected_item = item
+        xs, ys, brushes = _colored_points(segment, data.color_upper)
+        scatter = pg.ScatterPlotItem(size=5, pen=None)
+        scatter.setData(xs, ys, brush=brushes)
+        plot.addItem(scatter)
+        self._scatter_items.append(scatter)
 
-    def _remove_curve_items(self) -> None:
-        for item in self._curve_items:
-            self._plot.removeItem(item)
+        circle = pg.PlotCurveItem(
+            pen=pg.mkPen(CIRCLE_COLOR, width=1.4,
+                         style=Qt.PenStyle.DashLine))
+        self._set_circle_data(circle, data.radius)
+        plot.addItem(circle)
+        self._circle_items.append(circle)
+
+        self._add_endpoints(plot, segment, limit)
+
+    def _add_endpoints(self, plot: pg.PlotItem, segment: ButterflySegment,
+                       limit: float) -> None:
+        """段首/段尾各一个标记（圆=起点、方=终点）与文字说明。"""
+        offset = 0.04 * limit
+        specs = (
+            (True, "o", "起点", 1.0, self._start_items, self._start_texts),
+            (False, "s", "终点", -1.0, self._end_items, self._end_texts),
+        )
+        for first, symbol, text, direction, items, texts in specs:
+            point = _endpoint(segment, first)
+            marker = pg.ScatterPlotItem(
+                symbol=symbol, size=9, brush="w", pen="k")
+            if point is not None:
+                marker.setData([point[0]], [point[1]])
+            plot.addItem(marker)
+            items.append(marker)
+
+            label = pg.TextItem(
+                text, color="k",
+                anchor=(0.5, 1.0) if direction > 0 else (0.5, 0.0))
+            if point is not None:
+                label.setPos(point[0], point[1] + direction * offset)
+            plot.addItem(label)
+            texts.append(label)
+
+    def _add_colorbar(self, data: ButterflyData, col: int) -> None:
+        upper = _safe_limit(data.color_upper)
+        cbar = pg.ColorBarItem(
+            values=(0.0, upper), colorMap=JET, label="|B|（Gs）",
+            width=CBAR_WIDTH, interactive=False)
+        dummy = pg.ImageItem()
+        dummy.setImage(np.zeros((2, 2), dtype=np.float64))
+        cbar.setImageItem(dummy)
+        self._glw.addItem(cbar, row=0, col=col)
+        self._cbar = cbar
+        self._cbar_dummy = dummy
+
+    def _set_circle_data(self, item: pg.PlotCurveItem, radius: float) -> None:
+        """阈值圆：181 个点闭合；半径不可用（≤0）时清空。"""
+        r = float(radius)
+        if math.isfinite(r) and r > 0.0:
+            theta = np.linspace(0.0, 2.0 * np.pi, CIRCLE_POINTS)
+            item.setData(r * np.cos(theta), r * np.sin(theta))
+        else:
+            item.setData([], [])
+
+    def _update_circles(self) -> None:
+        data = self._data
+        visible = bool(
+            self._circle_cb.isChecked() and data is not None
+            and math.isfinite(data.radius) and data.radius > 0.0)
+        for item in self._circle_items:
+            item.setVisible(visible)
+
+    def _clear_plots(self) -> None:
+        self._plots.clear()
         self._curve_items.clear()
-        self._selected_item = None
-
-    def _clear_plot(self) -> None:
-        self._remove_curve_items()
-        self._circle.setData([], [])
-        self._circle.setVisible(False)
-
-    def _set_ranges(self, data: ButterflyData) -> None:
-        """横纵同范围：只按曲线 |BX|、|BZ| 的最大值再留 10% 余量。
-
-        半径不参与取范围：某通道噪声尺度异常大时（例如 R=1e6），
-        圆会把所有轨迹压成原点一个点；圆超出范围被裁掉是预期行为。
-        曲线没有任何有限数据时才退回用半径，再不行用 1.0。
-        """
-        m = 0.0
-        for curve in data.curves:
-            m = max(m, _finite_max(curve.bx), _finite_max(curve.bz))
-        if not (np.isfinite(m) and m > 0.0):
-            m = float(data.radius) if np.isfinite(data.radius) else 0.0
-        if not (np.isfinite(m) and m > 0.0):
-            m = 1.0
-        m *= 1.1
-        self._plot.setXRange(-m, m, padding=0)
-        self._plot.setYRange(-m, m, padding=0)
-
-    def _update_colorbar(self, data: ButterflyData) -> None:
-        coords = [float(c.coord_mm) for c in data.curves]
-        lo, hi = (min(coords), max(coords)) if coords else (0.0, 1.0)
-        if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
-            hi = lo + 1.0
-        self._cbar.setColorMap(VIRIDIS)
-        self._cbar.setLevels((lo, hi))
-        self._cbar.axis.setLabel("Y (mm)" if data.along_x else "X (mm)")
+        self._scatter_items.clear()
+        self._circle_items.clear()
+        self._start_items.clear()
+        self._end_items.clear()
+        self._start_texts.clear()
+        self._end_texts.clear()
+        self._cbar = None
+        self._cbar_dummy = None
+        self._glw.clear()
 
     def _info_text(self, data: ButterflyData) -> str:
-        lines = [
-            f"BX0={data.bx0:.4g} Gs，BZ0={data.bz0:.4g} Gs，"
-            f"阈值圆 R={data.radius:.4g} Gs（k={data.k:.3g}）",
-            f"出圈点 {data.n_outside} 个（全图）；"
-            f"显示 {data.n_drawn}/{data.n_total} 条轨迹",
-        ]
+        mode = "自动" if data.auto_selected else "手动"
+        if math.isfinite(data.wave_y_mm):
+            lines = [f"中心线 Y={data.wave_y_mm:.1f} mm（{mode}）"]
+        else:
+            # 自动选线失败时 wave_y_mm 是 NaN，不能把 "nan" 显示给用户
+            lines = [f"中心线 Y=—（{mode}）"]
+        lines.append(f"共 {len(data.segments)} 段")
+        for segment in data.segments:
+            lines.append(
+                f"伤{segment.index} 峰位 X={segment.peak_x_mm:.1f} mm")
         if data.note:
             lines.append(data.note)
         return "\n".join(lines)
