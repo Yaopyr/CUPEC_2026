@@ -277,6 +277,12 @@ class HeatmapPanel(QWidget):
                         f"[{tag}] X={x_val:.1f} Y={y_val:.1f}  {val:.3f} Gs")
             return  # 命中某一窗格即返回
 
+    def set_baseline_enabled(self, enabled: bool) -> None:
+        """扫描进行中禁用基线校正三控件(勾选值保持不变),扫描结束恢复。"""
+        self._baseline_cb.setEnabled(enabled)
+        self._order_combo.setEnabled(enabled)
+        self._robust_cb.setEnabled(enabled)
+
     def clear(self) -> None:
         self._img_item.clear()
         self._img_item_bx.clear()

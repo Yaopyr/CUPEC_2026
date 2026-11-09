@@ -1,7 +1,7 @@
 """可视化数据分析面板 — CSV 导入 + pyqtgraph 图表。
 
 侧边栏 + 主内容区布局：
-  左侧: AnalysisSidebar (数据源 / 基线校正 / 数据统计 / 缺陷列表)
+  左侧: AnalysisSidebar (数据源 / 基线校正 / 数据统计)
   右侧: 一列 3 行图表卡片（散点图 / 2D 热度图 / 3D 热度图），每行 BZ/BX 双窗格、各带配置栏
   底部: 状态栏
 """
@@ -15,7 +15,6 @@ import numpy as np
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QFileDialog, QScrollArea, QSizePolicy,
-    QGraphicsEllipseItem, QGraphicsRectItem, QGraphicsPathItem,
 )
 from PyQt6.QtCore import Qt
 
@@ -23,7 +22,7 @@ import pyqtgraph as pg
 from pyqtgraph.opengl import (
     GLViewWidget, GLSurfacePlotItem, GLGridItem, GLAxisItem,
 )
-from PyQt6.QtGui import QPainter, QVector3D, QFontMetrics, QPainterPath
+from PyQt6.QtGui import QPainter, QVector3D, QFontMetrics
 
 from qfluentwidgets import (
     PushButton, ComboBox, BodyLabel, CardWidget, DoubleSpinBox,
@@ -34,7 +33,6 @@ from app.notifications import notify_warning, notify_error
 from app.widgets import create_card_section
 from app.utils.logger import logger
 from app.models.baseline import BaselineCorrector
-from app.models.defect_detector import Defect, detect_defects
 
 PLOT_SCATTER = "散点图"
 PLOT_HEATMAP_2D = "2D 热度图"
@@ -75,7 +73,7 @@ _MAX_BASELINE_GRID_CELLS = 1_000_000
 # ═══════════════════════════════════════════════════════════════
 
 class AnalysisSidebar(QWidget):
-    """数据分析左侧边栏 — 数据源 / 基线校正 / 数据统计 / 缺陷列表 4 张卡片。"""
+    """数据分析左侧边栏 — 数据源 / 基线校正 / 数据统计 3 张卡片。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -95,7 +93,6 @@ class AnalysisSidebar(QWidget):
         layout.addWidget(self._create_source_card())
         layout.addWidget(self._create_baseline_card())
         layout.addWidget(self._create_stats_card())
-        layout.addWidget(self._create_defects_card())
         layout.addStretch()
 
         scroll.setWidget(container)
@@ -174,39 +171,6 @@ class AnalysisSidebar(QWidget):
         layout.addLayout(self._stats_grid)
         return card
 
-    # ── 卡片 4: 缺陷列表 ──
-
-    def _create_defects_card(self) -> CardWidget:
-        card, layout = create_card_section("缺陷列表")
-        self._defects_label = BodyLabel("未检测")
-        self._defects_label.setWordWrap(True)
-        layout.addWidget(self._defects_label)
-        return card
-
-    def set_defects(self, defects_bz: Optional[list[Defect]],
-                    defects_bx: Optional[list[Defect]]) -> None:
-        """更新 BZ/BX 两组缺陷列表。None=该窗格未评估，[]=已评估但无缺陷。"""
-        lines = ["【BZ】", *self._format_defects(defects_bz),
-                 "", "【BX】", *self._format_defects(defects_bx)]
-        self._defects_label.setText("\n".join(lines))
-
-    @staticmethod
-    def _format_defects(defects: Optional[list[Defect]]) -> list[str]:
-        if defects is None:
-            return ["未检测（标注未开启）"]
-        if not defects:
-            return ["未检测到缺陷"]
-        lines = []
-        for d in defects:
-            num = chr(0x2460 + d.id - 1) if d.id <= 20 else str(d.id)  # ①..⑳
-            if d.kind == "圆形孔":
-                size_s = f"Ø{d.size_mm[0]:.1f}mm"
-            else:
-                size_s = f"{d.size_mm[0]:.1f}×{d.size_mm[1]:.1f}mm"
-            lines.append(f"{num} {d.kind} {size_s}  ({d.x_mm:.1f},{d.y_mm:.1f})mm  "
-                         f"FWHM {d.fwhm_mm:.1f}mm  峰值 {d.b_peak:.2f}Gs")
-        return lines
-
     def update_stat_values(self, values: dict[str, str]) -> None:
         """更新统计卡片中的数值。"""
         for name, label in self._stat_value_labels.items():
@@ -229,7 +193,7 @@ class AnalysisSidebar(QWidget):
 # ═══════════════════════════════════════════════════════════════
 
 class DataAnalysisInterface(QWidget):
-    """数据分析页面 — 侧边栏（数据源/统计/缺陷列表）+ 右侧一列 3 行图表（每行 BZ/BX 双窗格、各带配置栏）。"""
+    """数据分析页面 — 侧边栏（数据源/基线/统计）+ 右侧一列 3 行图表（每行 BZ/BX 双窗格、各带配置栏）。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -238,8 +202,6 @@ class DataAnalysisInterface(QWidget):
         self._csv_columns: dict[str, np.ndarray] = {}   # 磁盘 CSV 原始列(只读基准)
         self._columns: dict[str, np.ndarray] = {}       # 工作列(含页内派生校正列)
         self._file_path: str = ""
-        self._defects_b: Optional[list[Defect]] = None
-        self._defects_bx: Optional[list[Defect]] = None
 
         self._setup_ui()
 
@@ -291,7 +253,7 @@ class DataAnalysisInterface(QWidget):
         sc_layout.addLayout(sc_body)
         right_layout.addWidget(sc_card, 1)
 
-        # ── 行 2: 2D 热度图（双窗格;边界阈值共用）──
+        # ── 行 2: 2D 热度图（双窗格）──
         hm_card, hm_layout = create_card_section(PLOT_HEATMAP_2D)
         self._hm_container = QWidget()
         self._hm_chart_layout = QVBoxLayout(self._hm_container)
@@ -306,27 +268,17 @@ class DataAnalysisInterface(QWidget):
         self._hm_x = ComboBox()
         self._hm_y = ComboBox()
         self._hm_c = ComboBox()
-        self._hm_defects_cb = CheckBox("缺陷标注")  # 默认开启 → 热度图渲染即自动检测
-        self._hm_defects_cb.setChecked(True)
-        self._hm_boundary_cb = ComboBox()  # 边界等高线阈值: 自动/37%(缝)/53%(孔)
-        self._hm_boundary_cb.addItems(["自动", "37%", "53%"])
-        self._hm_boundary_cb.setCurrentText("自动")
-        self._hm_boundary_cb.setToolTip("伤边界等高线阈值：自动=圆形孔用53%、裂缝/椭圆用37%")
         hm_body.addWidget(self._create_config_panel(
-            [("X 轴:", self._hm_x), ("Y 轴:", self._hm_y), ("颜色:", self._hm_c),
-             ("标注:", self._hm_defects_cb), ("边界:", self._hm_boundary_cb)],
+            [("X 轴:", self._hm_x), ("Y 轴:", self._hm_y), ("颜色:", self._hm_c)],
             title="BZ（主传感器）"))
 
-        # BX 窗格:独立配置(独立色阶/缺陷标注);缺陷列表按通道分组写侧边栏
+        # BX 窗格:独立配置(独立色阶)
         hm_body.addWidget(self._hm2_container, 1)
         self._hm2_x = ComboBox()
         self._hm2_y = ComboBox()
         self._hm2_c = ComboBox()
-        self._hm2_defects_cb = CheckBox("缺陷标注")
-        self._hm2_defects_cb.setChecked(True)
         hm_body.addWidget(self._create_config_panel(
-            [("X 轴:", self._hm2_x), ("Y 轴:", self._hm2_y), ("颜色:", self._hm2_c),
-             ("标注:", self._hm2_defects_cb)],
+            [("X 轴:", self._hm2_x), ("Y 轴:", self._hm2_y), ("颜色:", self._hm2_c)],
             title="BX（新传感器）"))
         hm_layout.addLayout(hm_body)
         right_layout.addWidget(hm_card, 1)
@@ -412,12 +364,9 @@ class DataAnalysisInterface(QWidget):
         self._hm_x.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
         self._hm_y.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
         self._hm_c.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("b"))
-        self._hm_defects_cb.toggled.connect(lambda _t: self._render_2d_heatmap("b"))
-        self._hm_boundary_cb.currentTextChanged.connect(self._on_boundary_changed)
         self._hm2_x.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
         self._hm2_y.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
         self._hm2_c.currentTextChanged.connect(lambda _t: self._render_2d_heatmap("bx"))
-        self._hm2_defects_cb.toggled.connect(lambda _t: self._render_2d_heatmap("bx"))
         self._gl_z.currentTextChanged.connect(self._update_3d_thresholds)
         self._gl_c.currentTextChanged.connect(self._update_3d_thresholds)
         self._gl2_z.currentTextChanged.connect(self._update_3d_thresholds)
@@ -520,9 +469,6 @@ class DataAnalysisInterface(QWidget):
 
         self._csv_columns = csv_columns
         self._file_path = path
-        self._defects_b = None
-        self._defects_bx = None
-        self._sidebar.set_defects(None, None)
 
         self._rebuild_columns()
         self._populate_column_selectors(list(self._columns.keys()))
@@ -783,11 +729,9 @@ class DataAnalysisInterface(QWidget):
         if pane == "bx":
             x_combo, y_combo, c_combo = self._hm2_x, self._hm2_y, self._hm2_c
             chart_layout = self._hm2_chart_layout
-            defects_cb = self._hm2_defects_cb
         else:
             x_combo, y_combo, c_combo = self._hm_x, self._hm_y, self._hm_c
             chart_layout = self._hm_chart_layout
-            defects_cb = self._hm_defects_cb
         x_key = x_combo.currentText()
         y_key = y_combo.currentText()
         c_key = c_combo.currentText()
@@ -855,8 +799,6 @@ class DataAnalysisInterface(QWidget):
         # 大网格同步缩小避免最近邻混叠
         if grid_clean.shape != (400, 400):
             grid_clean = _resample_bilinear(grid_clean, 400, 400)
-            # NaN 掩码同步重采样，供缺陷检测在 400×400 网格上排除无效点
-            nan_mask = _resample_bilinear(nan_mask.astype(np.float64), 400, 400) > 0.5
 
         dx = float(np.mean(np.diff(x_axis))) if len(x_axis) > 1 else 1.0
         dy = float(np.mean(np.diff(y_axis))) if len(y_axis) > 1 else 1.0
@@ -890,7 +832,7 @@ class DataAnalysisInterface(QWidget):
         img = pg.ImageItem()
         img.setOpts(axisOrder="row-major")
         # row-major 下数组行即数据 y（ImageItem 内部 (x,y)→(y,x) 变换，无翻转），
-        # flipud 会令图像相对 mm 数据坐标垂直倒置，与叠加标注错位
+        # flipud 会令图像相对 mm 数据坐标垂直倒置
         img.setImage(rgba, rect=rect)
         plot.addItem(img)
 
@@ -906,34 +848,9 @@ class DataAnalysisInterface(QWidget):
         colorbar.setImageItem(dummy_img)
         glw.addItem(colorbar, row=0, col=1)
 
-        # ── 缺陷检测与标注（feng37/kong53 算法，跑在 400×400 重采样网格上） ──
-        if defects_cb.isChecked():
-            defects = detect_defects(
-                grid_clean, rect, nan_mask=nan_mask,
-                boundary=self._hm_boundary_cb.currentText(),
-            )
-            _annotate_defects(plot, defects)
-            logger.info(f"缺陷检测[{pane}]: {len(defects)} 处")
-            self._set_pane_defects(pane, defects)
-        else:
-            self._set_pane_defects(pane, None)
-
         plot.autoRange()
 
         chart_layout.addWidget(glw)
-
-    def _set_pane_defects(self, pane: str,
-                          defects: Optional[list[Defect]]) -> None:
-        if pane == "bx":
-            self._defects_bx = defects
-        else:
-            self._defects_b = defects
-        self._sidebar.set_defects(self._defects_b, self._defects_bx)
-
-    def _on_boundary_changed(self, _text: str = "") -> None:
-        """边界阈值两窗格共用 → 两图都重算,避免 BX 标注/列表过期。"""
-        self._render_2d_heatmap("b")
-        self._render_2d_heatmap("bx")
 
     # ── 渲染：3D 曲面热度图（内嵌） ──
 
@@ -1202,47 +1119,6 @@ def _resample_bilinear(grid: np.ndarray, ny_out: int, nx_out: int) -> np.ndarray
     top = grid[y0][:, x0] * (1 - wx) + grid[y0][:, x1] * wx
     bottom = grid[y1][:, x0] * (1 - wx) + grid[y1][:, x1] * wx
     return top * (1 - wy) + bottom * wy
-
-
-def _annotate_defects(plot: pg.PlotItem, defects: list[Defect]) -> None:
-    """在 2D 热度图上叠加缺陷轮廓框 + 框顶序号（①..⑳，超过 20 用数字）。
-
-    标注项随 GraphicsLayoutWidget 每次重建一起销毁，无需手动清理。
-    """
-    kind_color = {"圆形孔": (0, 229, 255), "裂缝": (255, 221, 0),
-                  "椭圆形": (255, 0, 255)}  # 青/黄/品红, inferno 上高对比
-
-    def add_outline(create_item) -> None:
-        # 白 3px 光晕 + 彩色 1.5px 描边，空心
-        for pen, width in (("w", 3), (kind_color[d.kind], 1.5)):
-            item = create_item()
-            item.setPen(pg.mkPen(pen, width=width))
-            item.setBrush(pg.mkBrush(0, 0, 0, 0))
-            plot.vb.addItem(item)
-
-    for d in defects:
-        if d.shape == "circle":
-            cx, cy, r = d.shape_params
-            add_outline(lambda: QGraphicsEllipseItem(cx - r, cy - r, 2 * r, 2 * r))
-            num_pos = (cx, cy + r + 0.5)
-        elif d.shape == "rect":
-            x0, y0, w, h = d.shape_params
-            add_outline(lambda: QGraphicsRectItem(x0, y0, w, h))
-            num_pos = (x0 + w / 2, y0 + h + 0.5)
-        else:  # polygon: 旋转椭圆采样点列，数据坐标精确，避免 Qt 旋转符号问题
-            xs, ys = d.shape_params
-            path = QPainterPath()
-            path.moveTo(float(xs[0]), float(ys[0]))
-            for x, y in zip(xs[1:], ys[1:]):
-                path.lineTo(float(x), float(y))
-            path.closeSubpath()
-            add_outline(lambda: QGraphicsPathItem(path))
-            num_pos = (float(xs.mean()), float(ys.max()) + 0.5)
-        # 序号标注在框顶边上方 0.5mm（白字透明底）
-        num = chr(0x2460 + d.id - 1) if d.id <= 20 else str(d.id)  # ①..⑳
-        label = pg.TextItem(html=f"<b>{num}</b>", color="w", anchor=(0.5, 1))
-        plot.addItem(label)
-        label.setPos(*num_pos)
 
 
 if __name__ == "__main__":

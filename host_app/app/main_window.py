@@ -432,6 +432,11 @@ class MainWindow(FluentWindow):
         except CommunicationError as e:
             notify_error(self, "发送失败", str(e))
 
+    def _set_scanning(self, scanning: bool) -> None:
+        """统一扫描中 UI 状态:控制面板锁定 + 热力图基线校正控件禁用。"""
+        self._control_panel.set_scanning(scanning)
+        self._heatmap_panel.set_baseline_enabled(not scanning)
+
     def _on_start_scan(self, cfg: ScanConfig) -> None:
         if not self._comm or not self._comm.is_connected:
             notify_warning(self, "未连接", "请先连接设备")
@@ -476,7 +481,7 @@ class MainWindow(FluentWindow):
         self._batch_total = max(1, int(cfg.repeat))
         self._batch_index = 0
         self._batch_runs = []
-        self._control_panel.set_scanning(True)
+        self._set_scanning(True)
         self._analysis_panel.set_follow_latest(True)
         logger.info(f"Scan batch started: {cfg}, repeat={self._batch_total}")
         if self._batch_total > 1:
@@ -652,7 +657,7 @@ class MainWindow(FluentWindow):
         self._batch_cfg = None
         self._batch_total = 0
         self._batch_index = 0
-        self._control_panel.set_scanning(False)
+        self._set_scanning(False)
         self._analysis_panel.set_follow_latest(False)
 
         if ok:
@@ -695,7 +700,7 @@ class MainWindow(FluentWindow):
         self._batch_total = 0
         self._batch_index = 0
         self._data_store.stop_scan()
-        self._control_panel.set_scanning(False)
+        self._set_scanning(False)
         self._analysis_panel.set_follow_latest(False)
         self._status_widget.show_message(message, 5000)
         logger.warning(f"Scan batch aborted: {message}")
@@ -721,7 +726,7 @@ class MainWindow(FluentWindow):
         self._batch_total = 0
         self._batch_index = 0
         self._data_store.stop_scan()
-        self._control_panel.set_scanning(False)
+        self._set_scanning(False)
         self._analysis_panel.set_follow_latest(False)
         if was_post_home:
             self._status_widget.show_message("自动归零已终止（扫描数据已保留）")
@@ -816,7 +821,7 @@ class MainWindow(FluentWindow):
 
         if self._batch_cfg is None:
             # 批量流程已经中止（例如用户终止后迟到的 DONE）：只做界面收尾
-            self._control_panel.set_scanning(False)
+            self._set_scanning(False)
             self._analysis_panel.set_follow_latest(False)
             suffix = "（数据被截断）" if self._data_store.truncated else ""
             self._status_widget.show_message(
