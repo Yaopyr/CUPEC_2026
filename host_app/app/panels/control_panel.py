@@ -21,20 +21,6 @@ from app.utils.protocol import (
 )
 
 
-class _SerialPortCombo(EditableComboBox):
-    """串口下拉框：显示“设备名 — 描述”，但允许把不在列表里的手输端口设为当前值。
-
-    qfluentwidgets 的 EditableComboBox.setCurrentText 只会选中已存在的条目，
-    手输端口名会被静默忽略，这里补上直接改文本的分支。
-    """
-
-    def setCurrentText(self, text: str) -> None:
-        if self.findText(text) >= 0:
-            super().setCurrentText(text)
-        else:
-            self.setText(text)
-
-
 class ControlPanel(QWidget):
     connect_requested = pyqtSignal(str, dict)
     disconnect_requested = pyqtSignal()
@@ -102,7 +88,7 @@ class ControlPanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
 
         port_layout = QHBoxLayout()
-        self._serial_port_combo = _SerialPortCombo()
+        self._serial_port_combo = EditableComboBox()
         self._serial_port_combo.setPlaceholderText("选择串口...")
         port_layout.addWidget(self._serial_port_combo, 1)
 
@@ -368,9 +354,8 @@ class ControlPanel(QWidget):
 
     def _setup_log_polling(self) -> None:
         """把日志缓冲接进日志控件：先补显已有内容，之后每 200ms 取增量。"""
-        self._log_cursor = 0
-        self._log_view.setPlainText("\n".join(log_buffer.snapshot()))
-        self._log_cursor = log_buffer.total
+        lines, self._log_cursor = log_buffer.since(0)
+        self._log_view.setPlainText("\n".join(lines))
         self._log_timer = QTimer(self)
         self._log_timer.setInterval(200)
         self._log_timer.timeout.connect(self._append_new_logs)
@@ -569,8 +554,8 @@ class ControlPanel(QWidget):
         if index >= 0:
             self._serial_port_combo.setCurrentIndex(index)
         else:
-            # 用户手输的端口不在列表里，刷新后保留其文本
-            self._serial_port_combo.setCurrentText(current)
+            # 端口已消失/用户手输：保留文本但不再作为列表项，避免残留裸设备名条目
+            self._serial_port_combo.setText(current)
 
     def _current_serial_port(self) -> str:
         """当前串口：优先取下拉条目的设备名，手输文本时回退到文本。"""

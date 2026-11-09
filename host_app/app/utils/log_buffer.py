@@ -2,6 +2,9 @@
 
 串口读线程等后台线程也会写日志，因此这里只保存纯文本行、自带锁，
 界面侧用 QTimer 轮询取增量（Qt 控件不允许跨线程直接操作）。
+
+注意：install() 只挂到项目 logger（CUPEC_Controller），第三方库的日志
+（pyqtgraph、urllib3 等）不会进面板。
 """
 
 import logging

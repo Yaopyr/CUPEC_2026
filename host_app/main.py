@@ -6,16 +6,17 @@ os.environ["QT_LOGGING_RULES"] = "qt.qpa.fonts.warning=false"
 from PyQt6.QtCore import QPoint
 from PyQt6.QtWidgets import QApplication
 
-from app.theme import apply_theme
-from app.main_window import MainWindow
 from app.utils.log_buffer import install as install_log_buffer
 from app.utils.logger import logger
 
+# 在导入窗口等重模块之前安装：保证导入期日志也能进左栏“运行日志”
+install_log_buffer()
+
+from app.theme import apply_theme
+from app.main_window import MainWindow
+
 
 def main() -> None:
-    # 必须在第一条日志之前安装：左栏“运行日志”要从程序启动（含启动横幅）开始记录
-    install_log_buffer()
-
     logger.info("=" * 50)
     logger.info("CUPEC 2026 Controller Starting...")
     logger.info("=" * 50)
