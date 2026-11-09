@@ -837,7 +837,7 @@ _cmdHome():
 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | 电机 |
 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | 电机 |
 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | 电机 |
-| `MOTOR_HOME_SPEED_MMPS` | 10.0 | 电机(归零搜索) |
+| `MOTOR_HOME_SPEED_MMPS` | 20.0 | 电机(归零搜索) |
 | `MOTOR_PROBE_SPEED_MMPS` | 5.0 | 电机(Z 对刀) |
 | `MOTOR_ACCEL_LEVEL` | 200 | 电机 |
 | `MOTOR_POS_POLL_MS` | 6 | 电机 |
@@ -858,7 +858,7 @@ _cmdHome():
 | `MOTOR_FRAME_GAP_MS` | 20 | 电机(变长应答判帧) |
 | `SCAN_PLATFORM_X_MM` | 150.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MIN_MM` | 0.0 | 扫描 |
-| `SCAN_PLATFORM_Y_MAX_MM` | 150.0 | 扫描 |
+| `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | 扫描 |
 | `SCAN_PLATFORM_Z_MM` | 100.0 | 扫描 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | 扫描 |
 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | 扫描 |

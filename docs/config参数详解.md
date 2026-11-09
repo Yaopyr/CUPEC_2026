@@ -240,7 +240,7 @@
 #define MOTOR_DEFAULT_SPEED_MMPS  10.0f   // ≈150 RPM
 #define MOTOR_MIN_SPEED_MMPS      0.5f    // ≈7.5 RPM
 #define MOTOR_MAX_SPEED_MMPS      100.0f  // =1500 RPM,上限 3000 留安全余量
-#define MOTOR_HOME_SPEED_MMPS     10.0f   // 归零堵转搜索速度(mm/s),三轴共用
+#define MOTOR_HOME_SPEED_MMPS     20.0f   // 归零堵转搜索速度(mm/s),三轴共用
 #define MOTOR_PROBE_SPEED_MMPS     5.0f   // 扫描起始 Z 对刀(接触下降)速度(mm/s)
 #define MOTOR_ACCEL_LEVEL         200     // 加减速档位:每(256-档)×50µs 变化 1RPM;0=直接启动(现场验证值)
 #define MOTOR_POS_POLL_MS         6       // 运动中实时位置轮询间隔(线扫追赶采样用;它决定线扫坐标新鲜度)
@@ -273,7 +273,7 @@ GX28-T6*4 电机三轴规格一致，且闭环编码器实时反馈保证定位�
 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | mm/s | 默认移动速度（≈150 RPM） |
 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | mm/s | 最低允许速度（≈7.5 RPM） |
 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | mm/s | 最高允许速度（=1500 RPM；驱动器上限 3000 RPM，留安全余量） |
-| `MOTOR_HOME_SPEED_MMPS` | 10.0 | mm/s | 归零的堵转搜索速度（三轴共用） |
+| `MOTOR_HOME_SPEED_MMPS` | 20.0 | mm/s | 归零的堵转搜索速度（三轴共用） |
 | `MOTOR_PROBE_SPEED_MMPS` | 5.0 | mm/s | 扫描起始 Z 对刀（接触下降）速度；要慢以减小触停过冲与样品压入量 |
 
 **速度换算公式**：
@@ -378,10 +378,10 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 ```cpp
 // 单程距离(脉冲) = 平台尺寸(mm) × MOTOR_PULSES_PER_MM(800)
-// X: 150 × 800 = 120000脉冲 | Y: 150 × 800 = 120000脉冲(总行程150mm) | Z: 100 × 800 = 80000脉冲
+// X: 150 × 800 = 120000脉冲 | Y: 130 × 800 = 104000脉冲(总行程130mm) | Z: 100 × 800 = 80000脉冲
 #define SCAN_PLATFORM_X_MM     150.0f
 #define SCAN_PLATFORM_Y_MIN_MM   0.0f
-#define SCAN_PLATFORM_Y_MAX_MM  150.0f
+#define SCAN_PLATFORM_Y_MAX_MM  130.0f
 #define SCAN_PLATFORM_Z_MM     100.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f
@@ -391,7 +391,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 |----|-----|------|------|
 | `SCAN_PLATFORM_X_MM` | 150.0 | mm | **X 轴软件限位**：平台 X 方向最大行程，实测后填入（坐标 X ∈ [0, 平台X]） |
 | `SCAN_PLATFORM_Y_MIN_MM` | 0.0 | mm | **Y 轴负端软限位**：坐标 Y ∈ [Y_MIN, Y_MAX]，负止点 = 归零堵转点 = 0 |
-| `SCAN_PLATFORM_Y_MAX_MM` | 150.0 | mm | **Y 轴正端软限位**：正止点 +150 |
+| `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | mm | **Y 轴正端软限位**：正止点 +130（硬件限位） |
 | `SCAN_PLATFORM_Z_MM` | 100.0 | mm | **Z 轴软件限位**：Z ∈ [−平台Z, 0]，顶部止点为零点、向下为负 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 默认扫描分辨率 |
 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 允许的最大分辨率（防止误设过大值） |
@@ -400,7 +400,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 系统**不使用物理限位开关**，坐标零点由 `home` 命令的**物理堵转寻端**建立：
 
-1. `home`：X 负向 / Y 负向 / Z 正向**三轴同时**搜索堵转端点（相电流判据，速度缺省 10mm/s，可选 `speed` 参数覆盖）；X/Y/Z 命中点均定义为 0（Y 负止点即软件零点，无退回行程）
+1. `home`：X 负向 / Y 负向 / Z 正向**三轴同时**搜索堵转端点（相电流判据，速度缺省 20mm/s，可选 `speed` 参数覆盖）；X/Y/Z 命中点均定义为 0（Y 负止点即软件零点，无退回行程）
 2. 归零后坐标系：X ∈ [0, 平台X]、Y ∈ [Y_MIN, Y_MAX]（Y_MIN=0，即负止点）、Z ∈ [−平台Z, 0]（顶部为零点）
 3. 每次移动前计算目标位置 = 当前位置 + 位移量，钳位到上述范围；超出部分截断，电机在边界停止
 
@@ -416,7 +416,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 线扫时间  ≈ 点数 × (移动速度依赖参数)
 ```
 
-例如：X 0~80mm、Y 0~150mm，1mm 分辨率 → 81 × 151 = 12,231 点，仅驻留就约 40.8 分钟
+例如：X 0~80mm、Y 0~130mm，1mm 分辨率 → 81 × 131 = 10,611 点，仅驻留就约 35.4 分钟
 
 ---
 
@@ -536,7 +536,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机参数 | `MOTOR_UART_RX_TIMEOUT_MS` | 100 | ms | 性能调优 |
 | 电机参数 | `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 限制 |
 | 电机参数 | `MOTOR_MAX_RETRY` | 1 | 次 | 性能调优 |
-| 电机参数 | `MOTOR_HOME_SPEED_MMPS` | 10.0 | mm/s | 推荐值 |
+| 电机参数 | `MOTOR_HOME_SPEED_MMPS` | 20.0 | mm/s | 推荐值 |
 | 电机参数 | `MOTOR_PROBE_SPEED_MMPS` | 5.0 | mm/s | 推荐值 |
 | 电机参数 | `MOTOR_MOVE_MODE` | 0x02 | hex | 固定 |
 | 电机参数 | `MOTOR_ACK_WINDOW_MS` | 150 | ms | 固定 |
@@ -564,7 +564,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 启动/诊断 | `MOTOR_BUS_LOOPBACK_TEST` | 0 | — | 诊断 |
 | 平台 | `SCAN_PLATFORM_X_MM` | 150.0 | mm | **必校准** |
 | 平台 | `SCAN_PLATFORM_Y_MIN_MM` | 0.0 | mm | **必校准**（负端=归零堵转点） |
-| 平台 | `SCAN_PLATFORM_Y_MAX_MM` | 150.0 | mm | **必校准**（正端） |
+| 平台 | `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | mm | **必校准**（正端） |
 | 平台 | `SCAN_PLATFORM_Z_MM` | 100.0 | mm | **必校准** |
 | 平台 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 推荐值 |
 | 平台 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 限制 |

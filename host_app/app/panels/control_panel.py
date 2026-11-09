@@ -151,7 +151,7 @@ class ControlPanel(QWidget):
         self._home_speed.setRange(0.5, 100)
         self._home_speed.setDecimals(1)
         self._home_speed.setSingleStep(1.0)
-        self._home_speed.setValue(10)
+        self._home_speed.setValue(20)
         self._home_speed.setSymbolVisible(False)
         self._home_speed.setSuffix(" mm/s")
         btn_row.addWidget(self._home_speed)
@@ -201,7 +201,7 @@ class ControlPanel(QWidget):
         self._scan_type_group = QButtonGroup(self)
         self._point_radio = RadioButton("点扫描")
         self._line_radio = RadioButton("线扫描")
-        self._point_radio.setChecked(True)
+        self._line_radio.setChecked(True)
         self._scan_type_group.addButton(self._point_radio, 0)
         self._scan_type_group.addButton(self._line_radio, 1)
         type_layout.addWidget(self._point_radio)
@@ -246,15 +246,16 @@ class ControlPanel(QWidget):
         self._scan_spins = {}
         _add_spin("X起点(mm)",    "x0",   0.0,   0.0,  999.0,  0, 0)
         _add_spin("X终点(mm)",    "x1", 150.0,   0.1, 999.0,  0, 2)
-        _add_spin("X分辨率(mm)",  "resx",  1.0,  0.1,  10.0,  0, 4)
-        _add_spin("Y起点(mm)",    "y0",   0.0,   0.0,  999.0,  1, 0)
-        # Y 的 0 是归零堵转点(负止点)，+150 是正止点；默认留 1mm 余量，避免最后一行/正向行顶住止点
-        _add_spin("Y终点(mm)",    "y1", 149.0,   0.0,  999.0,  1, 2)
+        _add_spin("X分辨率(mm)",  "resx",  0.1,  0.1,  10.0,  0, 4)
+        _add_spin("扫描起始Y(mm)", "y0",   0.0,   0.0,  130.0,  1, 0)
+        self._scan_spins["y0"].setToolTip(
+            "归零后 Y 先移动到的绝对位置，随后从该处开始扫描。")
+        # Y 的 0 是归零堵点(负止点)，130 是正止点(硬件限位)
+        _add_spin("Y终点(mm)",    "y1", 130.0,   0.0,  130.0,  1, 2)
         self._scan_spins["y1"].setToolTip(
-            "Y 负向 0mm 是归零堵转点，正向 +150mm 是正止点。默认 149mm 留 1mm 余量，"
-            "避免扫描终点顶住止点导致堵转保护/报错；需要满量程可手动改回 150。")
+            "0 是归零堵点，130 是正止点。")
         _add_spin("Y分辨率(mm)",  "resy",  1.0,  0.1,  10.0,  1, 4)
-        _add_spin("提离(mm)",      "z",     1.0,  0.0,  999.0,  2, 0)
+        _add_spin("提离(mm)",      "z",     0.0,  0.0,  999.0,  2, 0)
         _add_spin("速度(mm/s)",  "speed", 10.0, 0.5, 100.0,  2, 2)
         self._scan_spins["speed"].setDecimals(1)
         self._scan_spins["speed"].setSingleStep(1.0)
@@ -297,12 +298,10 @@ class ControlPanel(QWidget):
         grid = QGridLayout()
         grid.setSpacing(3)
         self._config_spins = {}
-        # 两行布置:一行 4 个 spin 会超出左栏宽度(spin 有最小宽度)
+        # Y 轴由硬件限位固定 0~130mm，界面不再提供下限/上限输入
         specs = [
             ("x",    "X行程(mm)", 150.0,   1.0,  9999.0, 0, 0),
             ("z",    "Z行程(mm)", 100.0,   1.0,  9999.0, 0, 2),
-            ("ymin", "Y下限(mm)", 0.0, 0.0, 9999.0, 1, 0),
-            ("ymax", "Y上限(mm)", 150.0, 0.0, 9999.0, 1, 2),
         ]
         for key, label, default, lo, hi, row, col in specs:
             grid.addWidget(QLabel(label), row, col)
@@ -452,15 +451,11 @@ class ControlPanel(QWidget):
         self.scan_stop.emit()
 
     def _on_apply_config(self) -> None:
-        y_min = self._config_spins["ymin"].value()
-        y_max = self._config_spins["ymax"].value()
-        if y_min >= y_max:
-            notify_warning(self, "平台配置错误", "Y下限必须小于Y上限")
-            return
+        # Y 轴范围固定 0~130mm（硬件限位），仍按协议下发 ymin/ymax
         cfg = PlatformConfig(
             x_mm=self._config_spins["x"].value(),
-            y_min_mm=y_min,
-            y_max_mm=y_max,
+            y_min_mm=0.0,
+            y_max_mm=130.0,
             z_mm=self._config_spins["z"].value(),
         )
         self.config_apply.emit(cfg)

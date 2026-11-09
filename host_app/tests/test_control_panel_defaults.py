@@ -1,0 +1,46 @@
+"""测量控制页默认参数、扫描起始Y 与平台 Y 范围(0~130)的回归测试。"""
+
+
+def test_scan_defaults(qapp):
+    from PyQt6.QtWidgets import QLabel
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    assert cp._home_speed.value() == 20.0
+    assert cp._scan_spins["z"].value() == 0.0
+    assert cp._scan_spins["resx"].value() == 0.1
+    assert cp._line_radio.isChecked() and not cp._point_radio.isChecked()
+    assert cp._scan_spins["y0"].value() == 0.0
+    assert cp._scan_spins["y1"].value() == 130.0
+    assert cp._scan_spins["y0"].maximum() == 130.0
+    assert cp._scan_spins["y1"].maximum() == 130.0
+    assert any("扫描起始Y" in lb.text() for lb in cp.findChildren(QLabel))
+
+
+def test_config_group_has_no_y_limits(qapp):
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    assert set(cp._config_spins) == {"x", "z"}
+
+
+def test_y_start_must_be_less_than_end(qapp):
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    emitted = []
+    cp.scan_start.connect(lambda cfg: emitted.append(cfg))
+    cp._scan_spins["y0"].setValue(130.0)
+    cp._scan_spins["y1"].setValue(0.0)
+    cp._on_start_scan()
+    assert emitted == []
+
+
+def test_protocol_defaults():
+    from app.utils.protocol import ScanConfig, PlatformConfig
+
+    c = ScanConfig()
+    assert c.cmd == "scan_line" and c.z_mm == 0.0
+    assert c.res_x_mm == 0.1 and c.y1_mm == 130.0
+    p = PlatformConfig()
+    assert (p.y_min_mm, p.y_max_mm) == (0.0, 130.0)

@@ -98,7 +98,7 @@ static_assert(ADC_FSR_VOLTAGE > 1.5f && ADC_FSR_VOLTAGE < 2.5f,
 #define MOTOR_DEFAULT_SPEED_MMPS  10.0f   // ≈150 RPM
 #define MOTOR_MIN_SPEED_MMPS      0.5f    // ≈7.5 RPM
 #define MOTOR_MAX_SPEED_MMPS      100.0f  // =1500 RPM,上限 3000 留安全余量
-#define MOTOR_HOME_SPEED_MMPS     10.0f   // 归零堵转搜索速度(mm/s),三轴共用;缺省值,可被 home 命令 "speed" 覆盖
+#define MOTOR_HOME_SPEED_MMPS     20.0f   // 归零堵转搜索速度(mm/s),三轴共用;缺省值,可被 home 命令 "speed" 覆盖
 #define MOTOR_PROBE_SPEED_MMPS     5.0f   // 扫描起始 Z 对刀(接触下降)速度(mm/s)
 // 加减速档位:每 (256-档)×50µs 变化 1RPM;0 = 直接启动(无加减速)
 // 爬升时间 = RPM × (256-档) × 0.05ms,档越大越硬(端点冲击越大,易触发堵转/低压保护):
@@ -196,14 +196,14 @@ static_assert(ADC_FSR_VOLTAGE > 1.5f && ADC_FSR_VOLTAGE < 2.5f,
                                           // 否则每次读取固定耗掉这 20ms,位置轮询(6~12ms)永远排不上
 
 // ==================== 扫描平台 ====================
-// X: 150 × 800 = 120000脉冲 | Y: 150 × 800 = 120000脉冲 | Z: 100 × 800 = 80000脉冲
+// X: 150 × 800 = 120000脉冲 | Y: 130 × 800 = 104000脉冲 | Z: 100 × 800 = 80000脉冲
 // 坐标系(归零后生效):X ∈ [0, SCAN_PLATFORM_X_MM]          负止点为零点
 //                     Y ∈ [SCAN_PLATFORM_Y_MIN_MM, SCAN_PLATFORM_Y_MAX_MM]
-//                         负止点(归零堵转点)=0,正止点=+150,总行程150mm
+//                         负止点(归零堵转点)=0,正止点=+130,总行程130mm
 //                     Z ∈ [-SCAN_PLATFORM_Z_MM, 0]          顶部止点为零点,向下为负
 #define SCAN_PLATFORM_X_MM     150.0f
 #define SCAN_PLATFORM_Y_MIN_MM   0.0f
-#define SCAN_PLATFORM_Y_MAX_MM  150.0f
+#define SCAN_PLATFORM_Y_MAX_MM  130.0f
 #define SCAN_PLATFORM_Z_MM     100.0f
 #define SCAN_DEFAULT_RESOLUTION_MM 1.0f
 #define SCAN_MAX_RESOLUTION_MM     10.0f

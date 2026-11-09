@@ -50,19 +50,19 @@ class OverflowWarning:
 class PlatformConfig:
     x_mm: float = 150.0      # X: 行程(0 ~ x)
     y_min_mm: float = 0.0    # Y: 负端软限位(=归零堵转点)
-    y_max_mm: float = 150.0  # Y: 正端软限位
+    y_max_mm: float = 130.0  # Y: 正端软限位(硬件限位固定 0~130)
     z_mm: float = 100.0      # Z: 行程(顶部止点=0,向下为负)
 
 
 @dataclass
 class ScanConfig:
-    cmd: str = "scan_point"
+    cmd: str = "scan_line"
     x0_mm: float = 0.0
     x1_mm: float = 150.0
     y0_mm: float = 0.0
-    y1_mm: float = 149.0
-    z_mm: float = 1.0        # 提离：对刀接触样品后正向退回的距离(mm)
-    res_x_mm: float = 1.0    # 默认 1mm，与固件默认一致；0.1mm 全平台约 224 万点，会超上限
+    y1_mm: float = 130.0
+    z_mm: float = 0.0        # 提离：对刀接触样品后正向退回的距离(mm)
+    res_x_mm: float = 0.1    # 默认 0.1mm；150×130 在 0.1/1.0mm 下约 19.7 万点，接近上限
     res_y_mm: float = 1.0
     speed_mmps: float = 10.0
     dir: str = "x"  # 扫描方向："x"=沿X轴（默认），"y"=沿Y轴
@@ -101,7 +101,7 @@ def scan_estimate(cfg: ScanConfig) -> tuple[int, float]:
 class CommandBuilder:
     @staticmethod
     def home(speed: Optional[float] = None) -> str:
-        """归零。speed 省略时固件用缺省归零速度(MOTOR_HOME_SPEED_MMPS,10 mm/s)。"""
+        """归零。speed 省略时固件用缺省归零速度(MOTOR_HOME_SPEED_MMPS,20 mm/s)。"""
         if speed is None:
             return '{"cmd":"home"}'
         return '{"cmd":"home","speed":' + _format_float(speed) + "}"
@@ -255,11 +255,13 @@ if __name__ == "__main__":
     d = DataParser.parse_line("B=ERRGs F=0 W=8 T=9s BX=ERRGs")
     assert isinstance(d, IdleData) and _m.isnan(d.field_gs) and _m.isnan(d.bx_gs), d
 
-    # 平台配置:Y 为区间,命令用 ymin/ymax(负止点=归零零点)
+    # 平台配置:Y 为区间,命令用 ymin/ymax(负止点=归零零点);Y 硬件限位固定 0~130
     cfg = PlatformConfig()
-    assert cfg.y_min_mm == 0.0 and cfg.y_max_mm == 150.0, cfg
-    assert CommandBuilder.config(cfg) == '{"cmd":"config","x":150,"ymin":0,"ymax":150,"z":100}'
-    assert ScanConfig().y1_mm == 149.0
+    assert cfg.y_min_mm == 0.0 and cfg.y_max_mm == 130.0, cfg
+    assert CommandBuilder.config(cfg) == '{"cmd":"config","x":150,"ymin":0,"ymax":130,"z":100}'
+    assert ScanConfig().cmd == "scan_line"
+    assert ScanConfig().z_mm == 0.0 and ScanConfig().res_x_mm == 0.1
+    assert ScanConfig().y1_mm == 130.0
     assert ScanConfig().repeat == 1
 
     # 归零完成行(上位机多次扫描的握手信号)
