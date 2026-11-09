@@ -33,9 +33,11 @@ def main() -> None:
     # 在 show 时才生效，若按 resize 尺寸居中，show 后窗口会变高并下跳。
     screen = app.primaryScreen()
     if screen is not None:
-        sz = window.size().expandedTo(window.minimumSizeHint())
-        window.move(screen.availableGeometry().center()
-                    - QPoint(sz.width() // 2, sz.height() // 2))
+        avail = screen.availableGeometry()
+        # 小屏（1280×720）上默认 1400×850 会超出屏幕，按可用区域收缩
+        sz = window.size().expandedTo(window.minimumSizeHint()).boundedTo(avail.size())
+        window.resize(sz)
+        window.move(avail.center() - QPoint(sz.width() // 2, sz.height() // 2))
 
     window.show()
 

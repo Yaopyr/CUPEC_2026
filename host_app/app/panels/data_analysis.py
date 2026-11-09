@@ -334,7 +334,14 @@ class DataAnalysisInterface(QWidget):
         gl_layout.addLayout(gl_body)
         right_layout.addWidget(gl_card, 1)
 
-        content.addWidget(right, 1)
+        # 三行图 + 配置栏在 1280×720 下放不下：放进滚动区，窗口够高时仍自动铺满
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setWidget(right)
+        content.addWidget(right_scroll, 1)
         layout.addLayout(content, 1)
 
         # ── 底部状态栏 ──
@@ -972,6 +979,8 @@ class DataAnalysisInterface(QWidget):
 
         glw = GLViewWidget()
         glw.setBackgroundColor((255, 255, 255, 255))
+        # 默认最小高度 240 会让整页在 1280×720 下放不下；压到 180 仍可正常旋转/缩放
+        glw.setMinimumHeight(180)
 
         cb_glw = pg.GraphicsLayoutWidget()
         cb_glw.setMaximumWidth(60)

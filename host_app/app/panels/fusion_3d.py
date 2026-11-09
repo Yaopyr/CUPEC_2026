@@ -184,6 +184,14 @@ class Fusion3DView(QWidget):
     def calibration(self) -> DepthCalibration | None:
         return self._calibration
 
+    def prepare_gl(self) -> None:
+        """在窗口显示前预创建 GL 控件。
+
+        GLViewWidget 若等到窗口可见后才加入布局，Qt 会把顶层窗口撑到内容尺寸
+        （实测 1294×1493，1280×720 屏上变成竖长条）；提前创建可避免。
+        """
+        self._ensure_gl()
+
     def set_result(self, result) -> None:
         """喂入融合结果；只标脏，真正重建在 refresh/showEvent。"""
         self._result = result
@@ -461,7 +469,7 @@ class Fusion3DView(QWidget):
         self._profile_plot.showGrid(x=True, y=True, alpha=0.3)
         self._profile_plot.setLabel("left", "BZ / BX (Gs)")
         self._profile_plot.setLabel("bottom", "X (mm)")
-        self._profile_plot.setMinimumHeight(150)
+        self._profile_plot.setMinimumHeight(100)
         self._curve_bz = self._profile_plot.plot(
             pen=pg.mkPen(BLUE, width=1.5), name="BZ")
         self._curve_bx = self._profile_plot.plot(
@@ -539,7 +547,7 @@ class Fusion3DView(QWidget):
             self._disable_mica()
             view = gl.GLViewWidget()
             view.setBackgroundColor("#ffffff")
-            view.setMinimumSize(320, 240)
+            view.setMinimumSize(320, 120)
             self._hide_placeholder()
             self._holder_layout.addWidget(view, 0, 0)
             self._view = view

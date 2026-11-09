@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QSplitter, QMessageBox, QLabel, QFileDialog,
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea,
 )
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, QSize
 
 from qfluentwidgets import (
     FluentWindow, NavigationItemPosition, FluentIcon as FIF,
@@ -34,6 +34,9 @@ from app.utils.protocol import (
     IdleData, FirmwareMessage, OverflowWarning, MAX_SCAN_POINTS, scan_estimate,
 )
 from app.utils.logger import logger
+
+# 窗口统一最小尺寸（1280×720），所有页面共用。
+MIN_WINDOW_SIZE = QSize(1280, 720)
 
 
 class _StatusWidget(QWidget):
@@ -129,7 +132,18 @@ class SettingsInterface(QWidget):
         super().__init__(parent)
         self.setObjectName("SettingsInterface")
 
-        layout = QVBoxLayout(self)
+        # 设置页内容较高：放进滚动区，1280×720 下也不会被裁掉
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        container = QWidget()
+        outer.addWidget(scroll)
+        scroll.setWidget(container)
+
+        layout = QVBoxLayout(container)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(16)
 
@@ -251,6 +265,8 @@ class MainWindow(FluentWindow):
         self._analysis_panel = AnalysisPanel()
         self._data_analysis = DataAnalysisInterface()
         self._fusion = FusionAnalysisInterface(self._data_store)
+        # 必须在窗口显示前建好 GL 控件，否则首次打开 3D 标签页时窗口会被撑成竖长条
+        self._fusion.prepare_3d_gl()
         self._status_widget = _StatusWidget()
 
         self._setup_ui()
@@ -322,6 +338,9 @@ class MainWindow(FluentWindow):
 
         # 导航栏展开时以悬浮菜单覆盖内容（MENU 模式），不挤压页面
         self.navigationInterface.setMinimumExpandWidth(1_000_000)
+
+        # 所有页面统一最小尺寸 1280×720
+        self.setMinimumSize(MIN_WINDOW_SIZE)
 
         self._status_widget.show_message("就绪 — 请选择连接方式并连接设备", 5000)
 

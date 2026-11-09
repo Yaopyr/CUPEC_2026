@@ -17,10 +17,10 @@ from typing import Optional
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, QEvent
 from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QFileDialog, QGraphicsEllipseItem,
-    QGraphicsRectItem, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QGraphicsRectItem, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLayout,
     QScrollArea, QSizePolicy, QSplitter, QTabWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -142,7 +142,27 @@ class FusionAnalysisInterface(QWidget):
     # ==================== UI ====================
 
     def _setup_ui(self) -> None:
-        root = QVBoxLayout(self)
+        # 整页放进滚动区：QTabWidget 的高度需求（融合总览三张热力图约 1300px）
+        # 会经布局传导到顶层窗口，把窗口撑成竖长条；滚动区可隔断这个传导。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._scroll = None
+        self._container = None
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        container = QWidget()
+        outer.addWidget(scroll)
+        scroll.setWidget(container)
+        self._scroll = scroll
+        self._container = container
+        scroll.installEventFilter(self)
+
+        root = QVBoxLayout(container)
+        # 不把布局最小尺寸写回容器，否则滚动区会按内容高度撑出滚动条
+        root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
@@ -348,6 +368,20 @@ class FusionAnalysisInterface(QWidget):
         self._butterfly = FusionButterflyView()
         self._tabs.addTab(self._butterfly, "蝶形图")
         return self._tabs
+
+    def prepare_3d_gl(self) -> None:
+        """在窗口显示前预创建 3D 的 GL 控件，避免显示后被撑大窗口。"""
+        self._view3d.prepare_gl()
+
+    def eventFilter(self, obj, event) -> bool:
+        """把内容高度钉到视口高度：滚动区只用来隔断高度传导，不产生滚动条。"""
+        if obj is self._scroll and event.type() == QEvent.Type.Resize:
+            QTimer.singleShot(0, self._fit_container)
+        return super().eventFilter(obj, event)
+
+    def _fit_container(self) -> None:
+        if self._scroll is not None and self._container is not None:
+            self._container.setFixedHeight(self._scroll.viewport().height())
 
     def _create_overview_tab(self) -> QWidget:
         w = QWidget()
