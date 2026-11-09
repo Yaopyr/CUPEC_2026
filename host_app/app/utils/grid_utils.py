@@ -238,7 +238,7 @@ def points_to_grid(
 def connected_components(mask: np.ndarray) -> list[list[tuple[int, int]]]:
     """8 连通域 BFS，返回每个分量的 (row, col) 列表。
 
-    与 defect_detector 的同名实现等价；复制到公共模块，避免跨页 import 私有函数。
+    与融合热点连通域分析共用；放在公共模块，避免跨页 import 私有函数。
     """
     m = np.pad(np.asarray(mask, dtype=bool), 1)
     comps: list[list[tuple[int, int]]] = []

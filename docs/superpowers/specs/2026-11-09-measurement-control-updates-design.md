@@ -55,7 +55,7 @@
 - `panels/control_panel.py`：`_home_speed` 默认 10→20；`z` 默认 1.0→0.0；`resx` 默认 1.0→0.1；`_line_radio.setChecked(True)`（点扫描取消默认）。
 - `utils/protocol.py` 的 `ScanConfig` 镜像默认值同步：`cmd="scan_line"`、`z_mm=0.0`、`res_x_mm=0.1`、`y1_mm=130.0`；文件末尾自检断言同步。
 - 固件 `config.h` 的 `MOTOR_HOME_SPEED_MMPS` 10→20（上位机不显式下发速度时的兜底）；`SCAN_DEFAULT_RESOLUTION_MM` 保持 1.0（上位机总是显式下发）。
-- 已知后果：X 0.1mm × 150mm × 130 行 ≈ 19.7 万点，接近 20 万上限；线扫描约 33 分钟。
+- 已知后果：X 0.1mm × 150mm × 130 行 ≈ 19.7 万点，接近 20 万上限；线扫描约 67 分钟（含回程，按 10mm/s 往返估算）。
 
 ### 5.2 扫描起始 Y
 

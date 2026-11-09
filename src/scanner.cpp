@@ -707,7 +707,7 @@ void Scanner::_cmdHome(float speedMmps)
     // 仅靠 0x27 会让电机触底后继续走(见 config.h MOTOR_SEARCH_ENCODER_*)
     _x->searchTo(_x->getPosition() - _mmToSteps(_platformX + MOTOR_HOME_MARGIN_MM, _stepsPerMmX),
                  true, MOTOR_STALL_CURRENT_MA, false, true);
-    // Y 与 X 同向:直接负向搜索至负止点。取全程(Y_MAX-Y_MIN)+余量,保证从正止点(+150)
+    // Y 与 X 同向:直接负向搜索至负止点。取全程(Y_MAX-Y_MIN)+余量,保证从正止点(+130)
     // 一次就能搜到负止点(0),且不会因目标未越过止点而停在中途
     _y->searchTo(_y->getPosition() - _mmToSteps((_platformYMax - _platformYMin) + MOTOR_HOME_MARGIN_MM, _stepsPerMmY),
                  true, MOTOR_STALL_CURRENT_MA, false, true);

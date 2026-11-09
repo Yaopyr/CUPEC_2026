@@ -643,8 +643,7 @@ class MainWindow(FluentWindow):
         except CommunicationError as e:
             self._finalize_post_batch_home(False, f"归零命令发送失败: {e}")
 
-    def _finalize_post_batch_home(self, ok: bool, reason: str = "",
-                                  skipped: bool = False) -> None:
+    def _finalize_post_batch_home(self, ok: bool, reason: str = "") -> None:
         """统一收尾“批次结束后自动归零”：成功/超时/ERROR/断线都走这里。"""
         self._home_done_timer.stop()
         self._live_refresh_timer.stop()
@@ -670,12 +669,11 @@ class MainWindow(FluentWindow):
                 f"Scan batch completed with auto-home: "
                 f"{total} run(s), {total_points} points")
         else:
-            action = "自动归零已跳过" if skipped else "自动归零失败"
+            action = "自动归零失败"
             msg = (f"扫描完成（{final_points} 点，数据已保存），"
                    f"{action}: {reason} — 请手动归零")
             self._status_widget.show_message(msg, 0)
-            (logger.info if skipped else logger.warning)(
-                f"Auto-home {'skipped' if skipped else 'failed'} after scan batch: {reason}")
+            logger.warning(f"Auto-home failed after scan batch: {reason}")
             notify_warning(self, action, msg)
 
     def _archive_current_run(self) -> None:

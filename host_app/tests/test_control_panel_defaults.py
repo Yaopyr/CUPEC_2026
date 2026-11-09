@@ -36,6 +36,33 @@ def test_y_start_must_be_less_than_end(qapp):
     assert emitted == []
 
 
+def test_y_scan_rejects_equal_start_and_end(qapp):
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    cp._dir_y_radio.setChecked(True)
+    emitted = []
+    cp.scan_start.connect(lambda cfg: emitted.append(cfg))
+    cp._scan_spins["y0"].setValue(130.0)
+    cp._scan_spins["y1"].setValue(130.0)
+    cp._on_start_scan()
+    assert emitted == []
+
+
+def test_x_scan_allows_equal_start_and_end(qapp):
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    cp._dir_x_radio.setChecked(True)
+    emitted = []
+    cp.scan_start.connect(lambda cfg: emitted.append(cfg))
+    cp._scan_spins["y0"].setValue(50.0)
+    cp._scan_spins["y1"].setValue(50.0)
+    cp._on_start_scan()
+    assert len(emitted) == 1
+    assert emitted[0].dir == "x"
+
+
 def test_protocol_defaults():
     from app.utils.protocol import ScanConfig, PlatformConfig
 
