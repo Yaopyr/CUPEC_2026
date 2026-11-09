@@ -24,7 +24,9 @@ import math
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
+)
 from qfluentwidgets import CheckBox, ComboBox, DoubleSpinBox
 
 from app.models.fusion_butterfly import (
@@ -35,6 +37,12 @@ from app.utils.logger import logger
 MODE_ITEMS = ["自动", "手动"]
 # 每行最多 3 张子图，色标独占最后一列
 PLOT_COLS = 3
+# 每个子图单元固定成正方形（列宽=行高），避免窗口变窄时各列宽窄不一；
+# 尺寸取到能容纳两行标题（最长约 470px）且留出坐标轴边距。
+CELL = 480
+# 绘图区（ViewBox）本身也固定成正方形：等比例锁定后各子图的可见范围
+# 才严格是 ±common_limit，同一尺寸的环在不同子图里视觉大小一致。
+VIEWBOX = 380
 # 闭合圆用 181 个点（含首尾同点），保证 max|cos| 恰为 1
 CIRCLE_POINTS = 181
 CIRCLE_COLOR = (30, 110, 220)
@@ -134,7 +142,6 @@ class FusionButterflyView(QWidget):
         """喂入融合结果：同步 Y 轴范围后重绘。"""
         self._result = result
         self._selected_id = None
-        self._sync_y_axis()
         self.refresh()
 
     def set_selected(self, hotspot_id) -> None:
@@ -144,6 +151,7 @@ class FusionButterflyView(QWidget):
     def refresh(self) -> None:
         """按当前结果与中心线设置重建蝶形数据并重绘；异常只降级为提示。"""
         try:
+            self._sync_y_axis()
             self._refresh_body()
         except Exception as e:
             logger.exception("蝶形图绘制失败")
@@ -194,7 +202,13 @@ class FusionButterflyView(QWidget):
         self._glw = pg.GraphicsLayoutWidget()
         self._glw.setObjectName("fusionButterflyPlotArea")
         self._glw.setBackground("w")
-        root.addWidget(self._glw, 1)
+        # 子图单元尺寸固定，窗口变窄时用滚动条而不是挤压各列
+        self._scroll = QScrollArea()
+        self._scroll.setObjectName("fusionButterflyScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidget(self._glw)
+        root.addWidget(self._scroll, 1)
 
         self._info_label = QLabel(NO_RESULT_TEXT)
         self._info_label.setObjectName("fusionButterflyInfoLabel")
@@ -228,20 +242,27 @@ class FusionButterflyView(QWidget):
             self.refresh()
 
     def _sync_y_axis(self) -> None:
-        """Y 微调框范围取 grid.y；没有 Y 轴时禁用手动模式。"""
+        """Y 微调框范围取 grid.y；没有 Y 轴时连「手动」一起禁用。"""
         y = _grid_y(self._result)
         y = y[np.isfinite(y)]
+        self._mode_combo.blockSignals(True)
         self._y_spin.blockSignals(True)
         if y.size == 0:
+            # 没有 Y 轴就没有「手动选行」：强制回自动并禁用下拉，
+            # 否则切到手动会拿 0.0 去取最近行，信息条还会写「手动」。
+            self._mode_combo.setCurrentIndex(0)
+            self._mode_combo.setEnabled(False)
             self._y_spin.setRange(0.0, 0.0)
             self._y_spin.setEnabled(False)
         else:
+            self._mode_combo.setEnabled(True)
             lo, hi = float(np.min(y)), float(np.max(y))
             self._y_spin.setRange(lo, hi)
             if not (lo <= self._y_spin.value() <= hi):
                 self._y_spin.setValue(0.5 * (lo + hi))
             self._y_spin.setEnabled(self._mode_combo.currentIndex() == 1)
         self._y_spin.blockSignals(False)
+        self._mode_combo.blockSignals(False)
 
     # ==================== 绘制 ====================
 
@@ -264,12 +285,15 @@ class FusionButterflyView(QWidget):
         self._clear_plots()
         if not data.segments:
             return
+        rows = (len(data.segments) + PLOT_COLS - 1) // PLOT_COLS
+        cols = min(len(data.segments), PLOT_COLS)
         for i, segment in enumerate(data.segments):
             row, col = divmod(i, PLOT_COLS)
             plot = self._glw.addPlot(row=row, col=col)
             self._plots.append(plot)
             self._setup_plot(plot, segment, data)
-        self._add_colorbar(data, min(len(data.segments), PLOT_COLS))
+        self._add_colorbar(data, cols, rows)
+        self._fix_cell_sizes(rows, cols)
         self._update_circles()
 
     def _setup_plot(self, plot: pg.PlotItem, segment: ButterflySegment,
@@ -282,8 +306,15 @@ class FusionButterflyView(QWidget):
         plot.setLabel("bottom", "Bx0（Gs）")
         plot.setLabel("left", "Bz0（Gs）")
         plot.showGrid(x=True, y=True, alpha=0.3)
-        # 等比例：蝶形环的形态只在 1:1 尺度下才有意义
+        # 标题文本会撑宽列/行，让固定单元格尺寸失效
+        plot.setMinimumWidth(0)
+        plot.setMinimumHeight(0)
+        # 等比例：蝶形环的形态只在 1:1 尺度下才有意义。
+        # ViewBox 固定成正方形，可见范围才严格是 ±limit，各子图完全一致。
         plot.setAspectLocked(True)
+        viewbox = plot.getViewBox()
+        viewbox.setFixedWidth(VIEWBOX)
+        viewbox.setFixedHeight(VIEWBOX)
         plot.setXRange(-limit, limit, padding=0)
         plot.setYRange(-limit, limit, padding=0)
 
@@ -333,7 +364,8 @@ class FusionButterflyView(QWidget):
             plot.addItem(label)
             texts.append(label)
 
-    def _add_colorbar(self, data: ButterflyData, col: int) -> None:
+    def _add_colorbar(self, data: ButterflyData, col: int, rows: int) -> None:
+        """色标放在最后一列并跨满所有行，4~6 段时也占满整列高度。"""
         upper = _safe_limit(data.color_upper)
         cbar = pg.ColorBarItem(
             values=(0.0, upper), colorMap=JET, label="|B|（Gs）",
@@ -341,9 +373,27 @@ class FusionButterflyView(QWidget):
         dummy = pg.ImageItem()
         dummy.setImage(np.zeros((2, 2), dtype=np.float64))
         cbar.setImageItem(dummy)
-        self._glw.addItem(cbar, row=0, col=col)
+        self._glw.addItem(cbar, row=0, col=col, rowspan=rows)
         self._cbar = cbar
         self._cbar_dummy = dummy
+
+    def _fix_cell_sizes(self, rows: int, cols: int) -> None:
+        """把每个子图单元固定成正方形，并同步重排一次。
+
+        只设固定宽高还不够：ViewBox 的几何要等布局激活后才更新，
+        第二行起的子图会沿用旧几何、可见范围与第一行不一致。
+        这里主动 activate 一次，保证（含离屏测试）所有子图范围一致。
+        """
+        layout = self._glw.ci.layout
+        for col in range(cols):
+            layout.setColumnFixedWidth(col, CELL)
+        for row in range(rows):
+            layout.setRowFixedHeight(row, CELL)
+        layout.activate()
+        # 让滚动区按整张网格的大小出滚动条，而不是挤压单元格
+        size = self._glw.ci.geometry().size()
+        self._glw.setMinimumSize(
+            int(math.ceil(size.width())), int(math.ceil(size.height())))
 
     def _set_circle_data(self, item: pg.PlotCurveItem, radius: float) -> None:
         """阈值圆：181 个点闭合；半径不可用（≤0）时清空。"""
@@ -374,6 +424,8 @@ class FusionButterflyView(QWidget):
         self._cbar = None
         self._cbar_dummy = None
         self._glw.clear()
+        # 清空后不能再保留整张网格的最小尺寸，否则空图仍撑出滚动条
+        self._glw.setMinimumSize(0, 0)
 
     def _info_text(self, data: ButterflyData) -> str:
         mode = "自动" if data.auto_selected else "手动"

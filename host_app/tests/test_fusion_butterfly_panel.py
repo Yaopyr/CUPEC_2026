@@ -50,6 +50,16 @@ def _two_peak_result(ny: int = 12):
     return _stub(bx, bz, x=x)
 
 
+def _multi_peak_result(n: int = 4, ny: int = 12):
+    """n 个等间距峰 → n 段，用于验证多行布局下各子图范围仍一致。"""
+    x = np.arange(80, dtype=float)
+    row = sum(_gaussian(x, center, 10.0)
+              for center in np.linspace(10.0, 70.0, n))
+    bx = np.tile(row, (ny, 1))
+    bz = np.zeros_like(bx)
+    return _stub(bx, bz, x=x)
+
+
 @pytest.fixture()
 def view(qapp):
     widget = FusionButterflyView()
@@ -68,15 +78,34 @@ def test_one_subplot_per_segment(view):
 def test_axis_labels_and_aspect(view):
     view.set_result(_two_peak_result())
 
-    plot = view._plots[0]
-    assert plot.getAxis("bottom").labelText == "Bx0（Gs）"
-    assert plot.getAxis("left").labelText == "Bz0（Gs）"
-    assert plot.getViewBox().state["aspectLocked"]
-    # 等比例锁定后实际 viewRange 会按控件长宽比外扩，这里断言设定值（targetRange）
     limit = view.data.common_limit
-    x_range, y_range = plot.getViewBox().targetRange()
-    assert x_range == pytest.approx([-limit, limit], rel=1e-6)
-    assert y_range == pytest.approx([-limit, limit], rel=1e-6)
+    for plot in view._plots:
+        assert plot.getAxis("bottom").labelText == "Bx0（Gs）"
+        assert plot.getAxis("left").labelText == "Bz0（Gs）"
+        assert plot.getViewBox().state["aspectLocked"]
+        # 等比例锁定后可见范围必须仍是 ±common_limit（容差 2%），
+        # 否则同一尺寸的环在不同子图里视觉大小不同。
+        x_range, y_range = plot.getViewBox().viewRange()
+        assert x_range == pytest.approx([-limit, limit], rel=0.02)
+        assert y_range == pytest.approx([-limit, limit], rel=0.02)
+    ranges = [plot.getViewBox().viewRange() for plot in view._plots]
+    for rng in ranges[1:]:
+        np.testing.assert_allclose(rng, ranges[0], rtol=1e-9)
+
+
+def test_all_subplots_share_same_range(view):
+    """4 段 → 2 行 3 列（含跨行色标），各子图可见范围仍完全一致。"""
+    view.set_result(_multi_peak_result(4))
+
+    assert len(view.data.segments) == 4
+    assert len(view._plots) == 4
+    limit = view.data.common_limit
+    ranges = [plot.getViewBox().viewRange() for plot in view._plots]
+    for x_range, y_range in ranges:
+        assert x_range == pytest.approx([-limit, limit], rel=0.02)
+        assert y_range == pytest.approx([-limit, limit], rel=0.02)
+    for rng in ranges[1:]:
+        np.testing.assert_allclose(rng, ranges[0], rtol=1e-9)
 
 
 def test_start_end_markers_exist(view):
@@ -91,6 +120,18 @@ def test_start_end_markers_exist(view):
     assert view._end_items[0].opts["symbol"] == "s"
     assert "起点" in view._start_texts[0].textItem.toPlainText()
     assert "终点" in view._end_texts[0].textItem.toPlainText()
+
+    # 标记坐标必须落在段首/段尾的有限采样点上
+    segment = view.data.segments[0]
+    finite = np.isfinite(segment.rel_bx) & np.isfinite(segment.rel_bz)
+    idx = np.flatnonzero(finite)
+    start = (segment.rel_bx[idx[0]], segment.rel_bz[idx[0]])
+    end = (segment.rel_bx[idx[-1]], segment.rel_bz[idx[-1]])
+    for item, expected in ((view._start_items[0], start),
+                           (view._end_items[0], end)):
+        xs, ys = item.getData()
+        np.testing.assert_allclose(xs, [expected[0]])
+        np.testing.assert_allclose(ys, [expected[1]])
 
 
 def test_circle_hidden_by_default(view):
@@ -134,7 +175,10 @@ def test_no_segments_shows_note(view):
     assert view.data.segments == []
     assert view._plots == []
     text = view._info_label.text()
-    assert "峰" in text
+    # 自动选线失败时 note 是「未找到同时包含显著峰与稳定基准的扫描线…」，
+    # 这里只锁定「无显著峰」这一关键结论，避免复述整段文案。
+    assert "无显著峰" in text
+    assert view.data.note in text
     assert "nan" not in text.lower()
 
 
