@@ -1,3 +1,8 @@
+"""PyInstaller 打包脚本 — 生成单文件、无控制台的 CUPEC_Controller.exe。
+
+用法：在 host_app/ 下执行 python build_exe.py，产物落在 dist/。
+"""
+
 import PyInstaller.__main__
 from pathlib import Path
 

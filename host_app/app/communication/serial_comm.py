@@ -1,3 +1,5 @@
+"""串口通道 — pyserial 后台线程收发，带写超时保护、重连与幂等命令重发。"""
+
 import threading
 import time
 from typing import Optional

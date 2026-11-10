@@ -1,3 +1,5 @@
+"""扫描数据仓库 — 增量网格/统计缓存、2D 基线校正与按轮导出取值。"""
+
 from typing import Optional
 import math
 import numpy as np

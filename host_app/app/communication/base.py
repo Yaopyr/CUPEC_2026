@@ -1,3 +1,5 @@
+"""通信通道抽象基类 — 数据/连接/错误信号 + 按行切分的公共实现。"""
+
 from typing import Any, Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal

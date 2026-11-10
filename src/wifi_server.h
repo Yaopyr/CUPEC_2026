@@ -1,3 +1,4 @@
+// WiFi STA + TCP 服务器封装：非阻塞地等 WiFi 连接与客户端接入，按行切分命令进 8 深环形队列。
 #ifndef WIFI_SERVER_H
 #define WIFI_SERVER_H
 

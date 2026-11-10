@@ -255,7 +255,7 @@ void Scanner::update()
         break;
 
     case PHASE_FAST_RETURN:
-        // 快轴从 total 回 0（不采样）。X 的 0 点压在负止点时，searchTo 收尾，
+        // 快轴从 total 回 0（不采样）。0 点压在负止点(沿 X 扫 x0≈0 / 沿 Y 扫 y0≈0)时，searchTo 收尾，
         // 命中且离零点足够近则重锚 0；未命中且越过零点则退回 0；命中过远判卡阻。
         if (!_fast()->isMoving())
         {
@@ -563,7 +563,7 @@ void Scanner::_startScanCommon(const String& cmd, bool isLineScan)
     _z->takeFault();
 
     // Parse scan range with backward compat (old "x"/"y" = end range from 0)
-    // Y 合法范围为 [Y下限,Y上限](含负值),缺省哨兵用 -9999 避免与负坐标冲突
+    // Y 合法范围为 [Y下限,Y上限](下限钳到 0,负止点即零点),缺省哨兵用 -9999 避免与合法坐标冲突
     float x0 = _parseFloat(cmd, "x0", 0);
     float x1 = _parseFloat(cmd, "x1", -1);
     float y0 = _parseFloat(cmd, "y0", 0);
@@ -678,7 +678,7 @@ bool Scanner::_motorsOnline(const char* action)
 void Scanner::_cmdHome(float speedMmps)
 {
     // 前置在线检查:离线轴的运动命令会被静默跳过(软件坐标还会被写成搜索目标值),
-    // 并行归零下更要等其余轴搜完(12~21s)才报"未检测到堵转"——先查后动,失败原因一目了然。
+    // 并行归零下更要等其余轴搜完(20mm/s 下最长 X 轴 170mm ≈8.5s)才报"未检测到堵转"——先查后动,失败原因一目了然。
     // 归零一开始就作废当前的绝对坐标映射,直到三轴都命中为止。
     _homed = false;
     if (!_motorsOnline("归零")) return;
@@ -776,7 +776,7 @@ void Scanner::_cmdMove(const String& cmd)
     }
     if (my > AXIS_NOT_SET)
     {
-        // Y 零点偏正止点一侧:软限位 [Y下限,Y上限]
+        // Y 零点在负止点:软限位 [Y下限,Y上限](下限 ≥ 0)
         long targetAbsY = _y->getPosition() + _absOffsetStepsY + _mmToSteps(my, _stepsPerMmY);
         if (targetAbsY < minStepsY) targetAbsY = minStepsY;
         if (targetAbsY > maxStepsY) targetAbsY = maxStepsY;

@@ -1,3 +1,5 @@
+"""项目日志 — 按天写 ~/CUPEC_2026/logs（5 MB 轮转、保留 5 份）+ 控制台 INFO 输出。"""
+
 import logging
 import sys
 from pathlib import Path

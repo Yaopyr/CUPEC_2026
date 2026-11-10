@@ -1,3 +1,5 @@
+// ADS1115 + 双 TMR265x 探头驱动：独立 I2C 总线 Wire1，共用地址 0x48，靠 mux 切换读两路差分。
+// 未初始化/读取失败/饱和一律返回 NAN；数组下标是逻辑角色(BZ=0/BX=1)，不是 AIN 编号。
 #ifndef SENSOR_H
 #define SENSOR_H
 

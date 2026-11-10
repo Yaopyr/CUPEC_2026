@@ -1,3 +1,5 @@
+"""串口/WiFi 文本协议 — 数据行解析、命令构造与扫描点数/耗时估算。"""
+
 from __future__ import annotations
 import math
 import re

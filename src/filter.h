@@ -1,3 +1,5 @@
+// 滑动窗口均值滤波器（O(1) 更新），BZ/BX 各一个独立实例。
+// 窗口大小可在 1..FILTER_WINDOW_MAX 间运行期调整；begin() 不清窗口大小，只有 setWindowSize() 改它。
 #ifndef FILTER_H
 #define FILTER_H
 

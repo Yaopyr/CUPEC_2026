@@ -37,7 +37,7 @@ MAX_FWHM_SIDE = 99
 
 @dataclass
 class DepthCalibration:
-    """深度标定模型(预留接口): d = a·p+b(linear) / a·ln(p)+b(log) / a·p^c+b(power)。
+    """深度标定模型: d = a·p+b(linear) / a·ln(p)+b(log) / a·p^c+b(power)。
 
     p 是热点深度代理量(Gs), d 是估计深度(mm)。系数与范围来自标定文件,
     超出 range 的结果只标注外推, 不改变数值。

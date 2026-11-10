@@ -1,3 +1,4 @@
+// WiFi/TCP 服务器实现：连接与客户端接入按节流轮询，收到的字节按行入队供主循环取用。
 #include "wifi_server.h"
 
 WifiServer wifiServer;

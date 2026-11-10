@@ -74,7 +74,7 @@ public:
     // 中途不需要坐标,置 true 只会多占总线时间。
     // detectEncoderFreeze=true:同时按 MOTOR_SEARCH_ENCODER_POLL_MS 轮询 0x36,
     // 判定窗口内编码器无位移也计为堵转命中——相电流升不到阈值的机械止点用它兜底。
-    // 归零三轴启用;扫描对刀不启用。
+    // 归零三轴与行末返回启用;扫描对刀不启用。
     void searchTo(long targetPulses, bool announce = true,
                   int stallMa = MOTOR_STALL_CURRENT_MA,
                   bool pollPositionDuringSearch = false,

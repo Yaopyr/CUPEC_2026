@@ -95,6 +95,13 @@ ESP32-S3-WROOM-1-N16R8
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
+│ Serial0.setTxBufferSize(2048)│  UART0 TX 环形缓冲（须在 begin() 前）
+│ Serial0.begin(115200,8N1,    │  UART0: RX=GPIO44, TX=GPIO43
+│              44, 43)         │
+│ delay(500)                   │  等 USB CDC 枚举完成
+└──────────────┬───────────────┘
+               ▼
+┌──────────────────────────────┐
 │ display.begin()              │  OLED 初始化 (I2C0) — 先显示启动画面
 │   ├─ Wire.begin(GPIO14,13)   │  WiFi 连接耗时 10+ 秒，OLED 先行
 │   ├─ oled->begin(SSD1306)    │  ← 失败静默（不卡死）
@@ -103,9 +110,10 @@ ESP32-S3-WROOM-1-N16R8
                ▼
 ┌──────────────────────────────┐
 │ wifi_server.begin()           │  初始化 WiFi STA + TCP 服务端
-│   ├─ WiFi.begin(ssid, pass)   │  连接路由器（STA 模式）
-│   ├─ server.begin(port)      │
-│   └─ 开始监听 TCP 连接       │
+│   ├─ new WiFiServer(port)     │  仅创建对象，此时尚未监听
+│   ├─ WiFi.mode(WIFI_STA)      │
+│   └─ WiFi.begin(ssid, pass)   │  异步连接；update() 检测到
+│                               │  WL_CONNECTED 后才 server->begin()
 └──────────────┬───────────────┘
                ▼
 ┌──────────────────────────────┐
@@ -244,7 +252,7 @@ loop() 单次迭代
 | 电机实时位置轮询 | 6ms（仅运动中） | 0x32（输入脉冲数），线扫追赶采样用，`now - _lastPosPollMs >= 6`；与状态轮询按"超期比例"公平交替，谁都不会被饿死 |
 | 按钮消抖 | 50ms | `now - _lastDebounceTime > 50` |
 
-> 电机轮询走共用 UART1 总线：每次 `Stepper::update()` 最多发起一次 UART 事务；状态轮询与位置轮询都到期时按"超期比例"公平交替（原为状态优先的硬 `else if`，循环一圈 ≥30ms 时位置轮询会被彻底饿死）。定长寄存器（0x32/0x3A/0x27）收齐完整帧即返回，单次查询典型耗时 ~1ms；长度不定的命令应答仍按 `MOTOR_FRAME_GAP_MS`(20ms) 字节间隔判帧，应答总超时 100ms。
+> 电机轮询走共用 UART1 总线：每次 `Stepper::update()` 最多发起一次 UART 事务；状态轮询与位置轮询都到期时按"超期比例"公平交替（原为状态优先的硬 `else if`，循环一圈 ≥30ms 时位置轮询会被彻底饿死）。定长寄存器（0x32/0x3A/0x27）收齐完整帧即返回，单次查询典型耗时 ~1ms；长度不定的命令应答仍按 `MOTOR_FRAME_GAP_MS`(20ms) 字节间隔判帧，观察窗口为 `MOTOR_ACK_WINDOW_MS`(150ms)。
 
 ---
 
@@ -338,7 +346,7 @@ setEnabled(false)
 | 位置清零 | `0A 6D` | 上电位置定义为软件零点 |
 | 解除堵转保护 | `0E 52` | 保护触发后恢复 |
 | 状态标志 | `0x3A` | bit1 已到达 / bit2 堵转 / bit3 堵转保护触发 |
-| 实时位置 | `0x32` | 输入脉冲数（位置寄存器）——位置真源；`0x36` 编码器寄存器仅自检/诊断打印用，不参与运动计算 |
+| 实时位置 | `0x32` | 输入脉冲数（位置寄存器）——位置真源；`0x36` 编码器寄存器用于自检/诊断打印与归零搜索的"编码器无位移"兜底，不参与位置换算 |
 
 **位置基准同步**：位置命令固定用运动模式 0x02（相对当前实时位置），每次发运动命令前当场读一次 `0x32` 同步参考点——每程都从电机实际所在处重算，急停/堵转打断后误差不累积；读不到时按软件位置推算，总线偶发错误也能走。
 
@@ -441,7 +449,7 @@ processIncomingCommand(cmd)              // main.cpp:61-65
 
 | 特性 | scan_point (点扫描) | scan_line (线扫描) |
 |------|---------------------|---------------------|
-| 快速轴移动方式 | 步进→停止→采集→步进 | 连续移动→定时采集 |
+| 快速轴移动方式 | 步进→停止→采集→步进 | 连续移动→位置追赶采样 |
 | 数据采集时机 | 每个点停留 200ms 后 | 位置追赶采样——每经过一个网格点采样一次 |
 | 行间返回方式 | 行末返回 0（不采样），下一行仍从 0 正向扫描 | 行末返回 0（不采样），下一行仍从 0 正向扫描 |
 | 采样密度 | 由 resolution 决定 | 由 resolution + 速度决定 |
@@ -503,7 +511,7 @@ processIncomingCommand(cmd)              // main.cpp:61-65
 
 参数容错：
 - 超出平台范围自动钳位（X [0,平台X]、Y [Y下限,Y上限]、`z` 提离 ≤ 平台Z）
-- `x0 > x1` → `x0 = x1` (退化到单点)
+- `x0 > x1` → `x0 = x1`（范围归零：快轴补一个网格步长，每行采样 2 个点（0 与 1 步），行数仍由慢轴分辨率决定）
 - `resX` / `resY` 最小值 1 步
 
 ### 8.5 坐标系统
@@ -511,7 +519,7 @@ processIncomingCommand(cmd)              // main.cpp:61-65
 - **软件零点**：`home` 命令做物理寻端（Z 正向 / X 负向 / Y 负向搜索至堵转）后定义：
   X∈[0,平台X]、Y∈[0,平台Y]（负止点=0）、Z∈[-平台Z,0]（顶部=0，向下为负）；上电时 `0A 6D` 清零使上电位置暂为 0，归零后才与机械端点对齐
 - **位置追踪**：`_currentPos`（脉冲）←→ `_stepsToMm()` (毫米)；运动中由位置寄存器 0x32 轮询实时刷新
-- **扫描坐标**：`home` 用三轴堵转寻端定义平台绝对零点（X/Y 负止点、Z 顶止点）。扫描时 `x0/y0` 是平台绝对坐标，X/Y 先移动到该点并执行一次 `home` 之后的绝对映射；内部行计数器以扫描原点为 0，SCAN 输出时用 `_absOffsetSteps*` 换算回平台绝对坐标（恒为 x0..x1 / y0..y1）。Z 对刀接触样品、提离后把该处定义为扫描面 Z=0。快轴每行固定 0→终点单向采样，行末返回 0 不采样；返回 0 若落在快轴负止点（沿 X 扫且 `x0≈0`，或沿 Y 扫且 `y0≈0`），用 `searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()))`（2mm 短搜索）收尾：命中且距零点 ≤ `MOTOR_RETURN_ANCHOR_TOL_MM`(2mm) 则重锚 0，命中过远或搜索未命中且未越过零点则判卡阻中止，未命中但已越过零点则退回 0；返回段（`PHASE_FAST_RETURN`）不采样，搜索期间只轮询位置（0x32），不发射采样点。整批最后一次扫描结束后由上位机自动执行 `home` 重建绝对零点。未归零时固件拒绝扫描
+- **扫描坐标**：`home` 用三轴堵转寻端定义平台绝对零点（X/Y 负止点、Z 顶止点）。扫描时 `x0/y0` 是平台绝对坐标，X/Y 先移动到该点并执行一次 `home` 之后的绝对映射；内部行计数器以扫描原点为 0，SCAN 输出时用 `_absOffsetSteps*` 换算回平台绝对坐标（恒为 x0..x1 / y0..y1）。Z 对刀接触样品、提离后把该处定义为扫描面 Z=0。快轴每行固定 0→终点单向采样，行末返回 0 不采样；返回 0 若落在快轴负止点（沿 X 扫且 `x0≈0`，或沿 Y 扫且 `y0≈0`），用 `searchTo(-_mmToSteps(MOTOR_RETURN_MARGIN_MM, _fastSpm()))`（2mm 短搜索）收尾：命中且距零点 ≤ `MOTOR_RETURN_ANCHOR_TOL_MM`(2mm) 则重锚 0，命中过远或搜索未命中且未越过零点则判卡阻中止，未命中但已越过零点则退回 0；返回段（`PHASE_FAST_RETURN`）不采样，搜索期间只按相电流(0x27)/编码器(0x36)判堵转，不轮询位置、不发射采样点。整批最后一次扫描结束后由上位机自动执行 `home` 重建绝对零点。未归零时固件拒绝扫描
 - **纯软件限位**：无物理限位开关，`move` 按上述坐标系钳位（X [0,平台X]、Y [Y下限,Y上限]、Z [-平台Z,0]）
 
 ---
@@ -620,7 +628,7 @@ SCAN,DONE
 
 | 命令 | 参数 | 说明 |
 |------|------|------|
-| `home` | speed(可选) | 物理寻端归零（三轴同时）：X 负向 / Y 负向 / Z 正向搜索堵转端点，定义软件零点；speed 覆盖缺省搜索速度(10mm/s) |
+| `home` | speed(可选) | 物理寻端归零（三轴同时）：X 负向 / Y 负向 / Z 正向搜索堵转端点，定义软件零点；speed 覆盖缺省搜索速度(20mm/s) |
 | `stop` | — | 立即停止 X/Y 并释放使能；Z 仅停车、保持锁定（防重力下坠） |
 | `move` | x, y, z, speed | 相对当前软件坐标的位移（mm），speed 可选；扫描进行中会被拒绝 |
 | `scan_point` | x0,x1,y0,y1,z,res,resx,resy,speed,dir | 单向点扫（每行 0→终点采样，返回段不采样） |
@@ -798,7 +806,7 @@ _cmdHome():
 | 场景 | 处理方式 |
 |------|---------|
 | 扫描中收到新命令 | `scan_point` / `scan_line` 被拒并回 `ERROR: 扫描进行中,忽略新的扫描命令`；`move` 被忽略并回 ERROR；`home` 会先停车再进入归零；`stop` 中止扫描 |
-| 扫描范围为零 (x0==x1) | 单点扫描 |
+| 扫描范围为零 (x0==x1) | 快轴总步数归零后取一个网格步长，每行 2 个点（0 与 1 步），行数仍由慢轴分辨率决定，不是单点 |
 | stop 命令 | 立即停止所有电机 + 释放 X/Y 使能（Z 保持锁定）+ 状态归零（含中止归零/对刀） |
 | 扫描中轴离线 / 有故障 | `update()` 消费故障并 `_abortScan()`，经环形缓冲上报 ERROR，避免带着假坐标跑完 |
 | 平台尺寸为 0 | 由参数钳位保证最小有效值 |
@@ -824,16 +832,38 @@ _cmdHome():
 
 | 宏 | 值 | 所属子系统 |
 |----|-----|-----------|
+| `I2C_ADC_SDA` | GPIO9 | 硬件(ADC I2C1 SDA) |
+| `I2C_ADC_SCL` | GPIO10 | 硬件(ADC I2C1 SCL) |
+| `I2C_OLED_SDA` | GPIO14 | 硬件(OLED I2C0 SDA) |
+| `I2C_OLED_SCL` | GPIO13 | 硬件(OLED I2C0 SCL) |
+| `BTN_NOISE_TOGGLE` | GPIO4 | 硬件(降噪切换按钮, INPUT_PULLUP) |
+| `SCREEN_WIDTH` | 128 | 显示(OLED 宽) |
+| `SCREEN_HEIGHT` | 64 | 显示(OLED 高) |
+| `OLED_ADDR` | 0x3C | 显示(SSD1306 地址) |
 | `FILTER_WINDOW_SIZE` | 8 | 滤波（普通模式窗口） |
 | `FILTER_WINDOW_SIZE_DEFECT` | 3 | 滤波（暗伤模式窗口） |
 | `FILTER_WINDOW_MAX` | 8 | 滤波（窗口数组上限） |
 | `FILTER_SAMPLE_INTERVAL_MS` | 2 | 采样门限 (ms，实际一轮 ≈4.8ms) |
-| `TMR_SENSITIVITY_B/_BX` | 10.89 | 传感器(BZ/BX 各一, mV/Gs) |
+| `TMR_SENSITIVITY_B` | 10.89 | 传感器(BZ 通道, mV/Gs) |
+| `TMR_SENSITIVITY_BX` | 10.89 | 传感器(BX 通道, mV/Gs) |
 | `ADC_USED_ADDR` | 0x48 | 传感器(双通道) |
+| `SENSOR_CH_B` | 0 | 传感器(逻辑角色 ID:BZ，非 AIN 编号) |
+| `SENSOR_CH_BX` | 1 | 传感器(逻辑角色 ID:BX，非 AIN 编号) |
+| `ADC_MAX_RAW` | 32767 | 传感器(16 位有符号 ADC 正满量程，代码内未引用) |
 | `ADC_GAIN` | GAIN_TWO (±2.048V) | 传感器 |
 | `ADC_FSR_VOLTAGE` | 2.048f | 传感器(满量程电压，编译期与 GAIN 校验) |
 | `ADC_SAT_WARN_INTERVAL_MS` | 2000 | 传感器(饱和告警节流) |
+| `MOTOR_PULSES_PER_REV` | 3200 | 电机(16 细分 = 3200 脉冲/圈) |
 | `MOTOR_PULSES_PER_MM` | 800.0 | 电机 |
+| `MOTOR_UART_TX` | GPIO11 | 电机(总线 TX) |
+| `MOTOR_UART_RX` | GPIO12 | 电机(总线 RX) |
+| `MOTOR_UART_BAUD` | 115200 | 电机 |
+| `MOTOR_ADDR_X` | 0x01 | 电机(从机地址 X) |
+| `MOTOR_ADDR_Y` | 0x02 | 电机(从机地址 Y) |
+| `MOTOR_ADDR_Z` | 0x03 | 电机(从机地址 Z) |
+| `MOTOR_X_INVERTED` | true | 电机(坐标映射取反) |
+| `MOTOR_Y_INVERTED` | true | 电机(坐标映射取反) |
+| `MOTOR_Z_INVERTED` | true | 电机(坐标映射取反) |
 | `MOTOR_DEFAULT_SPEED_MMPS` | 10.0 | 电机 |
 | `MOTOR_MIN_SPEED_MMPS` | 0.5 | 电机 |
 | `MOTOR_MAX_SPEED_MMPS` | 100.0 | 电机 |
@@ -845,8 +875,19 @@ _cmdHome():
 | `MOTOR_UART_RX_TIMEOUT_MS` | 100 | 电机 |
 | `MOTOR_POS_TOL_PULSES` | 80 | 电机 |
 | `MOTOR_MAX_RETRY` | 1 | 电机 |
-| `MOTOR_STALL_CURRENT_MA` | 800 | 电机(归零堵转阈值) |
-| `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | 电机(对刀堵转阈值) |
+| `MOTOR_MOVE_STALL_MS` | 1000 | 电机(普通 moveTo 无位移判定窗口) |
+| `MOTOR_MOVE_STALL_PULSES` | 8 | 电机(窗口内位移小于该值判无位移) |
+| `MOTOR_MOVE_KICK_MAX` | 2 | 电机(无位移后重发位置命令次数上限) |
+| `MOTOR_STALL_CURRENT_MA` | 800 | 电机(归零与行末返回堵转阈值) |
+| `MOTOR_PROBE_STALL_CURRENT_MA` | 80 | 电机(对刀堵转阈值) |
+| `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | 电机(搜索中相电流轮询间隔) |
+| `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 电机(连续超阈值次数才判堵转) |
+| `MOTOR_SEARCH_IGNORE_MS` | 400 | 电机(搜索起步忽略窗口) |
+| `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 电机(0x27 连续读失败上限) |
+| `MOTOR_SEARCH_ENCODER_POLL_MS` | 50 | 电机(搜索中 0x36 轮询间隔) |
+| `MOTOR_SEARCH_ENCODER_FREEZE_MS` | 100 | 电机(编码器无位移判定窗口) |
+| `MOTOR_SEARCH_ENCODER_FREEZE_DELTA` | 15 | 电机(窗口内计数变化阈值) |
+| `MOTOR_SEARCH_ENCODER_ERR_MAX` | 3 | 电机(0x36 连续读失败上限 → 关兜底) |
 | `MOTOR_HOME_MARGIN_MM` | 20.0 | 电机(归零搜索余量) |
 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | 扫描(行末越过零点余量) |
 | `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | 扫描(终端零点重锚容差) |
@@ -856,12 +897,17 @@ _cmdHome():
 | `MOTOR_MOVE_MODE` | 0x02 | 电机(相对当前实时位置) |
 | `MOTOR_ACK_WINDOW_MS` | 150 | 电机(应答观察窗口) |
 | `MOTOR_FRAME_GAP_MS` | 20 | 电机(变长应答判帧) |
+| `MOTOR_BUS_DIAG` | 1 | 电机(开机打印总线自检) |
+| `MOTOR_POS_DIAG` | 0 | 电机(每次到位打印 0x32/0x36，标定用) |
+| `MOTOR_SELFTEST` | 0 | 电机(开机逐寄存器自检，排查用) |
+| `MOTOR_BUS_LOOPBACK_TEST` | 0 | 电机(UART1 片内回环自检，默认关) |
 | `SCAN_PLATFORM_X_MM` | 150.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MIN_MM` | 0.0 | 扫描 |
 | `SCAN_PLATFORM_Y_MAX_MM` | 130.0 | 扫描 |
 | `SCAN_PLATFORM_Z_MM` | 100.0 | 扫描 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | 扫描 |
 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | 扫描 |
+| `MOTOR_POS_SANE_PULSES` | 240000 | 电机(0x32 读数合理性上限，= 平台X×800×2) |
 | `WIFI_TCP_PORT` | 8888 | 通信(WiFi TCP) |
 | `OUTPUT_BUFFER_SIZE` | 256 | 扫描(环形输出缓冲条数) |
 | `DISPLAY_REFRESH_MS` | 200 | 系统 |
@@ -870,23 +916,23 @@ _cmdHome():
 | `SERIAL0_SCAN_DATA` | 1 | 系统(UART0 是否发扫描数据) |
 | `SERIAL0_TX_BUFFER_SIZE` | 2048 | 系统(UART0 TX 环形缓冲字节) |
 | `MAX_TX_PER_LOOP` | 8 | 系统 |
-| `MOTOR_UART_BAUD` | 115200 | 电机 |
 
 ---
 
 ## 附录 B：文件依赖关系
 
 ```
-main.cpp                 → <Arduino.h>, config.h
-├── config.h             (所有硬件宏定义) → <Arduino.h>, <Wire.h>, 可选 config_secrets.h(WiFi 凭据)
-├── sensor.h/cpp         → Adafruit_ADS1X15, Wire (私建 TwoWire(1) 走 I2C1)
+main.cpp                 → <Arduino.h>, config.h, sensor.h, filter.h, display.h, button.h, stepper.h, scanner.h, wifi_server.h
+├── config.h             (所有硬件宏定义) → <Arduino.h>, <Wire.h>, config_secrets.h(必需：#if __has_include 找不到即 #error)
+├── config_secrets.h     (WiFi 凭据，已 .gitignore；模板为 config_secrets.h.example) → 无
+├── sensor.h/cpp         → config.h, Adafruit_ADS1X15, Wire (私建 TwoWire(1) 走 I2C1)
 ├── filter.h/cpp         → config.h
-├── display.h/cpp        → Adafruit_SSD1306(含 Adafruit_GFX), Wire (I2C0)
+├── display.h/cpp        → config.h, Adafruit_SSD1306(含 Adafruit_GFX), Wire (I2C0)
 ├── button.h/cpp         → config.h
 ├── stepper.h/cpp        → config.h, HardwareSerial (ZDT_XS UART1 总线),
 │                          driver/uart.h (仅 MOTOR_BUS_LOOPBACK_TEST 回环自检用到)
-├── scanner.h/cpp        → config.h, stepper.h, filter.h(仅 .cpp，用 NAN 判无效样本)
-└── wifi_server.h/cpp    → WiFi.h (WiFi / WiFiServer / WiFiClient)
+├── scanner.h/cpp        → config.h, stepper.h, filter.h(仅 .cpp，defect 命令用 filter/filterBx 改窗口)
+└── wifi_server.h/cpp    → config.h, <Arduino.h>, WiFi.h (WiFi / WiFiServer / WiFiClient)
 ```
 
 编译入口：`main.cpp` → `setup()` → `loop()`。全局单例分散定义在各自 `.cpp`（`sensor`, `filter`/`filterBx`, `display`, `noiseButton`, `wifiServer`），电机与扫描器在 `main.cpp` 内以 `static` 定义（`motorX/Y/Z`, `scanner`）。除 OLED / ADC(I2C1 的 `TwoWire`) / WiFi 服务端对象在 `begin()` 中 `new` 分配外（`display.cpp:9`、`sensor.cpp:19,22`、`wifi_server.cpp:18`）无动态内存管理。

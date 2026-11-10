@@ -261,7 +261,8 @@ void loop()
 
         if (isnan(rawB) || isnan(rawBx))
         {
-            // 异常通道保留上次有效值（仅 OLED 显示与滤波器用），不更新对应滤波器
+            // 异常通道不更新滤波器，filteredField 保留上次有效值；该保留值不对外输出：
+            // 空闲时数据行与 OLED 都按 NaN 处理（输出 ERR / 显示 "--"），只有扫描中的 OLED 仍显示它
             if (now - lastSensorErrorTime > 1000)
             {
                 Serial.printf("WARNING: Sensor read failed (B=%s BX=%s) — 该通道数据行输出 ERR,OLED 保持上次有效值\n",
@@ -293,7 +294,7 @@ void loop()
     // 每轮 loop 限量发 MAX_TX_PER_LOOP 条,不要一次把整个环形缓冲泼出去 ——
     // USB CDC 的写是阻塞的,主机侧若无限期阻塞就会和这里互相等成死锁
     // (固件卡在 TX、不读 RX;主机卡在写、不读 RX)。摊到多轮里发,主循环保持响应。
-    // UART0 默认也发扫描数据(SERIAL0_SCAN_DATA=1):一条约 4.4ms 阻塞写 × 最多 8 条 = 24ms/圈,
+    // UART0 默认也发扫描数据(SERIAL0_SCAN_DATA=1):一条约 4.4ms 阻塞写 × 最多 8 条 ≈35ms/圈,
     // 是主循环里最大的一块;置 0 时 UART0 只发非 "SCAN," 行(日志/控制行不受该开关影响)。
     // 环形缓冲满了由 scanner 记溢出,状态机不受影响。
     for (int i = 0; i < MAX_TX_PER_LOOP && scanner.hasOutputData(); i++)

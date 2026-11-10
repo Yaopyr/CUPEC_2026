@@ -1,3 +1,4 @@
+// OLED(SSD1306 128x64, I2C Wire) 显示封装：空闲主界面与扫描界面两套布局。
 #ifndef DISPLAY_H
 #define DISPLAY_H
 

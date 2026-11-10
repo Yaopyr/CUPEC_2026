@@ -1,3 +1,5 @@
+"""应用入口 — 安装运行日志缓冲、应用 Fluent 浅色主题并显示主窗口。"""
+
 import sys
 import os
 

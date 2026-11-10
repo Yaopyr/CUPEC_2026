@@ -1,3 +1,4 @@
+// 按钮消抖与边沿检测实现：轮询 digitalRead，电平稳定 50ms 后更新状态，下降沿置 _toggleFlag。
 #include "button.h"
 
 Button noiseButton;

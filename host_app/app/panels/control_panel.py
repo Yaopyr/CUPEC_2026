@@ -1,3 +1,5 @@
+"""测量控制面板 — 设备连接/电机/扫描/平台配置/导出/运行日志 6 张卡片。"""
+
 from typing import Optional
 
 from PyQt6.QtWidgets import (

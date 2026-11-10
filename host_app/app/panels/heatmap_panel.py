@@ -1,3 +1,5 @@
+"""热力图面板 — BZ/BX 双窗格热力图（各自独立色阶）+ 基线校正/阶数/鲁棒控件。"""
+
 from typing import Optional
 import numpy as np
 

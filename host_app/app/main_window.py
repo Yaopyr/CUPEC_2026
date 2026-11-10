@@ -1,3 +1,8 @@
+"""主窗口 — 4 个导航页（测量控制 / 数据分析 / 融合分析 / 设置）与批量扫描流程编排。
+
+MainWindow 还负责连接管理、多次扫描（第 2 次起扫描前、批次结束后自动归零）与按轮 CSV 导出。
+"""
+
 from typing import Optional
 import csv
 import time

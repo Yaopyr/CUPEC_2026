@@ -1,3 +1,5 @@
+// ADS1115 双通道差分读取实现：mux 2_3 = 逻辑 BZ(VOUT2)，mux 0_1 = 逻辑 BX(VOUT1)。
+// 差分转换自实现带 10ms 截止时间，避免 I2C 断线时库函数永久卡死；失败置未初始化交给主循环重连。
 #include "sensor.h"
 
 Sensor sensor;

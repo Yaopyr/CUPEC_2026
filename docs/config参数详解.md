@@ -46,7 +46,8 @@
 | `ADC_USED_ADDR` | 0x48 | 实际使用的 ADS1115 地址（ADDR→AGND=0x48）。双传感器两路差分通道都在 0x48 上 |
 | `ADC_GAIN` | GAIN_TWO | 可编程增益放大器设置（见下表） |
 | `ADC_FSR_VOLTAGE` | 2.048f | **必须与 GAIN 匹配**的满量程电压（V） |
-| `ADC_MAX_RAW` | 32767 | 16 位有符号最大正数值，始终不变 |
+| `ADC_MAX_RAW` | 32767 | 16 位有符号最大正数值；**当前固件未引用**（电压换算固定用 2^15=32768 作除数），保留作参考 |
+| `ADC_SAT_WARN_INTERVAL_MS` | 2000 | 饱和告警节流间隔（ms）：同一路首次立即打印，之后最短该间隔一条；不节流时两通道 475SPS 交替读会刷出约 200 条/s |
 
 > ⚠ `SENSOR_CH_B` / `SENSOR_CH_BX` 是逻辑角色 ID（用于数组下标和灵敏度选择），不是 ADS1115 的 AIN 编号。现场实测 VOUT1(AIN0/1) 接 BX、VOUT2(AIN2/3) 接 BZ；物理读取映射只写在 `sensor.cpp::readRawDifferentialVoltage()`。
 
@@ -131,6 +132,8 @@
 |----|-----|------|
 | `FILTER_WINDOW_SIZE` | 8 | 滑动窗口样本数 |
 | `FILTER_SAMPLE_INTERVAL_MS` | 2 | 主循环采样间隔（ms）；ADS1115 设为 475SPS（约 2.1ms/次），两通道交替各读一次 |
+| `FILTER_WINDOW_SIZE_DEFECT` | 3 | 暗伤模式窗口样本数（`defect` 命令切换） |
+| `FILTER_WINDOW_MAX` | 8 | 窗口数组容量上限，**不得小于**上面两个窗口值（运行时 `setWindowSize()` 按此钳位） |
 
 ### 滤波原理
 
@@ -297,6 +300,8 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | `MOTOR_POS_TOL_PULSES` | 80 | 脉冲 | 到位校验容差，80 脉冲 = 0.1mm，超差报警 |
 | `MOTOR_MAX_RETRY` | 1 | 次 | 堵转保护解除后自动重发命令次数（搜索移动不适用） |
 | `MOTOR_MOVE_MODE` | 0x02 | hex | 位置命令运动模式：0x00 相对上一目标 / 0x01 相对零点绝对 / **0x02 相对当前实时位置**（每程从实际位置重算，急停/堵转打断后误差不累积） |
+| `MOTOR_ACK_WINDOW_MS` | 150 | ms | 命令应答观察窗口（原 100ms 偏紧，现场验证值） |
+| `MOTOR_FRAME_GAP_MS` | 20 | ms | 帧结束判定：字节间隔超过该值即认为一帧读完；只用于长度不定、可能粘帧的应答（命令 ACK 等），0x32/0x3A/0x27 等定长寄存器按长度收齐即返 |
 
 **加减速说明**：加减速由**驱动器内部梯形曲线**完成，MCU 只下发目标速度与档位，**不再有 MCU 侧 S-Curve**。档位越低加减速越平缓（加减速时间越长），档位 0 表示直接启动/停止。
 
@@ -309,8 +314,8 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 ```cpp
 // 搜索期间固件轮询驱动器相电流(0x27),超阈值即判堵转停车;
 // 驱动器自身堵转保护(参数17/19/20,默认需顶住 2s 才触发)只作兜底,须保持开启
-#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端
-#define MOTOR_PROBE_STALL_CURRENT_MA 150  // Z 对刀(接触样品)专用相电流阈值(mA)
+#define MOTOR_STALL_CURRENT_MA       800  // 相电流阈值(mA),用于归零寻端与行末返回的终端搜索
+#define MOTOR_PROBE_STALL_CURRENT_MA 80   // Z 对刀(接触样品)专用相电流阈值(mA)
 #define MOTOR_SEARCH_CURRENT_POLL_MS  20  // 搜索中相电流(0x27)轮询间隔(ms)
 #define MOTOR_SEARCH_STALL_SAMPLES     3  // 连续 N 次超阈值才判堵转(抗单次噪声)
 #define MOTOR_SEARCH_IGNORE_MS       400  // 起步加速段忽略窗口(ms),躲开启动冲击电流
@@ -333,13 +338,17 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 
 | 宏 | 值 | 单位 | 说明 |
 |----|-----|------|------|
-| `MOTOR_STALL_CURRENT_MA` | 800 | mA | 相电流阈值：归零寻端。⚠ 需实测标定（高于正常走行电流、低于顶住端点的电流），步骤见 README「堵转电流阈值标定」 |
-| `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | mA | Z 对刀（接触样品）专用阈值，经 `searchTo` 按次传入；对刀接触电流通常低于顶端点电流，故单列标定 |
+| `MOTOR_STALL_CURRENT_MA` | 800 | mA | 相电流阈值：归零寻端（含行末返回）。⚠ 需实测标定（高于正常走行电流、低于顶住端点的电流），步骤见 README「堵转电流阈值标定」 |
+| `MOTOR_PROBE_STALL_CURRENT_MA` | 80 | mA | Z 对刀（接触样品）专用阈值，经 `searchTo` 按次传入；对刀接触电流通常低于顶端点电流，故单列标定 |
 | `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 搜索期间 0x27 轮询间隔 |
 | `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 连续超阈次数确认，抗单次电流尖峰 |
 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 起步加速段忽略窗，避免启动冲击电流误判（终端 0 点短搜索也沿用：宁可多顶住约 0.4s，也不误判） |
 | `MOTOR_SEARCH_CURRENT_ERR_MAX` | 5 | 次 | 0x27 连读失败上限，超过即中止搜索（拒绝盲推） |
-| `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 170 / Y 170 / Z 120 mm） |
+| `MOTOR_SEARCH_ENCODER_POLL_MS` | 50 | ms | 归零搜索（含行末返回）中 0x36 编码器位置轮询间隔（编码器无位移兜底） |
+| `MOTOR_SEARCH_ENCODER_FREEZE_MS` | 100 | ms | 无位移判定窗口；编码器判据不受起步电流影响，不套用 `MOTOR_SEARCH_IGNORE_MS`，触底后约 100~150ms 停车 |
+| `MOTOR_SEARCH_ENCODER_FREEZE_DELTA` | 15 | count | 窗口内 0x36 原始计数变化小于该值即判无位移（只比较变化量，不做单位换算） |
+| `MOTOR_SEARCH_ENCODER_ERR_MAX` | 3 | 次 | 0x36 连读失败上限，超过即关闭兜底、退回纯相电流判据 |
+| `MOTOR_HOME_MARGIN_MM` | 20.0 | mm | 搜索行程 = 平台行程 + 余量（X 170 / Y 150 / Z 120 mm） |
 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 行末返回终点（快轴 0 点）越过零点的搜索余量：让驱动器够不到目标、持续顶住，相电流才涨得起来 |
 | `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 终端搜索命中点离零点的最大重锚容差；超过判为途中卡阻，中止扫描（避免把错误位置当 0 点继续采集） |
 | `MOTOR_MOVE_STALL_MS` | 1000 | ms | 普通 `moveTo` 的位移判定窗口：窗口内 0x32 位置变化 < `MOTOR_MOVE_STALL_PULSES` 视为“命令没被执行” |
@@ -395,6 +404,7 @@ RPM = mm/s × PULSES_PER_MM × 60 ÷ PULSES_PER_REV = mm/s × 15
 | `SCAN_PLATFORM_Z_MM` | 100.0 | mm | **Z 轴软件限位**：Z ∈ [−平台Z, 0]，顶部止点为零点、向下为负 |
 | `SCAN_DEFAULT_RESOLUTION_MM` | 1.0 | mm | 默认扫描分辨率 |
 | `SCAN_MAX_RESOLUTION_MM` | 10.0 | mm | 允许的最大分辨率（防止误设过大值） |
+| `MOTOR_POS_SANE_PULSES` | 240000 | 脉冲 | 0x32 位置读数合理性上限（= 平台X × 800 × 2，容忍驱动器坐标零点不在平台边角）；超出视为异常，退回软件跟踪值 |
 
 ### 软件限位原理
 
@@ -483,6 +493,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | `ADC_GAIN` | **必须**同步修改 `ADC_FSR_VOLTAGE` |
 | `MOTOR_ACCEL_LEVEL` | 档位越低加减速越平缓；默认 200 为现场验证值，240 档端点冲击大易触发堵转/低压保护，重载应更低；改档位无需联动其他参数 |
 | `TMR_SENSITIVITY_B/_BX` | 无需联动，但建议用标准磁场分通道验证 |
+| `FILTER_WINDOW_SIZE` / `FILTER_WINDOW_SIZE_DEFECT` | 两者都**不得大于** `FILTER_WINDOW_MAX`（窗口数组容量）；运行时 `setWindowSize()` 会把超限值钳到该上限，但配置本身应保持一致 |
 
 ### 运行时动态修改
 
@@ -509,7 +520,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | ADC | `SENSOR_CH_BX` | 1 | — | 逻辑角色（BX），非 AIN 编号 |
 | ADC | `ADC_GAIN` | GAIN_TWO | enum | 硬件 |
 | ADC | `ADC_FSR_VOLTAGE` | 2.048 | V | **随 GAIN 变** |
-| ADC | `ADC_MAX_RAW` | 32767 | count | 固定 |
+| ADC | `ADC_MAX_RAW` | 32767 | count | 固定（**当前未引用**） |
 | ADC | `ADC_SAT_WARN_INTERVAL_MS` | 2000 | ms | 告警节流 |
 | 传感器 | `TMR_SENSITIVITY_B/_BX` | 10.89 | mV/Gs | **必校准（分通道）** |
 | 按钮 | `BTN_NOISE_TOGGLE` | GPIO 4 | — | 引脚 |
@@ -543,7 +554,7 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 电机参数 | `MOTOR_FRAME_GAP_MS` | 20 | ms | 固定 |
 | 电机参数 | `MOTOR_POS_SANE_PULSES` | 240000 | 脉冲 | 限制 |
 | 搜索判定 | `MOTOR_STALL_CURRENT_MA` | 800 | mA | **必标定** |
-| 搜索判定 | `MOTOR_PROBE_STALL_CURRENT_MA` | 150 | mA | **必标定** |
+| 搜索判定 | `MOTOR_PROBE_STALL_CURRENT_MA` | 80 | mA | **必标定** |
 | 搜索判定 | `MOTOR_SEARCH_CURRENT_POLL_MS` | 20 | ms | 性能调优 |
 | 搜索判定 | `MOTOR_SEARCH_STALL_SAMPLES` | 3 | 次 | 性能调优 |
 | 搜索判定 | `MOTOR_SEARCH_IGNORE_MS` | 400 | ms | 性能调优 |
@@ -555,6 +566,9 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 搜索判定 | `MOTOR_SEARCH_ENCODER_ERR_MAX` | 3 | 次 | 性能调优 |
 | 搜索判定 | `MOTOR_RETURN_MARGIN_MM` | 2.0 | mm | 推荐值 |
 | 搜索判定 | `MOTOR_RETURN_ANCHOR_TOL_MM` | 2.0 | mm | 限制 |
+| 无位移兜底 | `MOTOR_MOVE_STALL_MS` | 1000 | ms | 性能调优 |
+| 无位移兜底 | `MOTOR_MOVE_STALL_PULSES` | 8 | 脉冲 | 限制 |
+| 无位移兜底 | `MOTOR_MOVE_KICK_MAX` | 2 | 次 | 限制 |
 | 启动/诊断 | `MOTOR_SETTLE_MS` | 150 | ms | 固定 |
 | 启动/诊断 | `MOTOR_BOOT_DELAY_MS` | 2000 | ms | 固定 |
 | 启动/诊断 | `MOTOR_RECHECK_MS` | 5000 | ms | 固定 |
@@ -576,5 +590,3 @@ loop() 每轮迭代（无固定周期，执行完立即循环）：
 | 定时 | `SERIAL0_TX_BUFFER_SIZE` | 2048 | 字节 | 性能调优 |
 | WiFi | `WIFI_TCP_PORT` | 8888 | — | 固定 |
 | 缓冲 | `OUTPUT_BUFFER_SIZE` | 256 | 条 | 性能调优 |
-| 滤波 | `FILTER_WINDOW_SIZE_DEFECT` | 3 | 样本 | 暗伤模式 |
-| 滤波 | `FILTER_WINDOW_MAX` | 8 | 样本 | 固定 |

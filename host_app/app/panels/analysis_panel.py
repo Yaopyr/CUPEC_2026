@@ -1,3 +1,5 @@
+"""分析面板 — 统计/拟合质量指标卡 + 截面曲线 + 实时趋势（BZ/BX 各一图）。"""
+
 from typing import Optional
 import numpy as np
 

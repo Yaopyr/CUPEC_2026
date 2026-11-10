@@ -1,7 +1,7 @@
 """Fusion3DView 控件测试：离屏降级 / 场景刷新 / 标定加载 / 导出。
 
 口径：离屏（QT_QPA_PLATFORM=offscreen）下创建 GLViewWidget 会让进程崩溃，
-所以本文件只验证“不创建 GL 也能安全刷新”，并锁定信息条与色标文案必须来自场景数据。
+所以本文件绝不创建 GLViewWidget：离屏降级、默认模式与替身视图的 GL 图元构建都不需要真实 GL 上下文，并锁定信息条与色标文案必须来自场景数据。
 """
 
 from __future__ import annotations

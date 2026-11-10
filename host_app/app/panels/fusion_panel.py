@@ -142,8 +142,8 @@ class FusionAnalysisInterface(QWidget):
     # ==================== UI ====================
 
     def _setup_ui(self) -> None:
-        # 整页放进滚动区：QTabWidget 的高度需求（融合总览三张热力图约 1300px）
-        # 会经布局传导到顶层窗口，把窗口撑成竖长条；滚动区可隔断这个传导。
+        # 整页放进滚动区：QTabWidget 的高度需求（融合总览的两张热力图 + 截面 +
+        # 热点表）会经布局传导到顶层窗口，把窗口撑成竖长条；滚动区可隔断这个传导。
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self._scroll = None

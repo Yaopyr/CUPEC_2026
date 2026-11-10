@@ -1,3 +1,5 @@
+"""WiFi 通道 — TCP 客户端连接局域网中的 ESP32（STA 模式），后台线程收发与重连。"""
+
 import socket
 import threading
 import time
