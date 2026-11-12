@@ -1161,6 +1161,7 @@ class MainWindow(FluentWindow):
     def closeEvent(self, event) -> None:
         if hasattr(self, "_assistant"):
             self._assistant.shutdown()  # 中止在途 AI 请求
+        self._fusion.shutdown()
         if self._comm and self._comm.is_connected:
             try:
                 self._comm.send(CommandBuilder.stop())

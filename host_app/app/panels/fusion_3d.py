@@ -192,6 +192,17 @@ class Fusion3DView(QWidget):
         """
         self._ensure_gl()
 
+    def shutdown(self) -> None:
+        """Release the OpenGL widget while QApplication is still alive."""
+        self._gl_ok = False
+        self._clear_gl_scene()
+        if self._view is not None:
+            view = self._view
+            self._view = None
+            view.hide()
+            view.setParent(None)
+            view.deleteLater()
+
     def set_result(self, result) -> None:
         """喂入融合结果；只标脏，真正重建在 refresh/showEvent。"""
         self._result = result

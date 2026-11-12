@@ -373,6 +373,10 @@ class FusionAnalysisInterface(QWidget):
         """在窗口显示前预创建 3D 的 GL 控件，避免显示后被撑大窗口。"""
         self._view3d.prepare_gl()
 
+    def shutdown(self) -> None:
+        """在 QApplication 退出前释放 OpenGL 资源。"""
+        self._view3d.shutdown()
+
     def eventFilter(self, obj, event) -> bool:
         """把内容高度钉到视口高度：滚动区只用来隔断高度传导，不产生滚动条。"""
         if obj is self._scroll and event.type() == QEvent.Type.Resize:
