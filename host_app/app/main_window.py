@@ -1,4 +1,4 @@
-"""主窗口 — 4 个导航页（测量控制 / 数据分析 / 融合分析 / 设置）与批量扫描流程编排。
+"""主窗口 — 5 个导航页（测量 / 数据分析 / 融合 / 智能体分析 / 设置）。
 
 MainWindow 还负责连接管理、多次扫描（第 2 次起扫描前、批次结束后自动归零）与按轮 CSV 导出。
 """
@@ -32,7 +32,7 @@ from app.panels.heatmap_panel import HeatmapPanel
 from app.panels.analysis_panel import AnalysisPanel
 from app.panels.data_analysis import DataAnalysisInterface
 from app.panels.fusion_panel import FusionAnalysisInterface
-from app.panels.ai_chat import FloatingAssistant
+from app.panels.agent_analysis import AgentAnalysisInterface
 from app.widgets import create_card_section
 from app.utils.protocol import (
     DataParser, CommandBuilder, ScanConfig, ScanPoint, PlatformConfig,
@@ -272,6 +272,7 @@ class MainWindow(FluentWindow):
         self._fusion = FusionAnalysisInterface(self._data_store)
         # 必须在窗口显示前建好 GL 控件，否则首次打开 3D 标签页时窗口会被撑成竖长条
         self._fusion.prepare_3d_gl()
+        self._agent_analysis = AgentAnalysisInterface()
         self._status_widget = _StatusWidget()
 
         self._setup_ui()
@@ -337,6 +338,10 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self._data_analysis, FIF.DOCUMENT, "数据分析")
         self.addSubInterface(self._fusion, FIF.MIX_VOLUMES, "融合分析")
         self.addSubInterface(
+            self._agent_analysis, FIF.ROBOT,
+            AgentAnalysisInterface.NAV_TITLE,
+        )
+        self.addSubInterface(
             self._settings, FIF.SETTING, "设置",
             position=NavigationItemPosition.BOTTOM,
         )
@@ -348,9 +353,6 @@ class MainWindow(FluentWindow):
         self.setMinimumSize(MIN_WINDOW_SIZE)
 
         self._status_widget.show_message("就绪 — 请选择连接方式并连接设备", 5000)
-
-        # AI 助手：数据分析页面的悬浮纸飞机一体面板（点击切换展开/收起）
-        self._assistant = FloatingAssistant(self._data_analysis, self._data_store)
 
     def _connect_signals(self) -> None:
         cp = self._control_panel
@@ -1153,14 +1155,8 @@ class MainWindow(FluentWindow):
         except CommunicationError as e:
             notify_error(self, "发送失败", str(e))
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        if hasattr(self, "_assistant"):
-            self._assistant.clamp_to_parent()
-
     def closeEvent(self, event) -> None:
-        if hasattr(self, "_assistant"):
-            self._assistant.shutdown()  # 中止在途 AI 请求
+        self._agent_analysis.shutdown()
         self._fusion.shutdown()
         if self._comm and self._comm.is_connected:
             try:
