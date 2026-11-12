@@ -3,10 +3,27 @@
 用法：在 host_app/ 下执行 python build_exe.py，产物落在 dist/。
 """
 
-import PyInstaller.__main__
+import os
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).parent
+
+# PyInstaller follows PATH when resolving DLLs. The Codex/Poppler runtime can
+# contain incompatible ICU/UCRT DLLs with names also used by Qt.
+path_parts = [
+    part for part in os.environ.get("PATH", "").split(os.pathsep)
+    if part and "codex-runtimes" not in part.lower()
+]
+os.environ["PATH"] = os.pathsep.join(path_parts)
+
+import PyInstaller.__main__
+
+BUILD_ROOT = Path(os.environ.get(
+    "CUPEC_BUILD_ROOT", str(PROJECT_ROOT / "build")
+))
+DIST_ROOT = Path(os.environ.get(
+    "CUPEC_DIST_ROOT", str(PROJECT_ROOT / "dist")
+))
 
 PyInstaller.__main__.run(
     [
@@ -16,6 +33,9 @@ PyInstaller.__main__.run(
         "--windowed",
         "--clean",
         "--noconfirm",
+        f"--specpath={BUILD_ROOT / 'spec'}",
+        f"--workpath={BUILD_ROOT / 'work'}",
+        f"--distpath={DIST_ROOT}",
         # 包数据
         "--add-data",
         f"{PROJECT_ROOT / 'app'};app",
