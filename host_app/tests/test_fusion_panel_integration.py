@@ -83,9 +83,10 @@ def _cell_text(table, row: int, col: int) -> str:
 
 def test_fusion_panel_has_3d_tab(panel):
     assert panel._tabs.count() == 4
-    assert panel._tabs.tabText(0) == "融合总览"
-    assert panel._tabs.tabText(1) == "通道对比"
-    assert panel._tabs.tabText(2) == "融合后 3D 模型"
+    assert panel._tabs.tabText(0) == "蝶形图"
+    assert panel._tabs.tabText(1) == "融合后 3D 模型"
+    assert panel._tabs.tabText(2) == "通道对比"
+    assert panel._tabs.tabText(3) == "融合总览"
     assert hasattr(panel, "_view3d")
     # 离屏环境：3D 视图降级，不创建 GLViewWidget
     assert panel._view3d.is_gl_available() is False
@@ -343,7 +344,7 @@ def test_nearest_index():
 
 def test_four_tabs_include_butterfly(panel):
     assert panel._tabs.count() == 4
-    assert panel._tabs.tabText(3) == "蝶形图"
+    assert panel._tabs.tabText(0) == "蝶形图"
 
 
 def test_butterfly_receives_result(loaded):

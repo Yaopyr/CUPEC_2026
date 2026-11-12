@@ -1,6 +1,6 @@
 """融合分析页 — BX/BZ 交叉融合。
 
-四 Tab（融合总览 / 通道对比 / 融合后 3D 模型 / 蝶形图）+ 顶部固定结论条 + 左侧参数/数据/导出。
+四 Tab（蝶形图 / 融合后 3D 模型 / 通道对比 / 融合总览）+ 顶部固定结论条 + 左侧参数/数据/导出。
 算法口径见 app/models/fusion.py：联合异常是统计检测分数，|B_xz| 是 BZ/BX
 两分量合成幅值（无 BY，不是三维矢量模），
 热点面积是阈值分割出的异常区面积，通道贡献是能量占比——都不是“缺陷强度/尺寸/类型”。
@@ -360,13 +360,13 @@ class FusionAnalysisInterface(QWidget):
 
     def _create_tabs(self) -> QWidget:
         self._tabs = QTabWidget()
-        self._tabs.addTab(self._create_overview_tab(), "融合总览")
-        self._tabs.addTab(self._create_compare_tab(), "通道对比")
+        self._butterfly = FusionButterflyView()
+        self._tabs.addTab(self._butterfly, "蝶形图")
         self._view3d = Fusion3DView()
         self._view3d.calibration_changed.connect(self._on_calibration_changed)
         self._tabs.addTab(self._view3d, "融合后 3D 模型")
-        self._butterfly = FusionButterflyView()
-        self._tabs.addTab(self._butterfly, "蝶形图")
+        self._tabs.addTab(self._create_compare_tab(), "通道对比")
+        self._tabs.addTab(self._create_overview_tab(), "融合总览")
         return self._tabs
 
     def prepare_3d_gl(self) -> None:
