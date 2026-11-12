@@ -47,9 +47,9 @@ class DocxPreview:
 def _search_roots() -> list[Path]:
     if getattr(sys, "frozen", False):
         base = Path(sys.executable).resolve().parent
+        roots = [base, base.parent, base.parent.parent]
     else:
-        base = Path(__file__).resolve().parents[3]
-    roots = [base, base.parent, base.parent.parent, Path.cwd()]
+        roots = [Path(__file__).resolve().parents[3]]
     unique: list[Path] = []
     seen: set[str] = set()
     for root in roots:
@@ -63,30 +63,27 @@ def _search_roots() -> list[Path]:
 def find_prepared_report(
     search_roots: Optional[Iterable[Path]] = None,
 ) -> Path:
-    """Find the one non-temporary DOCX in a nearby ``ai`` directory."""
-    candidates: list[Path] = []
-    seen: set[str] = set()
+    """Find the one non-temporary DOCX in the nearest nearby ``ai`` directory."""
     for root in (search_roots or _search_roots()):
         ai_dir = Path(root) / "ai"
         if not ai_dir.is_dir():
             continue
-        for path in sorted(ai_dir.glob("*.docx")):
-            if not path.is_file() or path.name.startswith("~$"):
-                continue
-            key = str(path.resolve()).lower()
-            if key not in seen:
-                seen.add(key)
-                candidates.append(path)
-    if not candidates:
-        raise PreparedReportError(
-            "未找到预制实验报告。请将唯一的 DOCX 文件放入程序目录下的 ai 文件夹。"
-        )
-    if len(candidates) > 1:
-        names = "、".join(path.name for path in candidates)
-        raise PreparedReportError(
-            f"ai 文件夹中发现多个 DOCX：{names}。请只保留一个报告文件。"
-        )
-    return candidates[0]
+        candidates = [
+            path
+            for path in sorted(ai_dir.glob("*.docx"))
+            if path.is_file() and not path.name.startswith("~$")
+        ]
+        if not candidates:
+            continue
+        if len(candidates) > 1:
+            names = "、".join(path.name for path in candidates)
+            raise PreparedReportError(
+                f"ai 文件夹中发现多个 DOCX：{names}。请只保留一个报告文件。"
+            )
+        return candidates[0]
+    raise PreparedReportError(
+        "未找到预制实验报告。请将唯一的 DOCX 文件放入程序目录下的 ai 文件夹。"
+    )
 
 
 def _relationship_images(archive: zipfile.ZipFile) -> dict[str, str]:

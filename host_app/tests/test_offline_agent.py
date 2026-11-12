@@ -91,6 +91,30 @@ def test_frozen_app_finds_ai_next_to_executable(
     assert find_prepared_report() == report
 
 
+def test_frozen_lookup_ignores_cwd(monkeypatch, tmp_path: Path):
+    repo_root = Path(__file__).resolve().parents[2]
+    assert (repo_root / "ai").is_dir()
+    ai_dir = tmp_path / "ai"
+    ai_dir.mkdir()
+    report = ai_dir / "prepared.docx"
+    _make_docx(report)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "CUPEC_Controller.exe"))
+    monkeypatch.chdir(repo_root)
+
+    assert find_prepared_report() == report
+
+
+def test_prepared_report_prefers_nearest_ai_directory(tmp_path: Path):
+    near = tmp_path / "near"
+    far = tmp_path / "far"
+    for root, name in ((near, "near.docx"), (far, "far.docx")):
+        (root / "ai").mkdir(parents=True)
+        _make_docx(root / "ai" / name)
+
+    assert find_prepared_report([near, far]) == near / "ai" / "near.docx"
+
+
 def test_find_report_rejects_missing_or_multiple(tmp_path: Path):
     ai_dir = tmp_path / "ai"
     ai_dir.mkdir()
