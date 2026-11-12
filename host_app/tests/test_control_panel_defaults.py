@@ -24,6 +24,22 @@ def test_config_group_has_no_y_limits(qapp):
     assert set(cp._config_spins) == {"x", "z"}
 
 
+def test_numeric_editors_keep_visible_width(qapp):
+    """隐藏微调箭头后，内部文本编辑区不能被压缩到不可见。"""
+    from PyQt6.QtWidgets import QLineEdit
+    from app.panels.control_panel import ControlPanel
+
+    cp = ControlPanel()
+    cp.resize(750, 1200)
+    cp.show()
+    qapp.processEvents()
+    for spin in cp._scan_spins.values():
+        spin._fix_text_geometry()
+        editor = spin.findChild(QLineEdit)
+        assert editor is not None
+        assert editor.width() > 30
+
+
 def test_y_start_must_be_less_than_end(qapp):
     from app.panels.control_panel import ControlPanel
 

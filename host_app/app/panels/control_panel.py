@@ -5,13 +5,14 @@ from typing import Optional
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QButtonGroup, QCheckBox, QTabWidget, QGridLayout, QPlainTextEdit,
+    QLineEdit,
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont, QFontDatabase
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPalette
 
 from qfluentwidgets import (
     PushButton, PrimaryPushButton,
-    EditableComboBox, ComboBox, DoubleSpinBox,
+    EditableComboBox, ComboBox, DoubleSpinBox as FluentDoubleSpinBox,
     RadioButton,
 )
 
@@ -21,6 +22,63 @@ from app.utils.log_buffer import log_buffer
 from app.utils.protocol import (
     CommandBuilder, ScanConfig, PlatformConfig, MAX_SCAN_POINTS, scan_estimate,
 )
+
+
+_LIGHT_INPUT_STYLE = """
+QAbstractSpinBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit,
+EditableComboBox, ComboBox {
+    color: #1A1A1A;
+    background-color: #FFFFFF;
+    selection-color: #FFFFFF;
+    selection-background-color: #1976D2;
+}
+QAbstractSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus,
+QPlainTextEdit:focus, EditableComboBox:focus, ComboBox:focus {
+    color: #1A1A1A;
+    background-color: #FFFFFF;
+}
+QAbstractSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled,
+QPlainTextEdit:disabled, EditableComboBox:disabled, ComboBox:disabled {
+    color: #6B7280;
+    background-color: #F3F4F6;
+}
+ComboBox QAbstractItemView {
+    color: #1A1A1A;
+    background-color: #FFFFFF;
+    selection-color: #FFFFFF;
+    selection-background-color: #1976D2;
+}
+"""
+
+
+class ReadableDoubleSpinBox(FluentDoubleSpinBox):
+    """修复隐藏箭头后内部 QLineEdit 被压缩到 1px、数值不可见的问题。"""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self._fix_text_geometry)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fix_text_geometry()
+
+    def setSymbolVisible(self, visible: bool) -> None:
+        super().setSymbolVisible(visible)
+        QTimer.singleShot(0, self._fix_text_geometry)
+
+    def _fix_text_geometry(self) -> None:
+        editor = self.findChild(QLineEdit)
+        if editor is not None:
+            editor.setGeometry(
+                8, 1, max(1, self.width() - 16), max(1, self.height() - 2)
+            )
+
+
+# 保留原调用点名称，让本面板中的数字输入框统一使用修复版。
+DoubleSpinBox = ReadableDoubleSpinBox
 
 
 class ControlPanel(QWidget):
@@ -37,7 +95,19 @@ class ControlPanel(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._setup_ui()
+        self._apply_light_input_style()
         self._setup_log_polling()
+
+    def _apply_light_input_style(self) -> None:
+        """固定输入控件的浅色文字，避免系统深色调色板造成白底白字。"""
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.WindowText, QColor("#1A1A1A"))
+        palette.setColor(QPalette.ColorRole.Text, QColor("#1A1A1A"))
+        palette.setColor(QPalette.ColorRole.ButtonText, QColor("#1A1A1A"))
+        palette.setColor(QPalette.ColorRole.Base, QColor("#FFFFFF"))
+        palette.setColor(QPalette.ColorRole.Window, QColor("#F7F7F7"))
+        self.setPalette(palette)
+        self.setStyleSheet(_LIGHT_INPUT_STYLE)
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)

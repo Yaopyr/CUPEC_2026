@@ -10,9 +10,21 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 
 
+_APP = None
+
+
 @pytest.fixture(scope="session")
 def qapp():
+    global _APP
     from PyQt6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication([])
+    _APP = app
     yield app
+    for widget in list(app.topLevelWidgets()):
+        try:
+            widget.close()
+            widget.deleteLater()
+        except RuntimeError:
+            pass
+    app.processEvents()
