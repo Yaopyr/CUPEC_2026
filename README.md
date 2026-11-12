@@ -258,6 +258,8 @@ python build_exe.py
 # 输出: host_app/dist/CUPEC_Controller.exe
 ```
 
+> `ai/` 预制报告不会打进 exe；分发时把 `ai/` 放在 exe 同级（或上一级/项目根），否则智能体分析页会提示未找到报告。
+
 ### 2.4 首次连接与测试
 
 **串口连接**
