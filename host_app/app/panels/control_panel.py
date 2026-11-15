@@ -17,6 +17,10 @@ class ControlPanel(QScrollArea):
     sig_serial_disconnect = pyqtSignal()
     sig_send_command = pyqtSignal(str)          # raw JSON
     sig_filter_params = pyqtSignal(float, float, float)  # deadzone, spike, alpha
+    sig_import_csv = pyqtSignal(str)            # CSV 文件路径
+    sig_sim_stop = pyqtSignal()                 # 停止模拟
+    sig_sim_scan = pyqtSignal(str)              # 模拟扫描（逐点回放）CSV 路径
+    sig_sim_speed = pyqtSignal(float)           # 模拟回放倍速变化
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,6 +33,10 @@ class ControlPanel(QScrollArea):
         inner = QWidget()
         self._inner_lay = QVBoxLayout(inner)
         self._inner_lay.setContentsMargins(8, 8, 8, 8)
+
+        # 模拟模式伪装连接（仅界面显示，不打开真实串口）
+        self._fake_conn = False
+        self._fake_port = "COM3"
 
         self._build_ui(inner)
         self.setWidget(inner)
@@ -55,6 +63,7 @@ class ControlPanel(QScrollArea):
         self._inner_lay.addWidget(self._build_motor_group(parent))
         self._inner_lay.addWidget(self._build_scan_group(parent))
         self._inner_lay.addWidget(self._build_filter_group(parent))
+        self._inner_lay.addWidget(self._build_sim_group(parent))
         self._inner_lay.addStretch()
 
     # ── 连接 ──
@@ -102,6 +111,11 @@ class ControlPanel(QScrollArea):
             self.cmb_port.setCurrentText(current)
         elif ports:
             self.cmb_port.setCurrentIndex(0)
+        # 伪装连接期间刷新：保证伪装端口不被列表重建冲掉
+        if self._fake_conn:
+            if self.cmb_port.findText(self._fake_port) < 0:
+                self.cmb_port.insertItem(0, self._fake_port)
+            self.cmb_port.setCurrentText(self._fake_port)
 
     def set_connection_state(self, conn_type: str, connected: bool):
         """更新连接按钮状态"""
@@ -111,6 +125,22 @@ class ControlPanel(QScrollArea):
             self.btn_serial_connect.setText("已连接" if connected else "连接串口")
             self.btn_serial_connect.blockSignals(False)
             self.cmb_port.setEnabled(not connected)
+
+    def show_fake_connection(self, port: str = "COM3"):
+        """模拟模式：仅界面伪装串口已连接（不打开真实串口）"""
+        self._fake_conn = True
+        self._fake_port = port
+        if self.cmb_port.findText(port) < 0:
+            self.cmb_port.insertItem(0, port)
+        self.cmb_port.setCurrentText(port)
+        self.set_connection_state('serial', True)
+
+    def clear_fake_connection(self):
+        """撤销伪装连接：仅当当前显示为伪装时恢复未连接外观"""
+        if not self._fake_conn:
+            return
+        self._fake_conn = False
+        self.set_connection_state('serial', False)
 
     # ── 电机 ──
 
@@ -195,7 +225,7 @@ class ControlPanel(QScrollArea):
         row_sp.addWidget(self.sp_linear_speed)
         self.sp_rotary_speed = QDoubleSpinBox()
         self.sp_rotary_speed.setRange(10, 20000)
-        self.sp_rotary_speed.setValue(400)
+        self.sp_rotary_speed.setValue(100)
         self.sp_rotary_speed.setSuffix(" Hz")
         self.sp_rotary_speed.setDecimals(0)
         row_sp.addWidget(self.sp_rotary_speed)
@@ -263,6 +293,18 @@ class ControlPanel(QScrollArea):
         v = QVBoxLayout(g)
 
         row = QHBoxLayout()
+        row.addWidget(QLabel("行程:"))
+        self.sp_travel = QDoubleSpinBox()
+        self.sp_travel.setRange(1, 200)
+        self.sp_travel.setValue(180.0)
+        self.sp_travel.setDecimals(1)
+        self.sp_travel.setSingleStep(10)
+        self.sp_travel.setSuffix(" mm")
+        self.sp_travel.setToolTip("螺旋扫描总行程 (丝杆移动距离)")
+        row.addWidget(self.sp_travel)
+        v.addLayout(row)
+
+        row = QHBoxLayout()
         row.addWidget(QLabel("步距:"))
         self.sp_step = QDoubleSpinBox()
         self.sp_step.setRange(0.1, 100)
@@ -277,7 +319,7 @@ class ControlPanel(QScrollArea):
         row2.addWidget(QLabel("速度:"))
         self.sp_scan_speed = QDoubleSpinBox()
         self.sp_scan_speed.setRange(10, 20000)
-        self.sp_scan_speed.setValue(400)
+        self.sp_scan_speed.setValue(100)
         self.sp_scan_speed.setDecimals(0)
         self.sp_scan_speed.setSuffix(" Hz")
         row2.addWidget(self.sp_scan_speed)
@@ -309,15 +351,28 @@ class ControlPanel(QScrollArea):
     def _on_scan(self):
         step = self.sp_step.value()
         speed = self.sp_scan_speed.value()
+        travel = self.sp_travel.value()
         home = self.chk_home_first.isChecked()
+        # 先设置行程，再启动扫描
+        self.sig_send_command.emit(f'{{"cmd":"config","x":{travel}}}')
         cmd_type = 'scan_home' if home else 'scan'
         self.sig_send_command.emit(
             f'{{"cmd":"{cmd_type}","step":{step},"speed":{speed}}}'
         )
 
-    def set_scan_progress(self, pct: int, running: bool):
+    def set_scan_progress(self, pct, running: bool):
+        pct = int(pct)  # QProgressBar.setValue 需 int；串口/回放可能传入 float
         self.bar_progress.setValue(pct)
         self.bar_progress.setFormat(f"{'扫描中' if running else '就绪'} - {pct}%")
+
+    def _on_import_csv(self):
+        """打开文件对话框选择 CSV 文件"""
+        from PyQt6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入CSV模拟数据", "", "CSV (*.csv)"
+        )
+        if path:
+            self.sig_import_csv.emit(path)
 
     # ── 滤波器参数面板 ──
 
@@ -392,3 +447,59 @@ class ControlPanel(QScrollArea):
         self.btn_filter.setChecked(enabled)
         self.btn_filter.setText(f"滤波器: {'开' if enabled else '关'}")
         self.btn_filter.blockSignals(False)
+
+    # ── 模拟模式面板 ──
+
+    def _build_sim_group(self, parent) -> QGroupBox:
+        g = QGroupBox("模拟模式", parent)
+        v = QVBoxLayout(g)
+        v.setSpacing(4)
+
+        # 第一行：导入CSV（瞬时全量）/ 模拟扫描（逐点回放）
+        sim_row = QHBoxLayout()
+        btn_sim = QPushButton("导入CSV")
+        btn_sim.clicked.connect(self._on_import_csv)
+        btn_sim.setStyleSheet("QPushButton{background:#9b59b6;color:white;font-weight:bold;padding:6px}")
+        sim_row.addWidget(btn_sim)
+
+        btn_sim_scan = QPushButton("模拟扫描")
+        btn_sim_scan.clicked.connect(self._on_sim_scan)
+        btn_sim_scan.setStyleSheet("QPushButton{background:#2980b9;color:white;font-weight:bold;padding:6px}")
+        sim_row.addWidget(btn_sim_scan)
+        v.addLayout(sim_row)
+
+        # 第二行：倍速 + 停止
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("倍速"))
+        self.cmb_sim_speed = QComboBox()
+        for s in ("0.1x", "0.25x", "0.5x", "1x", "2x", "5x", "10x", "20x", "50x"):
+            self.cmb_sim_speed.addItem(s)
+        self.cmb_sim_speed.setCurrentText("1x")
+        self.cmb_sim_speed.currentTextChanged.connect(
+            lambda _: self.sig_sim_speed.emit(self.sim_speed))
+        row2.addWidget(self.cmb_sim_speed)
+
+        btn_sim_stop = QPushButton("停止")
+        btn_sim_stop.clicked.connect(lambda: self.sig_sim_stop.emit())
+        btn_sim_stop.setStyleSheet("QPushButton{background:#e74c3c;color:white}")
+        row2.addWidget(btn_sim_stop)
+        v.addLayout(row2)
+
+        return g
+
+    @property
+    def sim_speed(self) -> float:
+        """当前模拟回放倍速（1x = 400 点/秒）"""
+        try:
+            return float(self.cmb_sim_speed.currentText().rstrip("x"))
+        except ValueError:
+            return 1.0
+
+    def _on_sim_scan(self):
+        """选择 CSV 后逐点回放，模拟真实扫描过程"""
+        from PyQt6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self, "模拟扫描数据（逐点回放）", "scan_data_demo.csv", "CSV (*.csv)"
+        )
+        if path:
+            self.sig_sim_scan.emit(path)

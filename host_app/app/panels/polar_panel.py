@@ -36,8 +36,9 @@ class PolarPanel(QWidget):
     ANOMALY_THRESHOLD = 2.0        # 默认阈值：高出局部基线 2Gs 即视为异常
     LOCAL_HALF_WINDOW = 10         # 局部基线窗口：±10 个邻点（1°采样下 ≈ ±10°）
     MARGIN = 60
-    # 三传感器物理间隔 120°：SEN1=0°, SEN2=+120°, SEN3=+240°
-    SENSOR_ANGLE_OFFSETS = {1: 0.0, 2: 120.0, 3: 240.0}
+    # 三传感器物理间隔（通道更换后）：SEN1=0°, SEN2=+240°, SEN3=+120°
+    # 注意：这是物理默认值，模拟导入会用实例级 _sensor_offsets 覆盖，勿直接改类变量
+    SENSOR_ANGLE_OFFSETS = {1: 0.0, 2: 240.0, 3: 120.0}
 
     # 线程安全信号：B1 修复 — GUI 操作必须回到 GUI 线程
     _sig_combo_update = pyqtSignal()
@@ -59,6 +60,8 @@ class PolarPanel(QWidget):
         self._anomalies: dict = {1: [], 2: [], 3: []}
         self._defects: list = []          # 交叉验证确认的缺陷列表
         self._show_defects = True
+        # 实例级传感器偏移：默认物理值，模拟导入可覆盖（类变量 SENSOR_ANGLE_OFFSETS 保持默认）
+        self._sensor_offsets: dict = dict(self.SENSOR_ANGLE_OFFSETS)
         
         # ── 丝杆位置（用于筛选数据） ──
         self._screw_positions: set[float] = set()
@@ -179,6 +182,16 @@ class PolarPanel(QWidget):
         self._defects = defects or []
         self._canvas.update()
 
+    def set_sensor_offsets(self, offsets: dict):
+        """模拟导入时设置实例级传感器偏移（只影响当前面板，不改类变量）"""
+        if offsets:
+            self._sensor_offsets = dict(self.SENSOR_ANGLE_OFFSETS)
+            self._sensor_offsets.update({int(k): float(v) for k, v in offsets.items()})
+
+    def reset_sensor_offsets(self):
+        """恢复物理默认偏移（真实扫描启动时调用）"""
+        self._sensor_offsets = dict(self.SENSOR_ANGLE_OFFSETS)
+
     def _on_screw_selected(self, idx):
         if 0 <= idx < len(self._grouped_screw_keys):
             self._selected_screw_mm = self._grouped_screw_keys[idx]
@@ -239,11 +252,11 @@ class PolarPanel(QWidget):
         """扫描完成后全量加载：停止定时器 + 更新下拉框 + 重绘"""
         self._scan_points = points
         self._screw_positions = {p.screw_mm for p in points}
-        # 从全部数据点计算磁场值范围
-        all_b = []
-        for pt in points:
-            all_b.extend([abs(pt.b1), abs(pt.b2), abs(pt.b3)])
-        self._max_gs = max(all_b) if all_b else 10.0
+        # 从全部数据点计算磁场值范围（绝对值，极径=|B|）(生成器, O(1) 额外空间)
+        self._max_gs = max(
+            (max(abs(pt.b1), abs(pt.b2), abs(pt.b3)) for pt in points),
+            default=10.0,
+        )
         self._update_view_range()
         self._refresh_timer.stop()
         self._dirty = False
@@ -277,8 +290,10 @@ class PolarPanel(QWidget):
         """定时器回调"""
         if not self._dirty:
             return
-        if self._anomaly_enabled:
-            self._detect_anomalies()
+        # 实时阶段不做全量异常检测：_detect_anomalies() 为 O(n)（每点×3通道×多次
+        # numpy 小数组操作），随扫描点数增长会突破 500ms 定时周期，长期占用 GUI 主线程，
+        # 导致串口 data_received 信号无法被处理（表现为扫描数据读不出来）。
+        # 异常标注改由扫描完成后的 set_scan_data() 统一计算一次。
         self._canvas.update()
         self._lbl_info.setText(f"共 {len(self._scan_points)} 个采样点")
         self._dirty = False
@@ -332,6 +347,64 @@ class PolarPanel(QWidget):
                     if delta > self._threshold:
                         self._anomalies[idx].append(
                             (pts[i].angle, pts[i].screw_mm, delta, abs(vals[i])))
+
+        # ── 合并相邻异常点（同一伤痕只保留峰值） ──
+        MERGE_DEG = 3.0  # 合并阈值：角度差 ≤ 3° 视为同一伤痕
+        for idx in (1, 2, 3):
+            raw = sorted(self._anomalies[idx], key=lambda x: x[0])  # 按 angle 排序
+            if not raw:
+                continue
+            merged = [raw[0]]
+            for ang, screw, delta, bval in raw[1:]:
+                last_ang, last_screw, last_delta, last_bval = merged[-1]
+                # 同一圈（丝杆位置相近）且角度相邻 → 合并，保留 delta 大的
+                if abs(screw - last_screw) < 1.0 and abs(ang - last_ang) <= MERGE_DEG:
+                    if delta > last_delta:
+                        merged[-1] = (ang, screw, delta, bval)
+                else:
+                    merged.append((ang, screw, delta, bval))
+            self._anomalies[idx] = merged
+
+    @staticmethod
+    def _make_wave(ring_data, offset):
+        """将 (raw_angle, b_val) 变换为物理角度 1° 网格上的插值波形（稳健版）"""
+        try:
+            if not ring_data:
+                return np.zeros(360)
+            ang = np.array([a for a, _ in ring_data], dtype=float)
+            bv = np.array([b for _, b in ring_data], dtype=float)
+            # 过滤 NaN/Inf
+            mask = np.isfinite(ang) & np.isfinite(bv)
+            if not mask.any():
+                return np.zeros(360)
+            ang, bv = ang[mask], bv[mask]
+            phys = (ang + offset) % 360
+            order = np.argsort(phys)
+            phys_sorted, bv_sorted = phys[order], bv[order]
+            # 去重取均值（CW/CCW 双圈产出同角度两点）
+            unique_phys, inv = np.unique(phys_sorted, return_inverse=True)
+            if len(unique_phys) < 2:
+                return np.full(360, float(np.mean(bv_sorted)))
+            bv_unique = np.array([np.mean(bv_sorted[inv == i])
+                                  for i in range(len(unique_phys))])
+            return np.interp(np.linspace(0, 359, 360), unique_phys, bv_unique,
+                             period=360)
+        except Exception:
+            return np.zeros(360)
+
+    @staticmethod
+    def _find_best_offset(ref_wave, ring_data, base_offset, srch=0.5, step=0.1):
+        """在 base_offset ± srch 范围内搜索使互相关最大的偏移量"""
+        try:
+            best_corr, best_off = -1.0, base_offset
+            for d in np.arange(-srch, srch + step, step):
+                test_wave = PolarPanel._make_wave(ring_data, base_offset + d)
+                c = np.corrcoef(ref_wave, test_wave)[0, 1]
+                if not np.isnan(c) and c > best_corr:
+                    best_corr, best_off = c, base_offset + d
+            return best_off
+        except Exception:
+            return base_offset
 
     def set_dark_theme(self, dark: bool):
         """切换深浅色主题"""
@@ -471,6 +544,22 @@ class _PolarCanvas(QWidget):
                 for idx in (1, 2, 3):
                     ring_data[idx].append((pt.angle, getattr(pt, f'b{idx}')))
 
+            # ── 局部互相关微调：SEN2/SEN3 偏移在当前截面上与 SEN1 对齐 ──
+            #     仅当基础相关性 > 0.7 时才执行微调，避免噪声数据产生异常偏移
+            try:
+                optimized_offsets = dict(p._sensor_offsets)
+                if len(ring_data.get(1, [])) >= 10:
+                    ref = self._make_wave(ring_data[1], optimized_offsets[1])
+                    for idx in (2, 3):
+                        if len(ring_data.get(idx, [])) >= 10:
+                            test_wave = self._make_wave(ring_data[idx], optimized_offsets[idx])
+                            base_corr = np.corrcoef(ref, test_wave)[0, 1]
+                            if not np.isnan(base_corr) and base_corr > 0.7:
+                                optimized_offsets[idx] = self._find_best_offset(
+                                    ref, ring_data[idx], optimized_offsets[idx])
+            except Exception:
+                optimized_offsets = dict(p._sensor_offsets)
+
             for idx in (1, 2, 3):
                 if not p._active_sensors.get(idx, False):
                     continue
@@ -480,10 +569,14 @@ class _PolarCanvas(QWidget):
                     if a not in seen:
                         seen[a] = b
                 pts_sorted = sorted(seen.items(), key=lambda x: x[0])
-                if len(pts_sorted) < 3:
+                if len(pts_sorted) < 2:
                     continue
+                # H14: 追加闭合点（首点+360°,同磁场值），在极坐标中与首点完全重合，
+                #      使曲线自然绕回起点闭合，避免 0°/360° 边界缺口
+                ang_first, b_first = pts_sorted[0]
+                pts_sorted.append((ang_first + 360.0, b_first))
 
-                offset = p.SENSOR_ANGLE_OFFSETS[idx]
+                offset = optimized_offsets[idx]
                 color = QColor(SENSOR_COLORS_Q[idx])
                 pen = QPen(color, 1.5)
                 qp.setPen(pen)
@@ -516,10 +609,10 @@ class _PolarCanvas(QWidget):
                 for (angle, screw_mm, delta, b_val) in p._anomalies[idx]:
                     if selected_screw > 0 and abs(screw_mm - selected_screw) > eps:
                         continue
-                    offset = p.SENSOR_ANGLE_OFFSETS[idx]
+                    offset = p._sensor_offsets[idx]
                     rad = math.radians((angle + offset) % 360 - 90)
-                    # 极径 = 异常点的实际磁场值
-                    rr = r * b_val / _eff if _eff > 0 else 0
+                    # 极径 = 异常点的实际磁场值（取绝对值），与波形一致
+                    rr = r * abs(b_val) / _eff if _eff > 0 else 0
                     if rr > r:
                         continue
                     px = cx + rr * math.cos(rad)
@@ -561,16 +654,18 @@ class _PolarCanvas(QWidget):
 
                 # 形态自适应标记: 有跨度的缺陷画弧线段, 点状画十字
                 if d.span_deg > 2:
-                    # 画角度跨度弧线 (中心角 d.angle_deg, 跨度 d.span_deg)
-                    half_span = d.span_deg / 2.0
-                    a_start = math.radians(d.angle_deg - half_span - 90)
-                    a_end = math.radians(d.angle_deg + half_span - 90)
-                    # 丝杆跨度: 沿径向画线段
+                    # 画角度跨度弧线: 直接用实际角度范围, 不以峰值角为中心对称展开
+                    # Qt drawArc: 角度单位 1/16°, 起始角逆时针, spanAngle 为正值
+                    # Qt drawArc: 0°=3点钟, 正值=逆时针; 极坐标: 0°=12点钟, 顺时针
+                    # 转换: Qt_angle = 90 - polar_angle, 顺时针跨度 = 负 spanAngle
+                    a_start_qt = int((90 - d.angle_start_deg) * 16)
+                    span_qt = -int(d.span_deg * 16)
+                    # 丝杆跨度: 沿径向画线段, 统一使用 rr (已处理 fallback)
                     if d.span_mm > 0:
-                        rr1 = r * max(def_rr - d.span_mm * 0.05, 0.01) / _eff
-                        rr2 = r * min(def_rr + d.span_mm * 0.05, _eff) / _eff
-                        rr1 = min(rr1, r)
-                        rr2 = min(rr2, r)
+                        # 固定像素偏移, 确保径向线可见 (每 mm 对应 ~6 像素)
+                        pixel_off = max(d.span_mm * 3.0, 6.0)
+                        rr1 = max(rr - pixel_off, 0.0)
+                        rr2 = min(rr + pixel_off, r)
                     else:
                         rr1 = rr2 = rr
                     # 画弧线
@@ -581,8 +676,7 @@ class _PolarCanvas(QWidget):
                     rect_w = int(rr * 2)
                     # 角度跨度弧
                     qp.drawArc(rect_x, rect_y, rect_w, rect_w,
-                               int((d.angle_deg - half_span - 90) * 16),
-                               int(d.span_deg * 16))
+                               a_start_qt, span_qt)
                     # 丝杆跨度径向线
                     if d.span_mm > 1:
                         qp.setPen(QPen(color, 2))

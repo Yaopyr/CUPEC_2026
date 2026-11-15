@@ -16,5 +16,9 @@ PyInstaller.__main__.run(
         "--hidden-import=serial.tools.list_ports",
         "--collect-data=pyqtgraph",
         "--collect-submodules=pyqtgraph",
+        # 仅剔除确认未使用的大型库
+        "--exclude-module=scipy",
+        "--exclude-module=matplotlib",
+        "--exclude-module=pyqtgraph.examples",
     ]
 )

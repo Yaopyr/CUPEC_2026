@@ -56,6 +56,8 @@ class DataStore(QObject):
 
     def add_scan_point(self, point: ScanPoint) -> None:
         if self._scan_count >= self.MAX_SCAN_POINTS:
+            if self._scan_count == self.MAX_SCAN_POINTS:
+                logger.warning(f"扫描数据达到上限 {self.MAX_SCAN_POINTS}, 后续数据将被丢弃")
             return
         self._scan_points.append(point)
         self._scan_count += 1
@@ -82,6 +84,19 @@ class DataStore(QObject):
 
     def clear_scan(self) -> None:
         self.clear()
+
+    def load_points(self, points: list) -> None:
+        """批量加载历史扫描数据（导入 CSV 用），替换当前数据。
+
+        清空旧数据后一次性填充 points 列表，不发逐点信号，
+        由调用方负责刷新各视图。
+        """
+        self._scan_points = list(points)
+        self._scan_count = len(points)
+        self._is_scanning = False
+        self._defect_results.clear()
+        self.scan_cleared.emit()
+        logger.info(f"DataStore loaded {len(points)} points from history")
 
     def clear(self) -> None:
         self._scan_points.clear()
@@ -156,11 +171,12 @@ class DataStore(QObject):
         }
 
     def get_scan_numpy(self) -> np.ndarray:
-        """导出为 numpy 数组 (n,5) — angle, b1, b2, b3, screw_mm"""
+        """导出为 numpy 数组 (n,8) — angle, b1, b2, b3, screw_mm, s1_spike, s2_spike, s3_spike"""
         if not self._scan_points:
             return np.array([])
         return np.array([
-            [p.angle, p.b1, p.b2, p.b3, p.screw_mm]
+            [p.angle, p.b1, p.b2, p.b3, p.screw_mm,
+             int(p.s1_spike), int(p.s2_spike), int(p.s3_spike)]
             for p in self._scan_points
         ])
 
@@ -170,7 +186,63 @@ class DataStore(QObject):
     def defect_results(self) -> list[DefectRecord]:
         return self._defect_results
 
-    def run_defect_detection(self, angle_tolerance: float = 1.0) -> list[DefectRecord]:
+    def set_defects(self, defects: list) -> None:
+        """设置缺陷检测结果（导入历史数据时复用 CSV 预计算结果）。"""
+        self._defect_results = list(defects)
+
+    def _backfill_spike_flags(self, pts: list[ScanPoint], spike_threshold: float = 15.0) -> None:
+        """软降级：检测 CSV 导入数据中 spike 标志是否全为 0。
+
+        若全为 0，用局部基线偏差法自动补算尖峰标志（参照固件滤波器逻辑）：
+        对每个 screw_mm 位置，以该位置所有采样点的中位数为局部基线，
+        超过 spike_threshold 的点标记为尖峰。
+        """
+        # 快速检查：是否有任何一个 spike 标志为 1
+        any_spike = any(p.s1_spike or p.s2_spike or p.s3_spike for p in pts)
+        if any_spike:
+            return  # 固件已标记，不需要补算
+
+        logger.info(f"[spike回填] 所有 spike 标志为 0，启用局部基线偏差法补算")
+
+        # 按 screw_mm 分组：{screw_mm: [(b1,b2,b3), ...]}
+        from collections import defaultdict
+        groups: dict[int, list[tuple[float, float, float]]] = defaultdict(list)
+        for p in pts:
+            if math.isfinite(p.b1) and math.isfinite(p.b2) and math.isfinite(p.b3):
+                groups[int(round(p.screw_mm))].append((p.b1, p.b2, p.b3))
+
+        # 计算每个 screw_mm 位置的局部基线（中位数）
+        baselines: dict[int, tuple[float, float, float]] = {}
+        for screw, vals in groups.items():
+            arr = np.array(vals)
+            baselines[screw] = (
+                float(np.median(arr[:, 0])),
+                float(np.median(arr[:, 1])),
+                float(np.median(arr[:, 2])),
+            )
+
+        count1 = count2 = count3 = 0
+        for p in pts:
+            if not (math.isfinite(p.b1) and math.isfinite(p.b2) and math.isfinite(p.b3)):
+                continue
+            screw_key = int(round(p.screw_mm))
+            bl = baselines.get(screw_key)
+            if bl is None:
+                continue
+            if abs(p.b1 - bl[0]) > spike_threshold:
+                p.s1_spike = True
+                count1 += 1
+            if abs(p.b2 - bl[1]) > spike_threshold:
+                p.s2_spike = True
+                count2 += 1
+            if abs(p.b3 - bl[2]) > spike_threshold:
+                p.s3_spike = True
+                count3 += 1
+
+        logger.info(f"[spike回填] 补标: s1={count1} s2={count2} s3={count3}")
+
+    def run_defect_detection(self, angle_tolerance: float = 1.0,
+                             sensor_offsets: dict | None = None) -> list[DefectRecord]:
         """运行 3 传感器交叉验证缺陷检测。
 
         SEN1/SEN2/SEN3 互成 120° 安装在同一旋转平台上。
@@ -179,6 +251,9 @@ class DataStore(QObject):
 
         Args:
             angle_tolerance: 角度匹配容差 (°)，默认 ±1°
+            sensor_offsets: 传感器角度偏移 {1,2,3}。None 时使用物理默认
+                            {1:0, 2:240, 3:120}（真实设备）；数据已预补偿
+                            （峰值对齐）时传入全 0。
 
         Returns:
             确认的缺陷列表 (按丝杆位置排序)
@@ -188,11 +263,14 @@ class DataStore(QObject):
         if not pts:
             return []
 
+        # ── 0. 软降级：CSV 导入时 spike 标志全为 0 → 自动补算 ──
+        self._backfill_spike_flags(pts)
+
         # ── 1. 构建尖峰索引 ──
         # key = (screw_mm_int, stage_angle_int, sensor_idx)
         # value = (raw_angle, b_value)
         spike_index: dict = {}
-        SENSOR_OFFSET = {1: 0, 2: 120, 3: 240}
+        SENSOR_OFFSET = (sensor_offsets or {1: 0, 2: 240, 3: 120})
 
         for p in pts:
             # M: NaN/Inf 防护，防止固件异常数据导致 round() 抛出 ValueError
@@ -260,7 +338,7 @@ class DataStore(QObject):
 
         # ── 3. 2D 区域合并 (BFS 连通域) ──
         # 把相邻候选点在 (丝杆 × 角度) 平面合并为缺陷区域
-        MERGE_TOL_MM = 1.5          # 丝杆方向邻接容差 (mm)
+        MERGE_TOL_MM = 2            # 丝杆方向邻接容差 (mm), 扫描步进1mm → ±2mm 合并
         ANGLE_TOL_2D = 2            # 角度方向邻接容差 (°)
 
         candidate_keys = set(candidates.keys())
@@ -270,7 +348,7 @@ class DataStore(QObject):
         for key in candidates:
             if key in visited:
                 continue
-            # BFS 区域生长
+            # 连通域生长 (DFS, 连通域结果与 BFS 等价)
             cluster: list = []
             queue = [key]
             while queue:
@@ -342,6 +420,124 @@ class DataStore(QObject):
             self.defect_detected.emit(self._defect_results)
         return self._defect_results
 
+    def calibrate_sensor_offsets(self) -> dict:
+        """互相关自动标定传感器角度偏移。
+
+        以 SEN1 为参考, 在理论值 ±5° 范围内搜索 SEN2/SEN3 的最佳偏移。
+        使用归一化互相关 (Pearson), 消除灵敏度和零漂差异的影响。
+
+        Returns:
+            {"offsets": {1: 0.0, 2: float, 3: float}, "quality": {2: float, 3: float}}
+            quality ∈ [0,1], 越高表示相关性越好; <0.3 表示信号太弱或传感器故障
+        """
+        pts = self._scan_points
+        if len(pts) < 360:
+            logger.warning(f"[标定] 数据点不足 ({len(pts)} < 360), 无法标定")
+            return {"offsets": {1: 0.0, 2: 240.0, 3: 120.0},
+                    "quality": {2: 0.0, 3: 0.0}}
+
+        # Step 1: 重采样到 0°~359° 整数网格
+        def _resample(sensor_idx: int) -> np.ndarray:
+            """将指定传感器的数据插值到 360 点均匀网格"""
+            angles = np.array([p.angle for p in pts])
+            vals = np.array([getattr(p, f'b{sensor_idx}') for p in pts])
+            # 去除 NaN
+            mask = np.isfinite(vals)
+            angles = angles[mask]
+            vals = vals[mask]
+            if len(vals) < 10:
+                return np.zeros(360)
+            # 按角度排序, 处理环绕
+            order = np.argsort(angles % 360)
+            angles = (angles % 360)[order]
+            vals = vals[order]
+            # 去重 (同一角度取均值)
+            unique_angles = np.unique(angles)
+            unique_vals = np.array([vals[angles == a].mean() for a in unique_angles])
+            # 插值到 0~359
+            grid_angles = np.arange(360, dtype=float)
+            # 环绕处理: 在首尾添加镜像点
+            ext_angles = np.concatenate([
+                unique_angles[-1:] - 360, unique_angles, unique_angles[:1] + 360
+            ])
+            ext_vals = np.concatenate([
+                unique_vals[-1:], unique_vals, unique_vals[:1]
+            ])
+            grid_vals = np.interp(grid_angles, ext_angles, ext_vals)
+            return grid_vals
+
+        b1 = _resample(1)
+        b2 = _resample(2)
+        b3 = _resample(3)
+
+        # Step 2: 归一化 (去直流, 除标准差)
+        def _normalize(sig: np.ndarray) -> np.ndarray:
+            mean = sig.mean()
+            std = sig.std()
+            if std < 1e-9:
+                return np.zeros_like(sig)  # 信号全零或恒定
+            return (sig - mean) / std
+
+        b1_n = _normalize(b1)
+        b2_n = _normalize(b2)
+        b3_n = _normalize(b3)
+
+        # Step 3: 互相关搜索
+        def _find_best_offset(ref: np.ndarray, target: np.ndarray,
+                               theory_offset: float) -> tuple:
+            """在 theory_offset ±5° 范围搜索最佳偏移, 0.1° 步进。
+            Returns: (best_offset, best_corr)
+            """
+            if np.all(ref == 0) or np.all(target == 0):
+                return theory_offset, 0.0
+
+            best_corr = -2.0
+            best_offset = theory_offset
+            # 搜索范围: theory ±5°, 步进 0.1°
+            for i in range(-50, 51):  # -5.0° ~ +5.0°
+                delta = theory_offset + i * 0.1
+                # 环形移位: target 偏移 delta 后与 ref 对齐
+                shift = int(round(delta)) % 360
+                shifted = np.roll(target, shift)
+                # Pearson 互相关系数
+                corr = np.dot(ref, shifted) / 360.0
+                if corr > best_corr:
+                    best_corr = corr
+                    best_offset = delta
+
+            # Step 4: 抛物线拟合提升到 0.01° 精度
+            # 取最佳点及左右两点拟合二次曲线
+            best_int = int(round(best_offset))
+            left = best_int - 1
+            mid = best_int
+            right = best_int + 1
+            def _corr_at(delta_int):
+                shifted = np.roll(target, delta_int % 360)
+                return np.dot(ref, shifted) / 360.0
+            c_l = _corr_at(left)
+            c_m = _corr_at(mid)
+            c_r = _corr_at(right)
+            # 抛物线顶点: x = mid + (c_l - c_r) / (2 * (c_l - 2*c_m + c_r))
+            denom = 2 * (c_l - 2 * c_m + c_r)
+            if abs(denom) > 1e-9:
+                frac = (c_l - c_r) / denom
+                if -1.0 <= frac <= 1.0:
+                    best_offset = mid + frac
+                    best_corr = c_m - (c_l - c_r) * frac / 4.0
+
+            return best_offset, max(best_corr, 0.0)
+
+        offset2, qual2 = _find_best_offset(b1_n, b2_n, 240.0)
+        offset3, qual3 = _find_best_offset(b1_n, b3_n, 120.0)
+
+        result = {
+            "offsets": {1: 0.0, 2: round(offset2, 2), 3: round(offset3, 2)},
+            "quality": {2: round(qual2, 3), 3: round(qual3, 3)},
+        }
+        logger.info(f"[标定] SEN2 offset={offset2:.2f}° (q={qual2:.3f}), "
+                    f"SEN3 offset={offset3:.2f}° (q={qual3:.3f})")
+        return result
+
     @staticmethod
     def _compute_angle_span(angles: list) -> tuple:
         """计算角度跨度和起止角度, 处理 0°/360° 环绕。
@@ -402,3 +598,56 @@ class DataStore(QObject):
 
     def clear_defects(self):
         self._defect_results.clear()
+
+
+class AnalysisWorker(QObject):
+    """在后台 QThread 中运行缺陷检测和传感器标定，避免阻塞 GUI。
+
+    所有耗时计算（BFS 连通域、互相关搜索）在此工作线程中执行，
+    通过 pyqtSignal 将结果回传到 GUI 线程。
+
+    Usage:
+        thread = QThread()
+        worker = AnalysisWorker(store)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run_defects)  # 或 run_calibration
+        worker.defects_done.connect(on_defects_ready)
+        worker.calibration_done.connect(on_calib_ready)
+        # 任一信号触发后清理线程:
+        worker.defects_done.connect(thread.quit)
+        worker.calibration_done.connect(thread.quit)
+        worker.defects_done.connect(worker.deleteLater)
+        worker.calibration_done.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+    """
+
+    defects_done = pyqtSignal(list)       # list[DefectRecord]
+    calibration_done = pyqtSignal(dict)   # {"offsets": {...}, "quality": {...}}
+
+    def __init__(self, store: DataStore, sensor_offsets: dict | None = None) -> None:
+        super().__init__()
+        self._store = store
+        self._sensor_offsets = sensor_offsets
+
+    def run_defects(self) -> None:
+        """在工作线程中运行缺陷检测"""
+        try:
+            defects = self._store.run_defect_detection(
+                sensor_offsets=self._sensor_offsets)
+        except Exception as e:
+            logger.error(f"[AnalysisWorker] 缺陷检测异常: {e}")
+            defects = []
+        self.defects_done.emit(defects)
+
+    def run_calibration(self) -> None:
+        """在工作线程中运行传感器互相关标定"""
+        try:
+            result = self._store.calibrate_sensor_offsets()
+        except Exception as e:
+            logger.error(f"[AnalysisWorker] 标定异常: {e}")
+            result = {
+                "offsets": {1: 0.0, 2: 240.0, 3: 120.0},
+                "quality": {2: 0.0, 3: 0.0},
+            }
+        self.calibration_done.emit(result)

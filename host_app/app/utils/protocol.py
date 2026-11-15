@@ -1,4 +1,5 @@
 import re
+import math
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -9,6 +10,10 @@ from typing import Optional
 # 状态: Status: Idle|Running|Done L=... R=... Scan=...%
 # 完成: SCAN,DONE
 # 启动: === CUPEC 2026... / BOOT:... / System ready.
+
+# SEN3 基准补偿：真实设备 SEN3 原始基准约为 -11.9 Gs（负值）。
+# 仅作用于串口实时解析（idle/scan）；CSV 导入/导出保持原样，模拟数据由用户直接修改。
+SEN3_BIAS = 50.0
 
 RE_IDLE = re.compile(
     r"B1=(-?\d+(?:\.\d+)?)\s+B2=(-?\d+(?:\.\d+)?)\s+B3=(-?\d+(?:\.\d+)?)"
@@ -67,7 +72,7 @@ class PlatformConfig:
 class ScanConfig:
     """扫描参数"""
     step_mm: float = 10.0       # 丝杆步距
-    speed_hz: float = 400.0     # 旋转速度
+    speed_hz: float = 100.0     # 旋转速度 (输出端 ~0.28 RPM)
     home_first: bool = False    # 是否先归零
 
 
@@ -157,10 +162,14 @@ class CommandBuilder:
             parts.append(f'"alpha":{_fmt(alpha)}')
         if enabled is not None:
             parts.append(f'"enabled":"{"1" if enabled else "0"}"')
+        if not parts:
+            return '{"cmd":"filter"}'
         return '{' + f'"cmd":"filter",{",".join(parts)}' + '}'
 
 
 def _fmt(v: float) -> str:
+    if not math.isfinite(v):
+        return "0"
     if v == int(v):
         return str(int(v))
     return f"{v:.1f}"
@@ -197,7 +206,7 @@ class DataParser:
             return ("idle", IdleData(
                 b1=float(m.group(1).strip()) if m.group(1).strip() else 0.0,
                 b2=float(m.group(2).strip()) if m.group(2).strip() else 0.0,
-                b3=float(m.group(3).strip()) if m.group(3).strip() else 0.0,
+                b3=(float(m.group(3).strip()) if m.group(3).strip() else 0.0) + SEN3_BIAS,
                 filter_on=m.group(4) == "1",
                 uptime_s=int(m.group(5)),
                 screw_mm=float(m.group(6)),
@@ -212,7 +221,7 @@ class DataParser:
                 angle=float(groups[0]),
                 b1=float(groups[1].strip()) if groups[1].strip() else 0.0,
                 b2=float(groups[2].strip()) if groups[2].strip() else 0.0,
-                b3=float(groups[3].strip()) if groups[3].strip() else 0.0,
+                b3=(float(groups[3].strip()) if groups[3].strip() else 0.0) + SEN3_BIAS,
                 screw_mm=float(groups[4]),
                 s1_spike=(len(groups) > 5 and groups[5] == "1"),
                 s2_spike=(len(groups) > 6 and groups[6] == "1"),
@@ -247,3 +256,87 @@ class DataParser:
             "BOOT:", "===", "System ready", "ESP-ROM:", "Build:",
             "rst:", "SPIWP:", "mode:", "load:", "entry", "Serial OK",
         ))
+
+
+class CsvImporter:
+    """CSV 导入器：解析三节 CSV（CALIBRATION / DEFECTS / SCAN DATA）"""
+
+    @staticmethod
+    def parse(path: str) -> dict:
+        """解析 CSV 文件，返回 {'points': [ScanPoint], 'defects': [DefectRecord], 'offsets': dict}"""
+        import csv
+
+        result = {"points": [], "defects": [], "offsets": {}}
+        section = None
+
+        with open(path, 'r', encoding='utf-8-sig') as f:
+            reader = csv.reader(f)
+            for row in reader:
+                if not row:
+                    continue
+                first = row[0].strip()
+
+                # 节标记
+                if first.startswith("# ==="):
+                    if "CALIBRATION" in first:
+                        section = "calibration"
+                    elif "DEFECTS" in first:
+                        section = "defects"
+                    elif "SCAN DATA" in first:
+                        section = "scan"
+                    continue
+
+                # 跳过表头行
+                if first in ("sensor_id", "screw_start_mm", "angle"):
+                    continue
+
+                if section == "calibration":
+                    try:
+                        sid = int(first)
+                        off = float(row[1])
+                        result["offsets"][sid] = off
+                    except (ValueError, IndexError):
+                        pass
+
+                elif section == "defects":
+                    try:
+                        d = DefectRecord(
+                            screw_start_mm=float(row[0]),
+                            screw_end_mm=float(row[1]),
+                            span_mm=float(row[2]),
+                            angle_start_deg=float(row[3]),
+                            angle_end_deg=float(row[4]),
+                            span_deg=float(row[5]),
+                            shape=row[6],
+                            max_gs=float(row[7]),
+                            confirming=int(row[8]),
+                            confirming_sensors=[int(s) for s in row[9].split("|") if s],
+                            confidence=row[10],
+                            sub_points=int(row[11]),
+                        )
+                        # 中心位置用于排序
+                        d.screw_mm = (d.screw_start_mm + d.screw_end_mm) / 2
+                        d.angle_deg = (d.angle_start_deg + d.angle_end_deg) / 2
+                        result["defects"].append(d)
+                    except (ValueError, IndexError):
+                        pass
+
+                elif section == "scan":
+                    try:
+                        sp = ScanPoint(
+                            angle=float(row[0]),
+                            b1=float(row[1]),
+                            b2=float(row[2]),
+                            b3=float(row[3]),
+                            screw_mm=float(row[4]),
+                        )
+                        # 向后兼容：5 列无尖峰 / 8 列有尖峰
+                        if len(row) >= 8:
+                            sp.s1_spike = row[5].strip() == "1"
+                            sp.s2_spike = row[6].strip() == "1"
+                            sp.s3_spike = row[7].strip() == "1"
+                        result["points"].append(sp)
+                    except (ValueError, IndexError):
+                        pass
+
+        return result
