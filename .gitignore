@@ -21,3 +21,19 @@ src/config_secrets.h
 .claude/
 *.md.tmp
 历史.md
+
+# Local runtime state and one-off development artifacts
+host_app/app/core/panel_config.json
+host_app/_*.py
+host_app/*tmp.csv
+host_app/cupec_report_*.docx
+*.log
+
+# Keep the bundled simulation dataset, exclude captured/working scans
+host_app/scan_data.csv
+
+# Project-local coding-agent state
+.trae/
+
+# Diagnostic screenshots not referenced by the application
+/*.png
