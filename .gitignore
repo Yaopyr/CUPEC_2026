@@ -32,8 +32,8 @@ host_app/cupec_report_*.docx
 # Keep the bundled simulation dataset, exclude captured/working scans
 host_app/scan_data.csv
 
-# Project-local coding-agent state
-.trae/
+# New local coding-agent session skill; legacy tracked .trae content is preserved
+.trae/skills/ai-analysis-report/
 
 # Diagnostic screenshots not referenced by the application
 /*.png
