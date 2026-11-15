@@ -3,7 +3,6 @@
 #include "stepper.h"
 #include "sensor.h"
 #include "filter.h"
-#include "display.h"
 #include "button.h"
 #include "scanner.h"
 
@@ -52,20 +51,15 @@ void setup()
     sensor.begin();
     Serial.println(sensor.isConnected() ? F("OK") : F("FAIL"));
 
-    // 4. 显示
-    Serial.print(F("  display..."));
-    display.begin();
-    Serial.println(F("OK"));
-
-    // 5. 滤波
+    // 4. 滤波
     filter1.begin();
     filter2.begin();
     filter3.begin();
 
-    // 6. 按键
+    // 5. 按键
     noiseButton.begin();
 
-    // 7. 扫描器
+    // 6. 扫描器
     scanner.begin(&motorScrew, &motorRotary);
     scanner.setFilterToggleCb(onFilterToggle);
 
@@ -110,28 +104,6 @@ void loop()
     unsigned long runtimeSec = (now - startMs) / 1000;
     float screwMm = scanner.getCurrentScrewMm();
     float rotaryDeg = scanner.getCurrentRotaryDeg();
-
-    // ── 显示更新（200ms 节流） ──
-    static unsigned long lastDisplayMs = 0;
-    if (now - lastDisplayMs >= DISPLAY_REFRESH_MS)
-    {
-        lastDisplayMs = now;
-        if (scanner.isScanning())
-        {
-            display.updateScan(scanner.getProgress(), screwMm, rotaryDeg,
-                               filter1.getFilteredValue(),
-                               filter2.getFilteredValue(),
-                               filter3.getFilteredValue());
-        }
-        else
-        {
-            display.update(runtimeSec,
-                           filter1.getFilteredValue(),
-                           filter2.getFilteredValue(),
-                           filter3.getFilteredValue(),
-                           noiseEnabled, screwMm, rotaryDeg);
-        }
-    }
 
     // ── 扫描数据输出（由 scanner 缓冲区产出） ──
     while (scanner.hasOutputData())

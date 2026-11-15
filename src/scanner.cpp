@@ -17,11 +17,14 @@ Scanner::Scanner()
     , _totalPoints(0)
     , _emittedPoints(0)
     , _sampleIndexPerRev(0)
+    , _samplesPerRev(360)
     , _b1(0), _b2(0), _b3(0)
     , _s1Spike(false), _s2Spike(false), _s3Spike(false)
     , _outputHead(0), _outputTail(0), _outputCount(0)
     , _overflowCount(0)
     , _rotationCW(true)
+    , _firstRevolution(true)
+    , _lastManualCW(true)
 {
 }
 
@@ -73,15 +76,19 @@ void Scanner::update()
             _rotary->setSpeed(_rotarySpeedHz);
             _rotaryStartPos = _rotary->getPosition();
 
+            // 反向间隙补偿: 非首圈换向时, 电机多走 BACKLASH_STEPS 消除齿隙死区
+            // 首圈从归零位出发, 归零已预紧齿轮, 无需补偿
+            long backlashComp = (_firstRevolution || BACKLASH_STEPS == 0) ? 0 : BACKLASH_STEPS;
+
             if (_rotationCW)
             {
-                _rotary->moveTo(_rotaryStartPos + MOTOR_STEPS_PER_REV);
-                _nextSampleStep = _rotaryStartPos + _stepsPerSample;
+                _rotary->moveTo(_rotaryStartPos + MOTOR_STEPS_PER_REV + backlashComp);
+                _nextSampleStep = _rotaryStartPos + backlashComp + _stepsPerSample;
             }
             else
             {
-                _rotary->moveTo(_rotaryStartPos - MOTOR_STEPS_PER_REV);
-                _nextSampleStep = _rotaryStartPos - _stepsPerSample;
+                _rotary->moveTo(_rotaryStartPos - MOTOR_STEPS_PER_REV - backlashComp);
+                _nextSampleStep = _rotaryStartPos - backlashComp - _stepsPerSample;
             }
 
             _sampleIndexPerRev = 0;
@@ -98,7 +105,7 @@ void Scanner::update()
         // 根据方向采样：CW 等待位置递增，CCW 等待位置递减
         if (_rotationCW)
         {
-            while (rpos >= (long)(_nextSampleStep + 0.5f))
+            while (rpos >= (long)(_nextSampleStep + 0.5f) && _sampleIndexPerRev < _samplesPerRev)
             {
                 _emitData();
                 _nextSampleStep += _stepsPerSample;
@@ -106,7 +113,7 @@ void Scanner::update()
         }
         else
         {
-            while (rpos <= (long)(_nextSampleStep - 0.5f))
+            while (rpos <= (long)(_nextSampleStep - 0.5f) && _sampleIndexPerRev < _samplesPerRev)
             {
                 _emitData();
                 _nextSampleStep -= _stepsPerSample;
@@ -118,6 +125,7 @@ void Scanner::update()
         {
             _currentStep++;
             _rotationCW = !_rotationCW;  // 下一圈方向取反
+            _firstRevolution = false;    // 首圈已完成, 后续圈需间隙补偿
             if (_currentStep < _totalSteps)
             {
                 // 丝杆前进到下一个位置
@@ -234,7 +242,8 @@ void Scanner::_cmdScan(const String& cmd, bool homeFirst)
     if (_totalSteps < 1) _totalSteps = 1;
 
     // 预计采样点数
-    long samplesPerRev = (long)(360.0f / _sampleIntervalDeg);
+    _samplesPerRev = (long)(360.0f / _sampleIntervalDeg) + 1;
+    long samplesPerRev = _samplesPerRev;
     _emittedPoints = 0;
 
     _stepsPerSample = _sampleIntervalDeg * MOTOR_STEPS_PER_DEGREE;
@@ -247,6 +256,7 @@ void Scanner::_cmdScan(const String& cmd, bool homeFirst)
     _overflowCount = 0;
 
     _rotationCW = true;  // 首圈顺时针
+    _firstRevolution = true;  // 首圈标记, 无需间隙补偿
 
     if (homeFirst)
     {
@@ -384,7 +394,19 @@ void Scanner::_cmdRotate(const String& cmd)
     if (speed < MOTOR_MIN_FREQ_HZ) speed = MOTOR_DEFAULT_FREQ_HZ;
     if (speed > MOTOR_MAX_FREQ_HZ) speed = MOTOR_MAX_FREQ_HZ;
 
-    long target = _rotary->getPosition() + _degToSteps(angle);
+    // 反向间隙补偿: 检测换向, 多走 BACKLASH_STEPS 消除齿隙死区
+    // steps != 0 守卫: 极小角度(换算为0步)不应触发补偿移动
+    long steps = _degToSteps(angle);
+    long comp = 0;
+    bool nowCW = (angle > 0);
+    if (BACKLASH_STEPS > 0 && steps != 0)
+    {
+        if (nowCW != _lastManualCW)
+            comp = BACKLASH_STEPS;  // 换向, 电机多走补偿步数
+        _lastManualCW = nowCW;
+    }
+    // 补偿方向与运动方向一致: CW 加正补偿, CCW 加负补偿
+    long target = _rotary->getPosition() + steps + (nowCW ? comp : -comp);
 
     _rotary->enable();
     _rotary->setSpeed(speed);
@@ -406,6 +428,27 @@ void Scanner::_cmdRotateTo(const String& cmd)
 
     long target = _degToSteps(angle);
 
+    // 反向间隙补偿: 绝对定位时检测运动方向换向
+    if (BACKLASH_STEPS > 0)
+    {
+        long current = _rotary->getPosition();
+        long delta = target - current;
+        if (delta != 0)
+        {
+            bool nowCW = (delta > 0);
+            if (nowCW != _lastManualCW)
+            {
+                // 换向: 电机目标延伸补偿步数
+                target += (nowCW ? BACKLASH_STEPS : -BACKLASH_STEPS);
+            }
+            _lastManualCW = nowCW;
+        }
+    }
+
+    // 归一化到 [0, MOTOR_STEPS_PER_REV) 范围, 避免补偿导致角度越界
+    // 处理 C/C++ 负数取模: ((x % M) + M) % M
+    target = ((target % MOTOR_STEPS_PER_REV) + MOTOR_STEPS_PER_REV) % MOTOR_STEPS_PER_REV;
+
     _rotary->enable();
     _rotary->setSpeed(speed);
     _rotary->moveTo(target);
@@ -421,7 +464,7 @@ void Scanner::_cmdStop()
 void Scanner::_cmdConfig(const String& cmd)
 {
     float x = _parseFloat(cmd, "x", -1);
-    if (x >= SCAN_DEFAULT_STEP_MM && x <= 9999.0f)
+    if (x >= 1.0f && x <= 9999.0f)
         _maxTravelMm = x;
 }
 
@@ -519,8 +562,7 @@ void Scanner::_emitData()
         angle = _sampleIndexPerRev * _sampleIntervalDeg;
     else
         angle = 360.0f - (_sampleIndexPerRev * _sampleIntervalDeg);
-
-    if (angle >= 360.0f) angle = 0.0f;  // 归一化：CW/CCW 首点均为 0°，避免 360° 边界重复
+    if (angle > 360.0f) angle = 360.0f;
     if (angle < 0.0f) angle = 0.0f;
     _sampleIndexPerRev++;
     float screwMm = _stepsToMm(_screw->getPosition());

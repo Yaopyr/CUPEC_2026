@@ -98,6 +98,7 @@ private:
     long _totalPoints;         // 预计总采样点数（_cmdScan 预计算）
     long _emittedPoints;       // 已发射点数
     long _sampleIndexPerRev;   // 当前圈内采样序号（0-based，用于精确角度计算）
+    long _samplesPerRev;       // 每圈采样点数上限 (360/采样间隔)，防止速度补偿超行程产生多余采样
 
     // 磁场值缓存（主循环注入）
     float _b1, _b2, _b3;
@@ -118,6 +119,10 @@ private:
     bool _homePending = false;   // 非扫描归零中，等待双电机到位后设软件零点
     bool _rotationCW = true;     // 当前圈旋转方向（true=CW顺时针, false=CCW逆时针）
     bool _homed = false;         // 是否已完成手动归零校准（上电=未校准，不限位）
+
+    // 反向间隙补偿
+    bool _firstRevolution;       // 扫描首圈标记（首圈从归零位出发, 无需补偿）
+    bool _lastManualCW;          // 手动旋转上次运动方向 (true=CW), 用于检测换向
 
     // 命令处理
     void _cmdScan(const String& cmd, bool homeFirst);

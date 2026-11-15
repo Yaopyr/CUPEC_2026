@@ -34,9 +34,9 @@ void Stepper::begin()
 
     if (_ledcChannel < 8)
     {
-        ledcSetup(_ledcChannel, MOTOR_DEFAULT_FREQ_HZ, MOTOR_LEDC_RESOLUTION);
-        ledcWrite(_ledcChannel, 0);
-        ledcAttachPin(_stepPin, _ledcChannel);
+        // Arduino-ESP32 3.x：LEDC 以引脚为句柄（通道自动分配），无 ledcSetup/ledcAttachPin
+        ledcAttach(_stepPin, MOTOR_DEFAULT_FREQ_HZ, MOTOR_LEDC_RESOLUTION);
+        ledcWrite(_stepPin, 0);
     }
 }
 
@@ -62,7 +62,7 @@ void Stepper::_ledcSetFreq(float hz)
     {
         _lastLedcSetUs = nowUs;
         _actualFreqHz = _ledcFreq(hz);
-        ledcChangeFrequency(_ledcChannel, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
+        ledcChangeFrequency(_stepPin, (uint32_t)_actualFreqHz, MOTOR_LEDC_RESOLUTION);
     }
     // 节流跳过时：_actualFreqHz 保持不变，步数追踪仍对应 LEDC 实际输出
 }
@@ -140,26 +140,29 @@ void Stepper::moveTo(long targetSteps)
 {
     if (!_enabled) return;
 
+    if (targetSteps == _currentPos) return;
+
+    // 统一时序：先停 PWM，再设 DIR，延时等 DIR 稳定，最后启动 PWM
+    // dirChanged 仅用于日志/调试，功能上不依赖此变量
+    bool dirChanged = false;
     if (targetSteps > _currentPos)
     {
-        if (_direction < 0)
-        {
-            _stopPWM();
-            delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
-        }
-        setDirection(true);
-    }
-    else if (targetSteps < _currentPos)
-    {
-        if (_direction > 0)
-        {
-            _stopPWM();
-            delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
-        }
-        setDirection(false);
+        if (_direction <= 0) dirChanged = true;
     }
     else
-        return;
+    {
+        if (_direction >= 0) dirChanged = true;
+    }
+
+    _stopPWM();
+    if (targetSteps > _currentPos)
+        setDirection(true);
+    else
+        setDirection(false);
+
+    // DIR 稳定延时放在 setDirection 之后，确保 LEDC 操作前 DIR 电平已建立
+    // 驱动芯片 DIR→STEP 建立时间通常 ≥200ns，2000μs 留有充足余量
+    delayMicroseconds(MOTOR_DIR_SWITCH_DELAY_US);
 
     _targetPos = targetSteps;
     _moving = true;
@@ -287,9 +290,18 @@ void Stepper::update()
 
         if (decelElapsed >= decelUs || _freqHz <= MOTOR_ACCEL_START_HZ)
         {
-            // 减速斜坡结束后不退出 _decelerating，保持低速直到到达目标
-            // 否则巡航检查可能因 remaining ≤ decelDist 重新触发减速，导致频率跳回高速
-            _ledcSetFreq(MOTOR_ACCEL_START_HZ);
+            if (_freqHz <= MOTOR_ACCEL_START_HZ)
+            {
+                // 巡航速度 ≤ 最小安全速度：无需减速，退出减速度，保持巡航速度
+                _decelerating = false;
+                _ledcSetFreq(_freqHz);
+            }
+            else
+            {
+                // 减速完成：保持低速直到到达目标，不退出 _decelerating
+                // 否则巡航检查可能因 remaining ≤ decelDist 重新触发，频率跳回高速
+                _ledcSetFreq(MOTOR_ACCEL_START_HZ);
+            }
         }
         else
         {
@@ -308,7 +320,7 @@ void Stepper::update()
         // 减速距离 = 斜坡时间 × 平均速度 = T × (f_high + f_low) / 2
         float decelDist = ((float)_rampDurationMs / 1000.0f)
                         * (_actualFreqHz + MOTOR_ACCEL_START_HZ) / 2.0f;
-        if (remaining <= (long)decelDist)
+        if (_freqHz > MOTOR_ACCEL_START_HZ && remaining <= (long)decelDist)
         {
             _decelerating = true;
             _rampStartUs = nowUs;  // 复用 _rampStartUs 作为减速计时起点
@@ -334,12 +346,12 @@ void Stepper::setPosition(long pos)
 void Stepper::_startPWM()
 {
     _lastUpdateUs = micros();
-    ledcWrite(_ledcChannel, MOTOR_LEDC_DUTY_50);
+    ledcWrite(_stepPin, MOTOR_LEDC_DUTY_50);
 }
 
 void Stepper::_stopPWM()
 {
-    ledcWrite(_ledcChannel, 0);
+    ledcWrite(_stepPin, 0);
 }
 
 // ==================== 辅助 ====================

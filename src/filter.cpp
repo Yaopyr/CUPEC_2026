@@ -1,7 +1,9 @@
 #include "filter.h"
 
 Filter::Filter()
-    : _prevOutput(0.0f)
+    : _ringIdx(0)
+    , _ringCount(0)
+    , _prevOutput(0.0f)
     , _inSpike(false)
     , _deadzone(FILTER_DEADZONE_GS)
     , _spikeThreshold(FILTER_SPIKE_THRESHOLD_GS)
@@ -14,6 +16,8 @@ Filter::Filter()
 
 void Filter::begin()
 {
+    _ringIdx = 0;
+    _ringCount = 0;
     _prevOutput = 0.0f;
     _inSpike = false;
     _enabled = true;
@@ -38,16 +42,38 @@ float Filter::update(float raw)
         _prevOutput = raw;
         _initialized = true;
         _inSpike = false;
+        _ringBuf[0] = raw;
+        _ringIdx = 0;
+        _ringCount = 1;
         return raw;
     }
 
-    float delta = raw - _prevOutput;
-    float absDelta = (delta >= 0.0f) ? delta : -delta;
+    // 写入环形缓冲区
+    _ringIdx = (_ringIdx + 1) % RING_SIZE;
+    _ringBuf[_ringIdx] = raw;
+    if (_ringCount < RING_SIZE) _ringCount++;
+
+    // 窗口化 delta: 当前值 vs 窗口大小前的值
+    // 缓冲区未满时退化为 per-sample delta 逻辑
+    float windowDelta;
+    if (_ringCount < RING_SIZE)
+    {
+        // 缓冲区未满 (<5s): 使用与前一个样本的差值
+        int prevIdx = (_ringIdx - 1 + RING_SIZE) % RING_SIZE;
+        windowDelta = raw - _ringBuf[prevIdx];
+    }
+    else
+    {
+        // 缓冲区已满: 使用与 5 秒前值的差值
+        int oldestIdx = (_ringIdx + 1) % RING_SIZE;  // 下一个将被覆盖的位置 = 最旧的
+        windowDelta = raw - _ringBuf[oldestIdx];
+    }
+    float absWindowDelta = (windowDelta >= 0.0f) ? windowDelta : -windowDelta;
 
     if (_inSpike)
     {
-        // 已在尖峰直通模式：下降至滞回低阈值以下才退出
-        if (absDelta < _hystLow)
+        // 已在尖峰直通模式：窗口内累积变化低于滞回阈值才退出
+        if (absWindowDelta < _hystLow)
         {
             _inSpike = false;
         }
@@ -55,13 +81,13 @@ float Filter::update(float raw)
     }
     else
     {
-        if (absDelta < _deadzone)
+        if (absWindowDelta < _deadzone)
         {
-            // 噪声波动：输出锁定不变，OLED 零跳动
+            // 噪声波动：输出锁定不变
         }
-        else if (absDelta > _spikeThreshold)
+        else if (absWindowDelta > _spikeThreshold)
         {
-            // 陡峭跳变：进入尖峰直通，完整保留缺陷峰
+            // 窗口内累积变化超过阈值：进入尖峰直通，完整保留缺陷峰
             _inSpike = true;
             _prevOutput = raw;
         }
