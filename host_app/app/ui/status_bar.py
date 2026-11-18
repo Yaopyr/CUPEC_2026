@@ -24,6 +24,8 @@ class StatusBar(QWidget):
         self._timer.timeout.connect(lambda: self._msg_label.setText(""))
 
     def show_message(self, msg: str, timeout: int = 0) -> None:
+        # 先停旧计时器：上一条消息的超时不能清掉刚设置的新消息
+        self._timer.stop()
         self._msg_label.setText(msg)
         if timeout > 0:
             self._timer.start(timeout)
