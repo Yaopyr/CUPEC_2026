@@ -7,8 +7,10 @@ def test_scan_defaults(qapp):
 
     cp = ControlPanel()
     assert cp._home_speed.value() == 20.0
-    assert cp._scan_spins["z"].value() == 0.0
+    assert cp._scan_spins["z"].value() == 1.0
     assert cp._scan_spins["resx"].value() == 0.1
+    assert cp._scan_spins["resy"].value() == 0.5
+    assert cp._scan_spins["speed"].value() == 15.0
     assert cp._line_radio.isChecked() and not cp._point_radio.isChecked()
     assert cp._scan_spins["y0"].value() == 0.0
     assert cp._scan_spins["y1"].value() == 130.0
@@ -83,8 +85,9 @@ def test_protocol_defaults():
     from app.utils.protocol import ScanConfig, PlatformConfig
 
     c = ScanConfig()
-    assert c.cmd == "scan_line" and c.z_mm == 0.0
-    assert c.res_x_mm == 0.1 and c.y1_mm == 130.0
+    assert c.cmd == "scan_line" and c.z_mm == 1.0
+    assert c.res_x_mm == 0.1 and c.res_y_mm == 0.5
+    assert c.speed_mmps == 15.0 and c.y1_mm == 130.0
     p = PlatformConfig()
     assert (p.y_min_mm, p.y_max_mm) == (0.0, 130.0)
 

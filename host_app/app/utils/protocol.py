@@ -63,10 +63,10 @@ class ScanConfig:
     x1_mm: float = 150.0
     y0_mm: float = 0.0
     y1_mm: float = 130.0
-    z_mm: float = 0.0        # 提离：对刀接触样品后正向退回的距离(mm)
-    res_x_mm: float = 0.1    # 默认 0.1mm；150×130 在 0.1/1.0mm 下约 19.7 万点，接近上限
-    res_y_mm: float = 1.0
-    speed_mmps: float = 10.0
+    z_mm: float = 1.0        # 提离：对刀接触样品后正向退回的距离(mm)
+    res_x_mm: float = 0.1    # 默认 0.1mm
+    res_y_mm: float = 0.5    # 默认 0.5mm；150×130 满幅约 39 万点，超过上限时需缩小范围
+    speed_mmps: float = 15.0
     dir: str = "x"  # 扫描方向："x"=沿X轴（默认），"y"=沿Y轴
     repeat: int = 1  # 扫描次数：同一组参数连续扫描的轮数（不在下发命令中，仅上位机使用）
 
@@ -262,7 +262,7 @@ if __name__ == "__main__":
     assert cfg.y_min_mm == 0.0 and cfg.y_max_mm == 130.0, cfg
     assert CommandBuilder.config(cfg) == '{"cmd":"config","x":150,"ymin":0,"ymax":130,"z":100}'
     assert ScanConfig().cmd == "scan_line"
-    assert ScanConfig().z_mm == 0.0 and ScanConfig().res_x_mm == 0.1
+    assert ScanConfig().z_mm == 1.0 and ScanConfig().res_x_mm == 0.1
     assert ScanConfig().y1_mm == 130.0
     assert ScanConfig().repeat == 1
 

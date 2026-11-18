@@ -330,9 +330,9 @@ class ControlPanel(QWidget):
         _add_spin("Y终点(mm)",    "y1", 130.0,   0.0,  130.0,  1, 2)
         self._scan_spins["y1"].setToolTip(
             "0 是归零堵点，130 是正止点。")
-        _add_spin("Y分辨率(mm)",  "resy",  1.0,  0.1,  10.0,  1, 4)
-        _add_spin("提离(mm)",      "z",     0.0,  0.0,  999.0,  2, 0)
-        _add_spin("速度(mm/s)",  "speed", 10.0, 0.5, 100.0,  2, 2)
+        _add_spin("Y分辨率(mm)",  "resy",  0.5,  0.1,  10.0,  1, 4)
+        _add_spin("提离(mm)",      "z",     1.0,  0.0,  999.0,  2, 0)
+        _add_spin("速度(mm/s)",  "speed", 15.0, 0.5, 100.0,  2, 2)
         self._scan_spins["speed"].setDecimals(1)
         self._scan_spins["speed"].setSingleStep(1.0)
         _add_spin("扫描次数",    "repeat",  1.0,  1.0,  20.0,  2, 4,

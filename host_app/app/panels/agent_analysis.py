@@ -1,4 +1,8 @@
-"""Offline intelligent-analysis page with a DOCX report preview."""
+"""智能体分析页 —— 完全离线的预制 DOCX 实验报告查看器。
+
+左侧：实验流程 / 运行状态 / 报告信息 三张卡片
+右侧：占满剩余空间的文档预览卡
+"""
 
 from __future__ import annotations
 
@@ -7,13 +11,15 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt, QTimer
+from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QScrollArea,
-    QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
+    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QScrollArea, QSizePolicy, QStackedWidget, QTextBrowser,
+    QVBoxLayout, QWidget,
 )
 
 from qfluentwidgets import (
-    IndeterminateProgressRing, PushButton,
+    IndeterminateProgressRing, PrimaryPushButton, PushButton,
 )
 
 from app.notifications import notify_error, notify_success, notify_warning
@@ -26,73 +32,95 @@ from app.utils.docx_preview import (
     find_prepared_report,
 )
 from app.utils.logger import logger
+from app.widgets import create_card_section
 
 
 _STYLE = f"""
-#assistantPanel {{
+#assistantSidebar, #sideContainer {{ background: transparent; }}
+#sideScroll {{ background: transparent; border: none; }}
+
+#stepBadge {{
+    background: {THEME_COLOR};
+    color: #FFFFFF;
+    border-radius: 11px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+#stepBadge[state="done"] {{
+    background: #E8F5E9;
+    color: #2E7D32;
+}}
+#stepTitle {{ font-size: 13px; font-weight: 600; color: #1A1A1A; }}
+#stepStatus {{ font-size: 11px; color: #9E9E9E; }}
+#stepStatus[state="done"] {{ font-size: 11px; color: #2E7D32; }}
+#stepHint {{ font-size: 11px; color: #8A8A8A; }}
+
+#statusMessage {{
+    background: #F5F5F5;
+    color: #1A1A1A;
+    font-size: 12px;
+    border-radius: 10px;
+    padding: 7px 10px;
+}}
+#statusMessageError {{
+    background: #FFF3E0;
+    color: #B45309;
+    font-size: 12px;
+    border: 1px solid #F5C89A;
+    border-radius: 10px;
+    padding: 7px 10px;
+}}
+#thinkingText {{ color: #808080; font-size: 12px; }}
+
+#reportInfoKey {{ font-size: 12px; color: #9E9E9E; }}
+#reportInfoValue {{ font-size: 12px; color: #1A1A1A; }}
+
+#previewCard {{
     background: #FFFFFF;
     border: 1px solid #E3E3E3;
     border-radius: 12px;
 }}
-#assistantHeader {{
+#previewHeader {{
     background: #FAFAFA;
     border-top-left-radius: 12px;
     border-top-right-radius: 12px;
     border-bottom: 1px solid #EEEEEE;
 }}
-#headerTitle {{ font-size: 14px; font-weight: 600; color: #1A1A1A; }}
-#chatScroll {{ background: transparent; border: none; }}
-#chatContainer {{ background: transparent; }}
-#bubbleUser {{
-    background: {THEME_COLOR};
-    color: #FFFFFF;
-    font-size: 12px;
-    border-radius: 12px;
-    padding: 8px 12px;
-}}
-#bubbleAI {{
-    background: #F2F2F2;
+#previewTitle {{ font-size: 14px; font-weight: 600; color: #1A1A1A; }}
+#previewName {{ font-size: 11px; color: #8A8A8A; }}
+#previewView {{
+    background: #FFFFFF;
+    border: none;
+    border-bottom-left-radius: 12px;
+    border-bottom-right-radius: 12px;
+    font-size: 13px;
     color: #1A1A1A;
-    font-size: 12px;
-    border-radius: 12px;
-    padding: 8px 12px;
 }}
-#bubbleError {{
-    background: #FFF3E0;
-    color: #B45309;
-    font-size: 12px;
-    border: 1px solid #F5C89A;
-    border-radius: 12px;
-    padding: 8px 12px;
+#emptyStage {{
+    background: #FFFFFF;
+    border-bottom-left-radius: 12px;
+    border-bottom-right-radius: 12px;
 }}
-#thinkingText {{ color: #808080; font-size: 12px; }}
-#reportCard {{
-    background: #F7F9FC;
-    border: 1px solid #DCE5F0;
-    border-radius: 12px;
-}}
-#reportTitle {{ font-size: 13px; font-weight: 600; color: #174A78; }}
-#reportHint {{ font-size: 11px; color: #687786; }}
+#emptyTitle {{ font-size: 16px; font-weight: 600; color: #8C8C8C; }}
+#emptyHint {{ font-size: 12px; color: #A0A0A0; }}
 """
 
 
 class OfflineReportAssistant(QWidget):
-    """AI-like local report workflow; contains no chat or network calls."""
+    """预制报告工作流；无聊天输入、无网络请求。"""
 
     REPORT_DELAY_MS = 6000
-    BUBBLE_MAX_WIDTH = 900
+    SIDEBAR_WIDTH = 300
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("floatingAssistant")
+        self.setObjectName("offlineReportAssistant")
         self.setStyleSheet(_STYLE)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(0)
 
         self._busy = False
         self._bubbles: list[QLabel] = []
-        self._thinking_row: QWidget | None = None
         self._report_cards: list[QFrame] = []
         self._report_views: list[QTextBrowser] = []
         self._preview: DocxPreview | None = None
@@ -103,142 +131,282 @@ class OfflineReportAssistant(QWidget):
         self._load_timer.setSingleShot(True)
         self._load_timer.timeout.connect(self._load_report)
 
-        root = QVBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        body = QWidget(self)
-        body.setObjectName("assistantPanel")
-        body.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(0)
-
-        header = QWidget(body)
-        header.setObjectName("assistantHeader")
-        header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        header.setFixedHeight(44)
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(14, 0, 10, 0)
-        title = QLabel("智能体分析", header)
-        title.setObjectName("headerTitle")
-        header_layout.addWidget(title)
-        header_layout.addStretch(1)
-        body_layout.addWidget(header)
-
-        action_row = QHBoxLayout()
-        action_row.setContentsMargins(10, 6, 10, 6)
-        action_row.setSpacing(8)
-        self._import_btn = PushButton("导入数据", body)
-        self._report_btn = PushButton("实验报告", body)
-        self._report_btn.setToolTip("读取程序目录 ai 文件夹中的预制实验报告")
-        self._report_btn.setEnabled(False)
-        action_row.addWidget(self._import_btn)
-        action_row.addWidget(self._report_btn)
-        action_row.addStretch(1)
-        body_layout.addLayout(action_row)
-
-        self._scroll = QScrollArea(body)
-        self._scroll.setObjectName("chatScroll")
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setMinimumHeight(0)
-        self._scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.viewport().setAutoFillBackground(False)
-        container = QWidget()
-        container.setObjectName("chatContainer")
-        self._chat_layout = QVBoxLayout(container)
-        self._chat_layout.setContentsMargins(12, 8, 12, 8)
-        self._chat_layout.setSpacing(8)
-        self._chat_layout.addStretch(1)
-        self._scroll.setWidget(container)
-        body_layout.addWidget(self._scroll, 1)
-
-        root.addWidget(body, 1)
-        self._import_btn.clicked.connect(self._on_import_data)
-        self._report_btn.clicked.connect(self._on_open_report)
-        self._append_bubble("智能体已就绪", "ai")
+        root.setSpacing(12)
+        root.addWidget(self._build_sidebar())
+        root.addWidget(self._build_preview(), 1)
 
     def minimumSizeHint(self) -> QSize:
-        # The report preview scrolls internally; its content height must not
-        # enlarge the top-level page and push the action row below the window.
-        return QSize(480, 360)
+        # 保证 1280×720 下侧栏与预览都不会被挤爆
+        return QSize(760, 420)
 
-    def _bubble_max_width(self) -> int:
-        return max(360, min(self.BUBBLE_MAX_WIDTH, self.width() - 72))
+    # ── 左侧栏 ──
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        width = self._bubble_max_width()
-        for bubble in getattr(self, "_bubbles", []):
-            bubble.setMaximumWidth(width)
-        for card in getattr(self, "_report_cards", []):
-            card.setMaximumWidth(width)
-        for view in getattr(self, "_report_views", []):
-            view.setMaximumWidth(width)
+    def _build_sidebar(self) -> QWidget:
+        sidebar = QWidget(self)
+        sidebar.setObjectName("assistantSidebar")
+        sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        sidebar.setFixedWidth(self.SIDEBAR_WIDTH)
+        sidebar.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
 
-    def _scroll_bottom(self) -> None:
-        QTimer.singleShot(
-            0,
-            lambda: self._scroll.verticalScrollBar().setValue(
-                self._scroll.verticalScrollBar().maximum()),
-        )
+        outer = QVBoxLayout(sidebar)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(sidebar)
+        scroll.setObjectName("sideScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+
+        container = QWidget()
+        container.setObjectName("sideContainer")
+        container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 2, 0)
+        layout.setSpacing(10)
+
+        layout.addWidget(self._build_workflow_card())
+        layout.addWidget(self._build_status_card())
+        layout.addWidget(self._build_info_card())
+        layout.addStretch(1)
+
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
+        return sidebar
+
+    def _build_workflow_card(self) -> QWidget:
+        card, layout = create_card_section("实验流程")
+
+        self._import_btn = PushButton("导入数据")
+        self._import_badge, self._import_status = self._add_step(
+            layout, 1, "导入实验数据",
+            "选择测量导出的 CSV（需包含 X、Y、BZ 列）",
+            "未导入", self._import_btn)
+
+        layout.addSpacing(6)
+        self._report_btn = PrimaryPushButton("实验报告")
+        self._report_btn.setToolTip("读取程序目录 ai 文件夹中的预制实验报告")
+        self._report_btn.setEnabled(False)
+        self._report_badge, self._report_status = self._add_step(
+            layout, 2, "生成实验报告",
+            "读取程序目录 ai 文件夹中的预制实验报告",
+            "待生成", self._report_btn)
+
+        self._import_btn.clicked.connect(self._on_import_data)
+        self._report_btn.clicked.connect(self._on_open_report)
+        return card
+
+    def _add_step(
+        self,
+        layout: QVBoxLayout,
+        index: int,
+        title: str,
+        hint: str,
+        status_text: str,
+        button: QWidget,
+    ) -> tuple[QLabel, QLabel]:
+        """一行步骤：圆形徽标 + 标题 + 右侧状态，下方提示与整行按钮。"""
+        head = QHBoxLayout()
+        head.setSpacing(8)
+
+        badge = QLabel(str(index))
+        badge.setObjectName("stepBadge")
+        badge.setProperty("state", "idle")
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setFixedSize(22, 22)
+
+        name = QLabel(title)
+        name.setObjectName("stepTitle")
+
+        status = QLabel(status_text)
+        status.setObjectName("stepStatus")
+        status.setProperty("state", "idle")
+
+        head.addWidget(badge)
+        head.addWidget(name)
+        head.addStretch(1)
+        head.addWidget(status)
+        layout.addLayout(head)
+
+        hint_label = QLabel(hint)
+        hint_label.setObjectName("stepHint")
+        hint_label.setWordWrap(True)
+        layout.addWidget(hint_label)
+        layout.addWidget(button)
+        return badge, status
+
+    @staticmethod
+    def _set_step_state(badge: QLabel, status: QLabel, done: bool) -> None:
+        # 动态属性切换样式，避免为完成态维护第二套 objectName
+        state = "done" if done else "idle"
+        for widget in (badge, status):
+            widget.setProperty("state", state)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
+
+    def _build_status_card(self) -> QWidget:
+        card, layout = create_card_section("运行状态")
+
+        self._thinking_row = QWidget(card)
+        thinking = QHBoxLayout(self._thinking_row)
+        thinking.setContentsMargins(0, 0, 0, 0)
+        thinking.setSpacing(6)
+        ring = IndeterminateProgressRing(self._thinking_row)
+        ring.setFixedSize(18, 18)
+        self._thinking_label = QLabel("思考中", self._thinking_row)
+        self._thinking_label.setObjectName("thinkingText")
+        thinking.addWidget(ring)
+        thinking.addWidget(self._thinking_label)
+        thinking.addStretch(1)
+        self._thinking_row.setVisible(False)
+        layout.addWidget(self._thinking_row)
+
+        layout.addStretch(1)
+        self._status_layout = layout
+        self._append_bubble("智能体已就绪", "ai")
+        return card
+
+    def _build_info_card(self) -> QWidget:
+        card, layout = create_card_section("报告信息")
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(1, 1)
+
+        self._info_values: dict[str, QLabel] = {}
+        for row, key in enumerate(("文件", "标题", "段落", "表格")):
+            key_label = QLabel(key)
+            key_label.setObjectName("reportInfoKey")
+            key_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+            value = QLabel("—")
+            value.setObjectName("reportInfoValue")
+            value.setWordWrap(True)
+            grid.addWidget(key_label, row, 0)
+            grid.addWidget(value, row, 1)
+            self._info_values[key] = value
+
+        layout.addLayout(grid)
+        self._info_card = card
+        card.setVisible(False)
+        return card
+
+    # ── 右侧预览卡 ──
+
+    def _build_preview(self) -> QWidget:
+        card = QFrame(self)
+        card.setObjectName("previewCard")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        card.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._preview_card = card
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        header = QWidget(card)
+        header.setObjectName("previewHeader")
+        header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        header.setFixedHeight(48)
+        head_layout = QHBoxLayout(header)
+        head_layout.setContentsMargins(14, 0, 10, 0)
+        head_layout.setSpacing(8)
+
+        title = QLabel("文档预览", header)
+        title.setObjectName("previewTitle")
+        self._preview_name = QLabel("", header)
+        self._preview_name.setObjectName("previewName")
+        self._preview_name.setMaximumWidth(360)
+
+        self._export_btn = PushButton("导出副本", header)
+        self._export_btn.setEnabled(False)
+        self._export_btn.clicked.connect(self._export_report_copy)
+
+        head_layout.addWidget(title)
+        head_layout.addWidget(self._preview_name)
+        head_layout.addStretch(1)
+        head_layout.addWidget(self._export_btn)
+        layout.addWidget(header)
+
+        self._stack = QStackedWidget(card)
+        self._stack.addWidget(self._build_empty_page())
+        self._stack.addWidget(self._build_preview_page())
+        layout.addWidget(self._stack, 1)
+        return card
+
+    def _build_empty_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("emptyStage")
+        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 24, 32, 24)
+        layout.setSpacing(8)
+        layout.addStretch(1)
+
+        self._empty_title = QLabel("尚无实验报告", page)
+        self._empty_title.setObjectName("emptyTitle")
+        self._empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_title.setWordWrap(True)
+
+        self._empty_hint = QLabel(
+            "导入数据后点击左侧「实验报告」，报告将在此处预览", page)
+        self._empty_hint.setObjectName("emptyHint")
+        self._empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_hint.setWordWrap(True)
+
+        layout.addWidget(self._empty_title)
+        layout.addWidget(self._empty_hint)
+        layout.addStretch(1)
+        return page
+
+    def _build_preview_page(self) -> QWidget:
+        self._preview_view = QTextBrowser()
+        self._preview_view.setObjectName("previewView")
+        self._preview_view.setOpenExternalLinks(False)
+        self._preview_view.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # QTextBrowser 的样式表 padding 不作用于文档视口，用文档边距实现内缩
+        self._preview_view.document().setDocumentMargin(20)
+        return self._preview_view
+
+    def _set_empty_state(self, title: str, hint: str) -> None:
+        self._empty_title.setText(title)
+        self._empty_hint.setText(hint)
+
+    # ── 运行状态消息 ──
 
     def _append_bubble(self, text: str, kind: str) -> QLabel:
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(0)
-        label = QLabel(text, row)
+        label = QLabel(text)
         label.setWordWrap(True)
-        label.setMaximumWidth(self._bubble_max_width())
         label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse)
         label.setObjectName(
-            {"user": "bubbleUser", "ai": "bubbleAI",
-             "error": "bubbleError"}[kind]
-        )
+            "statusMessageError" if kind == "error" else "statusMessage")
         self._bubbles.append(label)
-        if kind == "user":
-            row_layout.addStretch(1)
-            row_layout.addWidget(label)
-        else:
-            row_layout.addWidget(label)
-            row_layout.addStretch(1)
-        self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
-        self._scroll_bottom()
+        self._status_layout.insertWidget(self._status_layout.count() - 1, label)
         return label
 
     def _show_thinking(self, text: str) -> None:
-        self._clear_thinking()
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        ring = IndeterminateProgressRing(row)
-        ring.setFixedSize(18, 18)
-        label = QLabel(text, row)
-        label.setObjectName("thinkingText")
-        layout.addWidget(ring)
-        layout.addWidget(label)
-        layout.addStretch(1)
-        self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
-        self._thinking_row = row
-        self._scroll_bottom()
+        self._thinking_label.setText(text)
+        self._thinking_row.setVisible(True)
 
     def _clear_thinking(self) -> None:
-        if self._thinking_row is None:
-            return
-        row = self._thinking_row
-        self._thinking_row = None
-        row.setParent(None)
-        row.deleteLater()
+        self._thinking_row.setVisible(False)
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self._import_btn.setEnabled(not busy)
         self._report_btn.setEnabled(not busy and self._data_path is not None)
+
+    # ── 业务流程 ──
 
     def _on_import_data(self) -> None:
         if self._busy:
@@ -264,6 +432,8 @@ class OfflineReportAssistant(QWidget):
             return
 
         self._data_path = Path(path)
+        self._import_status.setText("已导入")
+        self._set_step_state(self._import_badge, self._import_status, True)
         self._report_btn.setEnabled(True)
 
     def _on_open_report(self) -> None:
@@ -272,9 +442,10 @@ class OfflineReportAssistant(QWidget):
         if self._data_path is None:
             self._append_bubble("请先导入实验数据，再生成实验报告。", "error")
             return
-        self._append_bubble("（生成实验报告）", "user")
         self._show_thinking("正在整理实验数据并生成报告…")
         self._set_busy(True)
+        self._set_empty_state("正在生成报告…", "正在整理实验数据，请稍候")
+        self._stack.setCurrentIndex(0)
         self._load_timer.start(self.REPORT_DELAY_MS)
 
     def _load_report(self) -> None:
@@ -284,69 +455,52 @@ class OfflineReportAssistant(QWidget):
         except PreparedReportError as exc:
             self._clear_thinking()
             self._append_bubble(str(exc), "error")
+            self._set_empty_state("报告生成失败", str(exc))
+            self._stack.setCurrentIndex(0)
             self._set_busy(False)
             return
         except Exception as exc:
             logger.error(f"离线实验报告读取失败: {exc}", exc_info=True)
             self._clear_thinking()
             self._append_bubble(f"实验报告读取失败：{exc}", "error")
+            self._set_empty_state("报告生成失败", str(exc))
+            self._stack.setCurrentIndex(0)
             self._set_busy(False)
             return
 
         self._clear_thinking()
         self._preview = preview
         self._source_path = source
-        self._append_report_card(preview, source)
+
+        # 预览卡与预览视图常驻，只在首次成功时登记一次
+        if self._preview_card not in self._report_cards:
+            self._report_cards.append(self._preview_card)
+        if self._preview_view not in self._report_views:
+            self._report_views.append(self._preview_view)
+
+        self._preview_view.setHtml(preview.html)
+        self._stack.setCurrentIndex(1)
+        self._export_btn.setEnabled(True)
+        self._report_status.setText("已生成")
+        self._set_step_state(self._report_badge, self._report_status, True)
+        self._show_report_info(preview, source)
         self._set_busy(False)
 
-    def _append_report_card(self, preview: DocxPreview, source: Path) -> None:
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(0)
+    def _show_report_info(self, preview: DocxPreview, source: Path) -> None:
+        fm = QFontMetrics(self._preview_name.font())
+        elided = fm.elidedText(
+            source.name, Qt.TextElideMode.ElideMiddle, 320)
 
-        card = QFrame(row)
-        card.setObjectName("reportCard")
-        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        card.setMaximumWidth(self._bubble_max_width())
-        card.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self._report_cards.append(card)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(7)
+        self._preview_name.setText(elided)
+        self._preview_name.setToolTip(str(source))
 
-        title = QLabel("实验报告已生成", card)
-        title.setObjectName("reportTitle")
-        layout.addWidget(title)
-        hint = QLabel("可查看报告内容并导出副本。", card)
-        hint.setObjectName("reportHint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-
-        view = QTextBrowser(card)
-        view.setOpenExternalLinks(False)
-        view.setHtml(preview.html)
-        view.setMinimumHeight(0)
-        view.setMaximumHeight(520)
-        view.setMaximumWidth(self._bubble_max_width())
-        view.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        view.setStyleSheet(
-            "QTextBrowser { background:#FFFFFF; border:1px solid #E2E8F0;"
-            " border-radius:8px; padding:8px; color:#1A1A1A; }"
-        )
-        layout.addWidget(view)
-        self._report_views.append(view)
-
-        export_btn = PushButton("导出报告副本", card)
-        export_btn.setObjectName("reportExportButton")
-        export_btn.clicked.connect(self._export_report_copy)
-        layout.addWidget(export_btn, alignment=Qt.AlignmentFlag.AlignLeft)
-
-        row_layout.addWidget(card, 1)
-        self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
-        self._scroll_bottom()
+        self._info_values["文件"].setText(elided)
+        self._info_values["文件"].setToolTip(str(source))
+        self._info_values["标题"].setText(preview.title)
+        self._info_values["段落"].setText(f"{preview.paragraph_count} 段")
+        self._info_values["表格"].setText(
+            f"{preview.table_count} 个表格 · {preview.image_count} 张图片")
+        self._info_card.setVisible(True)
 
     def _export_report_copy(self) -> None:
         if self._source_path is None or not self._source_path.is_file():
