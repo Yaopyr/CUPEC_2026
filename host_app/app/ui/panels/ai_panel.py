@@ -55,6 +55,8 @@ class AIPanel(QWidget):
         base_url = (cfg.get("base_url") or "").strip()
         api_key = (cfg.get("api_key") or "").strip()
         model = (cfg.get("model") or "").strip()
+        # 配置变更后重建客户端，避免残留上一次的凭据
+        self._client = OpenAICompatClient()
         if base_url and api_key and model:
             self._client.configure(base_url, api_key, model)
             self._btn_analyze.setEnabled(True)
@@ -201,9 +203,6 @@ class AIPanel(QWidget):
 
         self.clear_result()
         self.data_imported.emit(data)
-
-        if self._client.is_configured():
-            self._btn_analyze.setEnabled(True)
 
         fname = Path(file_path).name if file_path else ""
         self._set_status(
