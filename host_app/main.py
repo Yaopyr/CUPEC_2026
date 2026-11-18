@@ -26,12 +26,12 @@ def _center_window(window: QWidget) -> None:
 
 
 def main() -> None:
+    # 必须在导入窗口模块前挂上日志缓冲，启动期的日志才能进日志面板
+    install_log_buffer()
+
     logger.info("=" * 50)
     logger.info("CUPEC 2026 Controller Starting...")
     logger.info("=" * 50)
-
-    # 必须在导入窗口模块前挂上日志缓冲，启动期的日志才能进日志面板
-    install_log_buffer()
 
     from app.ui.main_window import MainWindow
     from app.ui.theme import apply_theme

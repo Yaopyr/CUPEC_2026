@@ -53,3 +53,25 @@ def test_settings_page_saves_and_signals(qapp, monkeypatch):
     page._on_save()
     assert saved["api_key"] == "sk-1"
     assert got == [True]
+
+
+def test_settings_save_failure_reports_and_does_not_emit(qapp, monkeypatch):
+    """写入配置失败时通知用户，且不发出 config_saved 信号。"""
+    import app.ui.pages.settings as settings_mod
+
+    def boom(cfg):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(ai_config, "save_config", boom)
+    errors = []
+    monkeypatch.setattr(settings_mod, "notify_error",
+                        lambda *a, **k: errors.append(a))
+
+    page = SettingsPage()
+    got = []
+    page.config_saved.connect(lambda: got.append(True))
+
+    page._on_save()
+
+    assert errors
+    assert got == []

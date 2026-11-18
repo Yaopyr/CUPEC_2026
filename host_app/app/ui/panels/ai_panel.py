@@ -7,7 +7,7 @@ from typing import Optional
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
 from qfluentwidgets import (
     IndeterminateProgressRing, LineEdit, PrimaryPushButton, PushButton,
     TextBrowser,
@@ -24,6 +24,25 @@ from app.ui.widgets import create_card_section
 from app.utils.docx_exporter import DocxExporter
 from app.utils.logger import logger
 from app.utils.protocol import CsvImporter
+
+
+class _TestConnectionWorker(QObject):
+    """在后台线程执行连通性测试，避免网络请求阻塞 GUI 线程。"""
+
+    done = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(self, client) -> None:
+        super().__init__()
+        self._client = client
+
+    def run(self) -> None:
+        try:
+            reply = self._client.test_connection()
+        except Exception as e:
+            self.error.emit(str(e))
+        else:
+            self.done.emit(reply)
 
 
 class AIPanel(QWidget):
@@ -54,6 +73,8 @@ class AIPanel(QWidget):
         self._thread: QThread | None = None
         self._worker = None   # AIWorker | ChatWorker
         self._analysis_start_time: float = 0.0
+        self._test_thread: QThread | None = None
+        self._test_worker: _TestConnectionWorker | None = None
 
         self._setup_ui()
         self.reload_config()
@@ -72,7 +93,13 @@ class AIPanel(QWidget):
         # 配置变更后重建客户端，避免残留上一次的凭据
         self._client = OpenAICompatClient()
         if base_url and api_key and model:
-            self._client.configure(base_url, api_key, model)
+            try:
+                self._client.configure(base_url, api_key, model)
+            except Exception as e:
+                logger.error(f"AI 客户端配置失败: {e}")
+                self._btn_analyze.setEnabled(False)
+                self._set_status(f"配置无效 — {e}", "#C62828")
+                return
             self._btn_analyze.setEnabled(True)
             self._set_status("已配置 — 可开始分析", "#2E7D32")
         else:
@@ -197,7 +224,7 @@ class AIPanel(QWidget):
         self.load_history_data(data, path)
 
     def load_history_data(self, data: dict, file_path: str = "") -> None:
-        """加载历史扫描数据（供面板按钮与离线分析窗口复用）。
+        """加载历史扫描数据。
 
         Args:
             data: CsvImporter.parse 的返回 {"points": [...], "defects": [...], "offsets": {...}}
@@ -207,7 +234,7 @@ class AIPanel(QWidget):
         if not pts:
             return
 
-        # 离线窗口内嵌时可能未注入主 store
+        # 未注入主 store 时使用临时 store
         if self._store is None:
             self._store = DataStore()
         self._store.load_points(pts)
@@ -222,36 +249,71 @@ class AIPanel(QWidget):
         self.clear_result()
         self.data_imported.emit(data)
 
+        configured = self._client.is_configured()
         fname = Path(file_path).name if file_path else ""
         self._set_status(
-            f"已导入 {len(pts)} 个采样点{f' ({fname})' if fname else ''} — 可开始分析",
-            "#2E7D32")
+            f"已导入 {len(pts)} 个采样点{f' ({fname})' if fname else ''} — "
+            + ("可开始分析" if configured else "请先在设置中配置 AI"),
+            "#2E7D32" if configured else "#888",
+        )
         logger.info(f"历史数据已导入: {len(pts)} 点, {len(defects)} 缺陷, "
                     f"offsets={offsets}")
 
     # ── 测试连接 ──
 
     def _on_test_connection(self) -> None:
-        self.reload_config()
+        # 配置由设置页保存后经 config_saved → reload_config 同步
+        if not self._client.is_configured():
+            self.reload_config()
         if not self._client.is_configured():
             notify_warning(self, "未配置", "请先在设置页填写完整 API 参数")
             return
 
         self._btn_test.setEnabled(False)
+        self._btn_analyze.setEnabled(False)
         self._set_status("正在测试连接...", "#F57C00")
-        QApplication.processEvents()
 
-        try:
-            reply = self._client.test_connection()
-        except Exception as e:
-            self._set_status(f"连接失败 — {e}", "#C62828")
-            notify_error(self, "连接失败", str(e))
-        else:
-            self._set_status("连接成功 — 可开始分析", "#2E7D32")
-            notify_success(self, "连接成功",
-                           f"API 连通性测试通过！\n模型回复: {reply}")
-        finally:
-            self._btn_test.setEnabled(True)
+        self._cleanup_test_thread()
+        self._test_thread = QThread()
+        self._test_worker = _TestConnectionWorker(self._client)
+        self._test_worker.moveToThread(self._test_thread)
+        self._test_thread.started.connect(self._test_worker.run)
+        self._test_worker.done.connect(self._on_test_done)
+        self._test_worker.error.connect(self._on_test_error)
+        self._test_worker.done.connect(self._test_thread.quit)
+        self._test_worker.error.connect(self._test_thread.quit)
+        self._test_thread.finished.connect(self._test_worker.deleteLater)
+        self._test_thread.finished.connect(self._test_thread.deleteLater)
+        self._test_thread.finished.connect(self._on_test_thread_finished)
+        self._test_thread.start()
+
+    def _on_test_done(self, reply: str) -> None:
+        self._btn_test.setEnabled(True)
+        self._btn_analyze.setEnabled(self._client.is_configured())
+        self._set_status("连接成功 — 可开始分析", "#2E7D32")
+        notify_success(self, "连接成功",
+                       f"API 连通性测试通过！\n模型回复: {reply}")
+
+    def _on_test_error(self, msg: str) -> None:
+        self._btn_test.setEnabled(True)
+        self._btn_analyze.setEnabled(self._client.is_configured())
+        self._set_status(f"连接失败 — {msg}", "#C62828")
+        notify_error(self, "连接失败", msg)
+
+    def _on_test_thread_finished(self) -> None:
+        self._test_thread = None
+        self._test_worker = None
+
+    def _cleanup_test_thread(self) -> None:
+        if self._test_thread:
+            if self._test_worker:
+                self._test_worker.deleteLater()
+                self._test_worker = None
+            if not self._test_thread.isFinished():
+                self._test_thread.quit()
+                self._test_thread.wait(3000)
+            self._test_thread.deleteLater()
+            self._test_thread = None
 
     # ── AI 分析 ──
 

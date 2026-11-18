@@ -7,7 +7,7 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from PyQt6.QtCore import Qt, QTimer
 
@@ -15,6 +15,7 @@ import pyqtgraph as pg
 from qfluentwidgets import CheckBox, ComboBox, PushButton
 
 from app.core.config_manager import Config, ConfigManager
+from app.ui.notifications import notify_info, notify_success
 from app.ui.widgets import create_card_section
 from app.utils.protocol import DefectRecord, ScanPoint
 
@@ -229,7 +230,9 @@ class AnalysisPanel(QWidget):
     def update_scan_data(self, points: list[ScanPoint]) -> None:
         self._refresh_timer.stop()
         self._dirty = False
-        self._scan_points = points or []
+        # 复制一份：调用方通常传入 store 的内部 list，若直接持有会在
+        # add_point 时与 store.add_scan_point 各追加一次，导致点重复入库
+        self._scan_points = list(points or [])
         self._update_section_positions()
         self._refresh_stats()
 
@@ -421,7 +424,7 @@ class AnalysisPanel(QWidget):
         if self._calibrate_cb is None:
             return
         if not self._scan_points:
-            QMessageBox.information(self, "无数据", "请先完成一次扫描再标定")
+            notify_info(self, "无数据", "请先完成一次扫描再标定")
             return
 
         # 触发异步标定（回调立即返回占位值）
@@ -468,7 +471,7 @@ class AnalysisPanel(QWidget):
         else:
             self._calib_label.setStyleSheet("font-size: 10px; color: #C62828;")
 
-        QMessageBox.information(self, "传感器标定结果",
+        notify_success(self, "传感器标定结果",
             f"SEN2 角度偏移: {o2:.2f}°  (相关性: {q2:.3f} - {_quality_tag(q2)})\n"
             f"SEN3 角度偏移: {o3:.2f}°  (相关性: {q3:.3f} - {_quality_tag(q3)})\n\n"
             f"理论值: SEN2=240°, SEN3=120°\n"

@@ -299,8 +299,8 @@ class MainWindow(FluentWindow):
             return
 
         # 停止正在进行的模拟或扫描，并清除旧图表（开始模拟自动清空）
+        self._stop_active_scan()
         self._on_sim_stop()
-        self._scanning = False
         self._on_clear()
 
         # 演示模式：真实未连接时伪装显示串口已连接（仅界面，不打开串口）
@@ -312,6 +312,22 @@ class MainWindow(FluentWindow):
         self._measurement.control.set_scan_progress(100, False)
         self._status.show_message(f"模拟完成 - 共 {len(points)} 个采样点")
 
+    def _stop_active_scan(self) -> None:
+        """停止正在进行的真实串口扫描或模拟回放（未在扫描时直接返回）。"""
+        if not self._scanning:
+            return
+        # 真实串口扫描：先让设备停发 scan 行
+        if self._active_comm and self._active_comm.is_connected:
+            try:
+                self._active_comm.send('{"cmd":"stop"}')
+            except Exception as e:
+                logger.warning(f"停止扫描命令发送失败: {e}")
+        self._on_sim_stop()
+        self._scanning = False
+        self._scan_start_time = 0.0
+        self._scan_refresh_timer.stop()
+        self._measurement.control.set_scan_progress(0, False)
+
     def _on_sim_stop(self) -> None:
         """停止模拟回放"""
         if self._sim_player:
@@ -321,6 +337,7 @@ class MainWindow(FluentWindow):
             if was_running:
                 self._scanning = False
                 self._scan_start_time = 0.0
+                self._scan_refresh_timer.stop()
                 self._measurement.control.set_scan_progress(0, False)
                 self._status.show_message("已停止")
         self._measurement.control.clear_fake_connection()
@@ -547,7 +564,12 @@ class MainWindow(FluentWindow):
             self, "导出CSV", "scan_data.csv", "CSV (*.csv)")
         if not path:
             return
-        self._write_export(path)
+        try:
+            self._write_export(path)
+        except Exception as e:
+            logger.error(f"导出失败: {e}", exc_info=True)
+            notify_error(self, "导出失败", str(e))
+            return
         self._status.show_message(f"已导出: {path}")
         notify_success(self, "导出成功", f"已保存到:\n{path}")
 
@@ -565,7 +587,7 @@ class MainWindow(FluentWindow):
 
     def _on_history_data_imported(self, data: dict,
                                   time_axis: bool = False) -> None:
-        """智能体页导入历史数据后，同步刷新主界面。
+        """历史数据（CSV 导入 / 模拟回放结束）导入后，同步刷新主界面。
 
         极坐标图、分析面板、缺陷列表与导入数据保持一致。
         time_axis=True 时波形 X 轴用时间(s) 显示全程（模拟扫描结束后使用），
@@ -577,17 +599,7 @@ class MainWindow(FluentWindow):
 
         # 扫描/回放中导入会打乱数据管线，先停止当前扫描再继续
         if self._scanning:
-            # 真实串口扫描：先让设备停发 scan 行（与 closeEvent 一致）
-            if self._active_comm:
-                try:
-                    self._active_comm.send('{"cmd":"stop"}')
-                except CommunicationError as e:
-                    logger.warning(f"导入历史数据前停止扫描失败: {e}")
-            self._on_sim_stop()
-            self._scanning = False
-            self._scan_start_time = 0.0
-            self._scan_refresh_timer.stop()
-            self._measurement.control.set_scan_progress(0, False)
+            self._stop_active_scan()
             self._status.show_message("已停止当前扫描 - 正在导入历史数据")
 
         logger.info(f"[导入同步] 刷新主界面: {len(pts)} 点")
@@ -621,7 +633,8 @@ class MainWindow(FluentWindow):
     # ── 生命周期 ──
 
     def closeEvent(self, event) -> None:
-        # 先复位扫描状态，再执行收尾，避免关闭过程中又触发扫描逻辑
+        # 先停止扫描（复位状态/进度条/模拟回放），再执行收尾
+        self._stop_active_scan()
         self._scanning = False
         self._scan_refresh_timer.stop()
 

@@ -11,7 +11,9 @@ from qfluentwidgets import (
 
 from app.ai.openai_compat_client import PROVIDER_PRESETS
 from app.core import ai_config
+from app.ui.notifications import notify_error
 from app.ui.widgets import create_card_section
+from app.utils.logger import logger
 
 
 class SettingsPage(QWidget):
@@ -110,12 +112,18 @@ class SettingsPage(QWidget):
         self._model_combo.setCurrentText(preset.get("default_model", ""))
 
     def _on_save(self) -> None:
-        ai_config.save_config({
-            "provider": self._provider_combo.currentText(),
-            "base_url": self._base_url_edit.text().strip(),
-            "model": self._model_combo.currentText().strip(),
-            "api_key": self._api_key_edit.text().strip(),
-        })
+        try:
+            ai_config.save_config({
+                "provider": self._provider_combo.currentText(),
+                "base_url": self._base_url_edit.text().strip(),
+                "model": self._model_combo.currentText().strip(),
+                "api_key": self._api_key_edit.text().strip(),
+            })
+        except Exception as e:
+            logger.error(f"保存 AI 配置失败: {e}")
+            self._status_label.setText("保存失败")
+            notify_error(self, "保存失败", str(e))
+            return
         self._status_label.setText("已保存")
         self.config_saved.emit()
 
