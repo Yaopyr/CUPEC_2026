@@ -16,7 +16,7 @@
 - 强制浅色主题；主题色 `#1976D2`；不做深色模式；`FluentWindow` 不设 `QMenuBar`。
 - 不修改 `app/utils/protocol.py`、`app/models/data_store.py`、`app/communication/*`、`app/ai/*`、`app/utils/docx_exporter.py`、`app/simulation/player.py`、`app/utils/logger.py`。
 - 所有测试从 `host_app` 目录运行：`python -m pytest tests -q`；`tests/conftest.py` 设置 `QT_QPA_PLATFORM=offscreen`。
-- 目标仓库当前不是 git 仓库：本计划不含 commit 步骤，每个任务以测试通过为检查点。
+- 目标仓库已初始化 git（分支 `refactor/fluent-ui`）：每个任务完成时提交一次，提交信息用 `feat:` / `test:` 前缀；任务评审使用 BASE..HEAD 的 diff。
 - 本次不实际构建 exe；只静态更新 `build_exe.py`。
 
 ## Review Focus
@@ -1010,7 +1010,7 @@ Expected: 全绿。
 - [ ] **Step 2: 更新依赖与打包脚本**
 
 - `requirements.txt` 追加 `PyQt6-Fluent-Widgets>=1.7.0`。
-- `build_exe.py` 增加 `--hidden-import=qfluentwidgets`、`--collect-data=qfluentwidgets`、`--collect-submodules=qfluentwidgets`。
+- `build_exe.py` 增加 `--hidden-import=qfluentwidgets`、`--collect-data=qfluentwidgets`。
 
 - [ ] **Step 3: 删除旧 UI**
 
