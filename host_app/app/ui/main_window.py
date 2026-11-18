@@ -577,10 +577,17 @@ class MainWindow(FluentWindow):
 
         # 扫描/回放中导入会打乱数据管线，先停止当前扫描再继续
         if self._scanning:
+            # 真实串口扫描：先让设备停发 scan 行（与 closeEvent 一致）
+            if self._active_comm:
+                try:
+                    self._active_comm.send('{"cmd":"stop"}')
+                except CommunicationError as e:
+                    logger.warning(f"导入历史数据前停止扫描失败: {e}")
             self._on_sim_stop()
             self._scanning = False
             self._scan_start_time = 0.0
             self._scan_refresh_timer.stop()
+            self._measurement.control.set_scan_progress(0, False)
             self._status.show_message("已停止当前扫描 - 正在导入历史数据")
 
         logger.info(f"[导入同步] 刷新主界面: {len(pts)} 点")

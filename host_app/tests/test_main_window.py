@@ -92,6 +92,31 @@ def test_late_defects_do_not_duplicate_scan_points(window):
     assert len(window._store.scan_points) == 2
 
 
+def test_history_import_stops_active_serial_scan(window):
+    """串口扫描中导入历史数据：先发 stop，再复位状态与进度条。"""
+    class FakeComm:
+        is_connected = True
+        def __init__(self):
+            self.sent = []
+        def send(self, cmd):
+            self.sent.append(cmd)
+        def disconnect(self):
+            pass
+
+    fake = FakeComm()
+    window._active_comm = fake
+    window._scanning = True
+    window._measurement.control.set_scan_progress(42, True)
+    window._on_history_data_imported({
+        "points": [ScanPoint(angle=1.0, b1=1.0, b2=2.0, b3=3.0, screw_mm=0.0)],
+        "defects": [],
+        "offsets": {},
+    })
+    assert '{"cmd":"stop"}' in fake.sent
+    assert window._scanning is False
+    assert window._measurement.control.bar_progress.value() == 0
+
+
 def test_status_message_timeout_does_not_clear_newer_message(qapp):
     bar = StatusBar()
     bar.show_message("a", 100)
