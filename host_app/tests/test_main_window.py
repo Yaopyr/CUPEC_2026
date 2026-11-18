@@ -5,6 +5,7 @@ import pytest
 
 from app.ui.main_window import MainWindow
 from app.ui.status_bar import StatusBar
+from app.utils.protocol import ScanPoint
 
 DEMO = Path(__file__).resolve().parents[1] / "scan_data_demo.csv"
 
@@ -77,6 +78,18 @@ def test_close_sends_stop(window):
     window.close()
     assert '{"cmd":"stop"}' in fake.sent
     assert window._scanning is False
+
+
+def test_late_defects_do_not_duplicate_scan_points(window):
+    """新扫描已有点时收到迟到的缺陷结果，不能把分析面板点列表别名回 store。"""
+    window._scanning = True
+    window._handle_scan_point(
+        ScanPoint(angle=1.0, b1=1.0, b2=2.0, b3=3.0, screw_mm=0.0))
+    window._on_defects_found([])
+    window._handle_scan_point(
+        ScanPoint(angle=2.0, b1=1.0, b2=2.0, b3=3.0, screw_mm=0.0))
+    assert window._store.scan_count == 2
+    assert len(window._store.scan_points) == 2
 
 
 def test_status_message_timeout_does_not_clear_newer_message(qapp):

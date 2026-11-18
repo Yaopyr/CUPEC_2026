@@ -407,9 +407,14 @@ class MainWindow(FluentWindow):
         }
 
     def _on_defects_found(self, defects: list) -> None:
-        """交叉验证缺陷检测完成 → 分发结果到各面板"""
+        """交叉验证缺陷检测完成 → 分发结果到各面板。
+
+        这里只更新缺陷列表，不做整页 refresh：结果可能迟到（用户已开始下一轮
+        扫描），refresh 会把分析面板的点列表重新指向 store 的内部 list，
+        导致后续每个扫描点被 store 和面板各 append 一次。
+        """
         self._measurement.polar.set_defects(defects)
-        self._data_analysis.refresh(defects)
+        self._data_analysis.analysis.update_defects(defects)
         high = sum(1 for d in defects if d.confidence == "high")
         mid = sum(1 for d in defects if d.confidence == "medium")
         self._status.show_message(
@@ -569,6 +574,15 @@ class MainWindow(FluentWindow):
         pts = data.get("points") or []
         if not pts:
             return
+
+        # 扫描/回放中导入会打乱数据管线，先停止当前扫描再继续
+        if self._scanning:
+            self._on_sim_stop()
+            self._scanning = False
+            self._scan_start_time = 0.0
+            self._scan_refresh_timer.stop()
+            self._status.show_message("已停止当前扫描 - 正在导入历史数据")
+
         logger.info(f"[导入同步] 刷新主界面: {len(pts)} 点")
 
         self._scan_refresh_timer.stop()
