@@ -22,5 +22,15 @@ PyInstaller.__main__.run(
         "--exclude-module=scipy",
         "--exclude-module=matplotlib",
         "--exclude-module=pyqtgraph.examples",
+        # 环境中同时装有 PyQt5/PySide，PyInstaller 不允许冻结多个 Qt 绑定
+        "--exclude-module=PyQt5",
+        "--exclude-module=PySide2",
+        "--exclude-module=PySide6",
+        "--exclude-module=qt_material",
+        "--exclude-module=IPython",
+        "--exclude-module=jupyter",
+        "--exclude-module=pytest",
+        "--exclude-module=pygame",
+        "--exclude-module=tkinter",
     ]
 )
