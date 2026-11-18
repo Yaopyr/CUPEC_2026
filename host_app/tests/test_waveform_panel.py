@@ -20,3 +20,8 @@ def test_show_full_enters_static(qapp):
     assert p._static_mode is True
     p.append(9, 9, 9, True, 0.0)
     assert len(p._buffers[1]) == 50
+
+
+def test_plot_background_is_white(qapp):
+    p = WaveformPanel()
+    assert p._plot.backgroundBrush().color().name() == "#ffffff"

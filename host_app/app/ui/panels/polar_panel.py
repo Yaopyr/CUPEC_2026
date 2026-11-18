@@ -49,7 +49,7 @@ class PolarPanel(QWidget):
         self._scan_points: list[ScanPoint] = []
         self._anomalies: dict = {1: [], 2: [], 3: []}
         self._defects: list = []          # 交叉验证确认的缺陷列表
-        self._show_defects = True
+        self._show_defects = False
         # 实例级传感器偏移：默认物理值，模拟导入可覆盖（类变量 SENSOR_ANGLE_OFFSETS 保持默认）
         self._sensor_offsets: dict = dict(self.SENSOR_ANGLE_OFFSETS)
 
@@ -67,7 +67,7 @@ class PolarPanel(QWidget):
         # ── 其他参数 ──
         self._zoom = 1.0             # 极坐标缩放倍数（>1=放大, <1=缩小）
         self._active_sensors = {1: True, 2: True, 3: True}
-        self._show_anomalies = True
+        self._show_anomalies = False
         self._threshold = self.ANOMALY_THRESHOLD
         self._anomaly_enabled = True  # 局部基线偏移法异常检测
 
@@ -100,7 +100,7 @@ class PolarPanel(QWidget):
             ctrl.addWidget(chk)
 
         chk_anom = CheckBox("标注异常")
-        chk_anom.setChecked(True)
+        chk_anom.setChecked(False)
         chk_anom.toggled.connect(self._toggle_anomalies)
         ctrl.addWidget(chk_anom)
 

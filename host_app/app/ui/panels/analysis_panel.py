@@ -80,8 +80,16 @@ class AnalysisPanel(QWidget):
         if idx not in (1, 2, 3):
             return
         self._sensor_index = idx
+        if hasattr(self, "_sensor_sel"):
+            self._sensor_sel.blockSignals(True)
+            self._sensor_sel.setCurrentIndex(idx - 1)
+            self._sensor_sel.blockSignals(False)
         self._save_config()
         self._update_section_plot()
+
+    def _on_sensor_combo_changed(self, idx: int) -> None:
+        if idx >= 0:
+            self.set_sensor_index(idx + 1)
 
     # ── UI 构建 ──
 
@@ -89,6 +97,17 @@ class AnalysisPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(6)
+
+        sensor_row = QHBoxLayout()
+        sensor_row.addWidget(QLabel("传感器:"))
+        self._sensor_sel = ComboBox()
+        self._sensor_sel.addItems(["SEN1", "SEN2", "SEN3"])
+        self._sensor_sel.setCurrentIndex(self._sensor_index - 1)
+        self._sensor_sel.currentIndexChanged.connect(
+            self._on_sensor_combo_changed)
+        sensor_row.addWidget(self._sensor_sel, 1)
+        layout.addLayout(sensor_row)
+
         layout.addWidget(self._create_stats_card())
         layout.addWidget(self._create_section_card())
         layout.addWidget(self._create_defect_card())
@@ -486,6 +505,9 @@ class AnalysisPanel(QWidget):
         for lb in self._stat_labels.values():
             lb.setText("—")
         self._section_plot.clear()
+        self._section_pos.blockSignals(True)
+        self._section_pos.clear()
+        self._section_pos.blockSignals(False)
         self._scan_points = []
         self._defect_table.setRowCount(0)
         self._defect_summary.setText("未检测")

@@ -7,6 +7,11 @@ def panel(qapp):
     return ControlPanel()
 
 
+def test_default_speeds_are_500(panel):
+    assert panel.sp_rotary_speed.value() == 500
+    assert panel.sp_scan_speed.value() == 500
+
+
 def test_motor_commands(panel):
     got = []
     panel.sig_send_command.connect(got.append)

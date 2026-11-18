@@ -17,12 +17,11 @@ def window(qapp, monkeypatch):
     return w
 
 
-def test_four_pages_exist(window):
+def test_three_pages_exist(window):
     assert window._measurement is not None
-    assert window._data_analysis is not None
     assert window._agent is not None
     assert window._settings is not None
-    assert window.stackedWidget.count() == 4
+    assert window.stackedWidget.count() == 3
 
 
 def test_scan_point_and_done(window):
@@ -35,7 +34,7 @@ def test_scan_point_and_done(window):
 def test_import_demo_csv_without_serial(window):
     window._on_import_csv(str(DEMO))
     assert window._store.scan_count > 0
-    assert window._data_analysis.heatmap._img_item.image is not None
+    assert window._measurement.analysis._section_pos.count() > 0
 
 
 def test_import_empty_csv_keeps_state(window, tmp_path):
@@ -59,7 +58,7 @@ def test_clear_resets_views(window):
     window._on_import_csv(str(DEMO))
     window._on_clear()
     assert window._store.scan_count == 0
-    assert window._data_analysis.heatmap._img_item.image is None
+    assert window._measurement.analysis._section_pos.count() == 0
 
 
 def test_close_sends_stop(window):
@@ -131,14 +130,10 @@ def test_status_message_timeout_does_not_clear_newer_message(qapp):
 
 
 def test_sensor_switch_during_scan_does_not_duplicate_points(window):
-    """扫描中切换传感器触发 refresh，不能把分析面板点列表别名回 store。"""
-    combo = window._data_analysis._sensor_combo
-    if combo.currentIndex() == 1:
-        # 确保随后切到 SEN2 时真的触发 currentIndexChanged
-        combo.setCurrentIndex(0)
+    """扫描中把 store 点列表交给分析面板，不能形成别名导致重复入库。"""
     window._on_data("10.0,0.523,0.340,0.055,20.0")
     window._scanning = True
-    combo.setCurrentIndex(1)
+    window._measurement.analysis.update_scan_data(window._store.scan_points)
     window._handle_scan_point(ScanPoint(20.0, 1.0, 2.0, 3.0, 20.0))
     assert window._store.scan_count == len(window._store.scan_points) == 2
 

@@ -1,9 +1,9 @@
-"""主窗口：四页导航 + 业务路由（串口、模拟回放、分析、导出）。"""
+"""主窗口：三页导航 + 业务路由（串口、模拟回放、分析、导出）。"""
 
 import csv
 import time
 
-from PyQt6.QtCore import QSize, QThread, QTimer
+from PyQt6.QtCore import QSize, QThread
 from PyQt6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF, FluentWindow, NavigationItemPosition
 
@@ -15,7 +15,6 @@ from app.ui.notifications import (
     notify_error, notify_info, notify_success, notify_warning,
 )
 from app.ui.pages.agent import AgentPage
-from app.ui.pages.data_analysis import DataAnalysisPage
 from app.ui.pages.measurement import MeasurementPage
 from app.ui.pages.settings import SettingsPage
 from app.ui.status_bar import StatusBar
@@ -24,11 +23,10 @@ from app.utils.protocol import CommandBuilder, CsvImporter, DataParser
 
 
 class MainWindow(FluentWindow):
-    """Fluent 主窗口 — 四个页面共享同一条数据管线。"""
+    """Fluent 主窗口 — 三个页面共享同一条数据管线。"""
 
     MIN_WINDOW_SIZE = QSize(1280, 720)
     WINDOW_TITLE = "CUPEC 2026 — 三通道 TMR 磁场扫描控制台"
-    ANALYSIS_REFRESH_MS = 1000
 
     def __init__(self) -> None:
         super().__init__()
@@ -58,11 +56,6 @@ class MainWindow(FluentWindow):
         self._analysis_thread: QThread | None = None
         self._analysis_worker: AnalysisWorker | None = None
 
-        # 扫描中 1s 节流刷新数据分析页
-        self._scan_refresh_timer = QTimer(self)
-        self._scan_refresh_timer.setInterval(self.ANALYSIS_REFRESH_MS)
-        self._scan_refresh_timer.timeout.connect(self._refresh_scan_views)
-
         self._build_pages()
         self._wire_signals()
         self._status.show_message("就绪 - 请连接设备")
@@ -72,19 +65,16 @@ class MainWindow(FluentWindow):
     def _build_pages(self) -> None:
         self._status = StatusBar()
         self._measurement = MeasurementPage(self._status)
-        self._data_analysis = DataAnalysisPage(self._store)
         self._agent = AgentPage()
         self._settings = SettingsPage()
 
         self._agent.ai_panel.set_data_store(self._store)
 
         self._measurement.setObjectName("measurementInterface")
-        self._data_analysis.setObjectName("dataAnalysisInterface")
         self._agent.setObjectName("agentInterface")
         self._settings.setObjectName("settingsInterface")
 
         self.addSubInterface(self._measurement, FIF.IOT, "测量控制")
-        self.addSubInterface(self._data_analysis, FIF.DOCUMENT, "数据分析")
         self.addSubInterface(self._agent, FIF.ROBOT, "智能体")
         self.addSubInterface(self._settings, FIF.SETTING, "设置",
                              NavigationItemPosition.BOTTOM)
@@ -118,10 +108,10 @@ class MainWindow(FluentWindow):
         ctrl.sig_export.connect(self._on_export)
         ctrl.sig_clear.connect(self._on_clear)
 
-        # 数据分析页请求
-        self._data_analysis.analysis.set_request_callback(self._on_section_request)
-        self._data_analysis.analysis.set_calibrate_callback(self._on_calibrate_sensors)
-        self._data_analysis.import_requested.connect(self._on_import_requested)
+        # 分析面板请求
+        self._measurement.analysis.set_request_callback(self._on_section_request)
+        self._measurement.analysis.set_calibrate_callback(
+            self._on_calibrate_sensors)
 
         # 智能体 / 设置
         self._agent.ai_panel.data_imported.connect(self._on_history_data_imported)
@@ -237,39 +227,22 @@ class MainWindow(FluentWindow):
             self._scan_start_time = time.monotonic()
         self._store.add_scan_point(pt)
         self._measurement.polar.add_point(pt)
-        self._data_analysis.analysis.add_point(pt)  # 实时推送截面曲线
+        self._measurement.analysis.add_point(pt)  # 实时推送截面曲线
         elapsed = time.monotonic() - self._scan_start_time
         self._measurement.waveform.append(
             pt.b1, pt.b2, pt.b3, self._filter_on, elapsed)
-        if not self._scan_refresh_timer.isActive():
-            self._scan_refresh_timer.start()
-
-    def _refresh_scan_views(self) -> None:
-        """扫描中 1s 节流刷新热力图与统计。
-
-        截面曲线由 AnalysisPanel 自己的 500ms 定时器增量刷新；
-        这里不调用 DataAnalysisPage.refresh()，因为它会把面板的点列表
-        指向 store 的同一个 list，随后的 add_point 会重复写库。
-        """
-        if not self._store.scan_points:
-            return
-        sensor = self._data_analysis.analysis.sensor_index
-        grid, angles, screws, _, _ = self._store.get_heatmap_grid(sensor)
-        if grid is None:
-            return
-        self._data_analysis.heatmap.update_heatmap(screws, angles, grid)
-        self._data_analysis.analysis.update_stats(
-            self._store.compute_stats(sensor))
 
     def _scan_complete(self) -> None:
         """扫描结束"""
-        self._scan_refresh_timer.stop()
         self._scan_start_time = 0.0
         self._status.show_message(
             f"扫描完成 - 共 {len(self._store.scan_points)} 个采样点")
 
         self._measurement.polar.set_scan_data(self._store.scan_points)
-        self._data_analysis.refresh(self._store.defect_results)
+        sensor = self._measurement.analysis.sensor_index
+        self._measurement.analysis.update_scan_data(self._store.scan_points)
+        self._measurement.analysis.update_stats(
+            self._store.compute_stats(sensor))
 
         # 缺陷检测 — 异步执行，避免阻塞 GUI
         self._start_async_defect_detection()
@@ -277,12 +250,6 @@ class MainWindow(FluentWindow):
         self._measurement.control.set_scan_progress(100, False)
 
     # ── CSV 导入 / 模拟模式 ──
-
-    def _on_import_requested(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "导入CSV模拟数据", "", "CSV (*.csv)")
-        if path:
-            self._on_import_csv(path)
 
     def _on_import_csv(self, path: str) -> None:
         """导入 CSV → 解析 → 直接显示完整结果（不再逐点模拟回放）"""
@@ -325,7 +292,6 @@ class MainWindow(FluentWindow):
         self._on_sim_stop()
         self._scanning = False
         self._scan_start_time = 0.0
-        self._scan_refresh_timer.stop()
         self._measurement.control.set_scan_progress(0, False)
 
     def _on_sim_stop(self) -> None:
@@ -337,7 +303,6 @@ class MainWindow(FluentWindow):
             if was_running:
                 self._scanning = False
                 self._scan_start_time = 0.0
-                self._scan_refresh_timer.stop()
                 self._measurement.control.set_scan_progress(0, False)
                 self._status.show_message("已停止")
         self._measurement.control.clear_fake_connection()
@@ -431,7 +396,7 @@ class MainWindow(FluentWindow):
         导致后续每个扫描点被 store 和面板各 append 一次。
         """
         self._measurement.polar.set_defects(defects)
-        self._data_analysis.analysis.update_defects(defects)
+        self._measurement.analysis.update_defects(defects)
         high = sum(1 for d in defects if d.confidence == "high")
         mid = sum(1 for d in defects if d.confidence == "medium")
         self._status.show_message(
@@ -490,7 +455,7 @@ class MainWindow(FluentWindow):
 
     def _on_calibration_async_done(self, result: dict) -> None:
         """异步标定完成 → 将结果投递给分析面板"""
-        self._data_analysis.set_calibration_result(result)
+        self._measurement.analysis.set_calibration_result(result)
 
     def _cleanup_analysis_thread(self) -> None:
         """清理上一次分析线程（若仍在运行则等待完成）"""
@@ -576,12 +541,11 @@ class MainWindow(FluentWindow):
     # ── 清除 / 历史数据 ──
 
     def _on_clear(self) -> None:
-        self._scan_refresh_timer.stop()
         self._store.clear_scan()
         self._scanning = False
         self._measurement.waveform.clear()
         self._measurement.polar.clear()
-        self._data_analysis.clear_views()
+        self._measurement.analysis.clear()
         self._measurement.control.set_scan_progress(0, False)
         self._status.show_message("已清除")
 
@@ -604,7 +568,6 @@ class MainWindow(FluentWindow):
 
         logger.info(f"[导入同步] 刷新主界面: {len(pts)} 点")
 
-        self._scan_refresh_timer.stop()
         self._store.load_points(pts)
         defects = data.get("defects") or []
         if defects:
@@ -622,7 +585,11 @@ class MainWindow(FluentWindow):
         # 波形显示完整数据（模拟结束用时间轴，与真实扫描横坐标一致）
         self._measurement.waveform.show_full(pts, time_axis=time_axis)
 
-        self._data_analysis.refresh(defects)
+        self._measurement.analysis.update_scan_data(pts)
+        self._measurement.analysis.update_stats(
+            self._store.compute_stats(self._measurement.analysis.sensor_index))
+        if defects:
+            self._measurement.analysis.update_defects(defects)
 
         # CSV 无预计算缺陷时重新运行缺陷检测（传入 CSV 标定偏移，预补偿数据为全 0）
         if not defects:
@@ -636,7 +603,6 @@ class MainWindow(FluentWindow):
         # 先停止扫描（复位状态/进度条/模拟回放），再执行收尾
         self._stop_active_scan()
         self._scanning = False
-        self._scan_refresh_timer.stop()
 
         # 关闭前发送 stop 命令, 防止设备继续扫描
         if self._active_comm:

@@ -29,3 +29,9 @@ def test_empty_data_does_not_crash(qapp):
     p = PolarPanel()
     p.set_scan_data([])
     p.clear()
+
+
+def test_annotations_off_by_default(qapp):
+    p = PolarPanel()
+    assert p._show_anomalies is False
+    assert p._show_defects is False

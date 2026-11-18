@@ -67,6 +67,7 @@ class WaveformPanel(QWidget):
 
         # 绘图
         self._plot = pg.PlotWidget()
+        self._plot.setBackground("w")
         self._plot.setLabel('left', '磁场强度', units='Gs')
         self._plot.setLabel('bottom', '时间', units='s')
         self._plot.showGrid(x=True, y=True, alpha=0.3)
